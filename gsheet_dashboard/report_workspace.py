@@ -1100,7 +1100,7 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
     sla_status_cache = {'checked': float('-inf'), 'revision': None, 'snapshot': None}
 
     def change_history_key(report):
-        if report['report_scope'] == 'imported_date':
+        if report.get('report_scope') == 'imported_date':
             return f"date:{report['report_date']}"
         return f"preview:{report.get('preview_id')}:{report.get('updated_at') or report.get('as_of')}"
 
