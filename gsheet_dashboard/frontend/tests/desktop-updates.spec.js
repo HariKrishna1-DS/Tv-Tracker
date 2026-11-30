@@ -45,6 +45,16 @@ test('background update discovery appears outside settings and opens the update 
   expect(await page.evaluate(()=>window.updateCalls)).toEqual([]);
 });
 
+test('ReUpdate is visible for a newer same-version build and disappears when current',async({page})=>{
+  await setup(page);
+  const button=page.getByRole('button',{name:'ReUpdate',exact:true});
+  await expect(button).toHaveCount(0);
+  await page.evaluate(()=>window.emitUpdate({status:'available',version:'2.2.0',reupdate:true}));
+  await expect(button).toBeVisible();
+  await page.evaluate(()=>window.emitUpdate({status:'current',version:'',reupdate:false}));
+  await expect(button).toHaveCount(0);
+});
+
 test('locked connections keep settings and updates accessible',async({page})=>{
   await setup(page);
   await page.getByRole('button',{name:'Close dialog',exact:true}).click();
