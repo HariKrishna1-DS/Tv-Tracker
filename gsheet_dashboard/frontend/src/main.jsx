@@ -15,6 +15,7 @@ import './tableGrid.css';
 import './workspaceContext.css';
 import {OrdersWorkspace, ProductionOverview, OperationActivity, ThemeControl, VIEW_TITLES} from './StudioWorkspace';
 import ReportControls from './ReportControls';
+import TimeFields from './TimeFields';
 const CapacityReport = React.lazy(() => import('./CapacityReport'));
 const ImportExcelChanges = React.lazy(() => import('./ImportExcelChanges'));
 const ProductionReport = React.lazy(() => import('./ProductionReport'));
@@ -37,13 +38,13 @@ const DailyOrders = React.lazy(() => import('./WorkspaceViews').then(module => (
 const MonthlyOrders = React.lazy(() => import('./WorkspaceViews').then(module => ({default: module.MonthlyOrders})));
 function formatTime12(time24) {
   if (!time24) return '';
-  const [hStr, mStr] = time24.split(':');
+  const [hStr, mStr, seconds] = time24.split(':');
   let h = parseInt(hStr, 10);
   const m = mStr || '00';
   const ampm = h >= 12 ? 'PM' : 'AM';
   h = h % 12;
   if (h === 0) h = 12;
-  return `${String(h).padStart(2, '0')}:${m} ${ampm}`;
+  return `${String(h).padStart(2, '0')}:${m}${seconds?':'+seconds:''} ${ampm}`;
 }
 
 const indianDateTime = new Intl.DateTimeFormat('en-IN', {
@@ -74,8 +75,8 @@ function TriggerClock({schedule, clock, onClearHistory, clearingHistory}) {
     if(!days.includes((weekday+dayOffset)%7))continue;
     for(const time of schedule?.times||[]){
       if(dayOffset===0&&triggered.includes(time))continue;
-      const [hour,minute]=time.split(':').map(Number);
-      candidates.push(midnight+dayOffset*86400000+(hour*60+minute)*60000);
+      const [hour,minute,second=0]=time.split(':').map(Number);
+      candidates.push(midnight+dayOffset*86400000+(hour*3600+minute*60+second)*1000);
     }
   }
   const next=candidates.length?Math.min(...candidates):null;
@@ -127,7 +128,7 @@ function App() {
   const searchIndex=useMemo(()=>new WeakMap(),[]);
 
   function addTriggerTime() {
-    const t = scheduleDraft.newTime?.trim();
+    const t = scheduleDraft.newTime?.replace(/^(\d{2}:\d{2}):00$/, '$1');
     if (!t) return;
     const currentTimes = scheduleDraft.times || [];
     if (!currentTimes.includes(t)) {
@@ -335,7 +336,16 @@ function App() {
   }
   const [sheetSync,setSheetSync]=useState(false);
   useEffect(()=>{api('/api/sheet-sync').then(value=>setSheetSync(value.enabled)).catch(()=>{});},[]);
-  async function toggleSheetSync(){try{const value=await api('/api/sheet-sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:!sheetSync})});setSheetSync(value.enabled);}catch(e){setError(e.message);}}
+  async function toggleSheetSync(){
+    if(!sheetSync&&state.capabilities?.google_configured===false){
+      window.dispatchEvent(new CustomEvent('datatrace:settings',{detail:{sheetSyncSetup:true}}));
+      return;
+    }
+    try{
+      const value=await api('/api/sheet-sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:!sheetSync})});
+      setSheetSync(value.enabled);
+    }catch(e){setError(e.message);}
+  }
   async function syncSheets(){setPending(true);setError('');try{
     if(reportMode==='excel'||!selected){const result=await api('/api/report-publish',{method:'POST',timeoutMs:180000});if(!result.synced&&!result.queued)throw Error(result.sync_error);}
     else {
@@ -440,7 +450,10 @@ function App() {
           ))}
         </div>
         <div className="schedule-add-row">
-          <label>Indian Standard Time (UTC+05:30)<input aria-label="New trigger time" type="time" value={scheduleDraft.newTime || '10:00'} onChange={e => setScheduleDraft({ ...scheduleDraft, newTime: e.target.value })}/></label>
+          <div className="schedule-time-field">
+            <span>Indian Standard Time (UTC+05:30)</span>
+            <TimeFields label="New trigger time" value={scheduleDraft.newTime} onChange={newTime=>setScheduleDraft(prev=>({...prev,newTime}))}/>
+          </div>
           <button type="button" className="add-time-btn" title="Add trigger time" onClick={addTriggerTime}><Plus size={15}/>Add</button>
         </div>
         <div className="schedule-repeat"><label htmlFor="schedule-repeat-mode">Repeat on</label><select id="schedule-repeat-mode" value={scheduleDraft.repeatMode} onChange={e=>setRepeatDays(e.target.value)}><option value="all">Every day</option><option value="weekdays">Mon–Fri</option><option value="weekends">Sat–Sun</option><option value="custom">Custom days</option></select>{scheduleDraft.repeatMode==='custom'&&<div className="schedule-day-options" aria-label="Custom schedule days">{WEEK_DAYS.map((name,day)=><label key={name}><input type="checkbox" checked={scheduleDraft.days.includes(day)} onChange={()=>toggleRepeatDay(day)}/>{name}</label>)}</div>}<small>These days apply to every scheduled time.</small></div>
@@ -466,7 +479,7 @@ function App() {
       {result?.pass_report&&!running&&(reportMode==='tracker'||view==='audit')&&<DismissibleNotice key={`scan-${state.job.run_id}`} noticeId={`scan-${state.job.run_id}`} role="status">{result.pass_report.scanned} scanned · {result.pass_report.added} added · {result.pass_report.updated} updated · {result.pass_report.unchanged} unchanged · {reportCount(result.pass_report,'not_in_latest')} not in latest preview</DismissibleNotice>}
       {result?.pass_report&&!running&&(reportMode==='tracker'||view==='audit')&&(reportCount(result.pass_report,'ambiguous')+reportCount(result.pass_report,'unprocessed')>0)&&<DismissibleNotice key={`review-${state.job.run_id}`} noticeId={`review-${state.job.run_id}`} className="notice warning" role="status">{reportCount(result.pass_report,'ambiguous')+reportCount(result.pass_report,'unprocessed')} review items · open Sync activity to review the saved local report.</DismissibleNotice>}
       {view==='audit'&&<><OperationActivity running={running}/><MonthlyActivity/></>}
-      <React.Suspense fallback={<LoadingScreen title="Loading view…"/>}>{view==='productionReport'?<ProductionReport revision={sourceKey} session={productionReportSession}/>:view==='captures'?<CaptureLibrary previews={state.previews} busy={running} onOpen={id=>{chooseLatest(id);navigate('captureDetail');}} onDelete={deletePreview} onBatchDelete={batchDeletePreviews}/>:view==='importChanges'?<ImportExcelChanges revision={sourceKey} onRefresh={refreshProduction} refreshing={refreshingProduction}/>:view==='sla'?<SlaStatus mode={reportMode} revision={sourceKey} onUpdated={()=>{setReportRevision(value=>value+1);refresh().catch(error=>setConnectionError(error.message));}}/>:view==='slaCompare'?<SlaCompare state={state} reportMode={reportMode}/>:!state.previews.length && !liveSheets && !['monthly','audit','capacity'].includes(view) ? <LocalWelcome onImport={()=>setReportImportOpen(true)}/> : view==='overview'?<><ProductionOverview snapshot={liveSheets} state={state} onNavigate={navigate}/><OverviewDashboard key={dataSourceKey} rows={filtered} columns={table.columns} onSelect={setChartSelection} selectedProducts={selectedRemainingProducts} setSelectedProducts={handleProductSelectionChange} savingProducts={savingProducts}/><AdvancedChart rows={filtered} columns={table.columns} onSelect={setChartSelection}/><React.Suspense fallback={null}>{chartSelection&&<SideDrawer title={`${chartSelection.column}: ${chartSelection.value}`} rows={chartRows} columns={table.columns} onClose={()=>setChartSelection(null)}/>}</React.Suspense></>:view==='sheets'?<><SheetSegments imported={liveSheets?.mode==='excel'} value={sheetGroup} onChange={value=>{setSheetGroup(value);setFilterColumn(null);}} counts={Object.fromEntries(Object.entries(sheetTables).map(([key,value])=>[key,value.rows.length]))}/><div className={filterColumn?'data-layout with-filter':'data-layout'}><OrdersWorkspace key={dataSourceKey} snapshot={liveSheets} rows={filtered} columns={table.columns} search={search} setSearch={setSearch} filters={filters} setFilters={setFilters} openFilter={setFilterColumn} previews={state.previews}/>{filterColumn&&<FilterPanel key={filterColumn} column={filterColumn} rows={table.rows} filters={filters} setFilters={setFilters} close={()=>setFilterColumn(null)}/>}</div></>:<>
+      <React.Suspense fallback={<LoadingScreen title="Loading view…"/>}>{view==='productionReport'?<ProductionReport revision={sourceKey} session={productionReportSession} onImportsUpdated={()=>refresh().catch(error=>setConnectionError(error.message))}/>:view==='captures'?<CaptureLibrary previews={state.previews} busy={running} onOpen={id=>{chooseLatest(id);navigate('captureDetail');}} onDelete={deletePreview} onBatchDelete={batchDeletePreviews}/>:view==='importChanges'?<ImportExcelChanges revision={sourceKey} onRefresh={refreshProduction} refreshing={refreshingProduction}/>:view==='sla'?<SlaStatus mode={reportMode} revision={sourceKey} onUpdated={()=>{setReportRevision(value=>value+1);refresh().catch(error=>setConnectionError(error.message));}}/>:view==='slaCompare'?<SlaCompare state={state} reportMode={reportMode}/>:!state.previews.length && !liveSheets && !['monthly','audit','capacity'].includes(view) ? <LocalWelcome onImport={()=>setReportImportOpen(true)}/> : view==='overview'?<><ProductionOverview snapshot={liveSheets} state={state} onNavigate={navigate}/><OverviewDashboard key={dataSourceKey} rows={filtered} columns={table.columns} onSelect={setChartSelection} selectedProducts={selectedRemainingProducts} setSelectedProducts={handleProductSelectionChange} savingProducts={savingProducts}/><AdvancedChart rows={filtered} columns={table.columns} onSelect={setChartSelection}/><React.Suspense fallback={null}>{chartSelection&&<SideDrawer title={`${chartSelection.column}: ${chartSelection.value}`} rows={chartRows} columns={table.columns} onClose={()=>setChartSelection(null)}/>}</React.Suspense></>:view==='sheets'?<><SheetSegments imported={liveSheets?.mode==='excel'} value={sheetGroup} onChange={value=>{setSheetGroup(value);setFilterColumn(null);}} counts={Object.fromEntries(Object.entries(sheetTables).map(([key,value])=>[key,value.rows.length]))}/><div className={filterColumn?'data-layout with-filter':'data-layout'}><OrdersWorkspace key={dataSourceKey} snapshot={liveSheets} rows={filtered} columns={table.columns} search={search} setSearch={setSearch} filters={filters} setFilters={setFilters} openFilter={setFilterColumn} previews={state.previews}/>{filterColumn&&<FilterPanel key={filterColumn} column={filterColumn} rows={table.rows} filters={filters} setFilters={setFilters} close={()=>setFilterColumn(null)}/>}</div></>:<>
       {view==='captureDetail'&&<CapturePicker previews={state.previews} selected={selected} onSelect={chooseLatest} onDelete={deletePreview} busy={running}/>}
       {view==='captureDetail'&&preview.id&&<div className="notice" role="status">Raw saved capture · {preview.name}<a className="secondary" href={`/api/previews/${preview.id}/download/xlsx`}>Download Excel</a></div>}{view==='changes'&&<section className="compare-controls"><label>Previous preview<select aria-label="Previous preview" value={previous} onChange={e=>choosePrevious(e.target.value)}><option value="">Select a preview</option>{state.previews.filter(p=>p.id!==selected).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><ArrowLeftRight size={18}/><label>Latest preview<select aria-label="Latest preview" value={selected||''} onChange={e=>chooseLatest(e.target.value)}>{state.previews.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><span className="muted">Matched by Order Number (ignoring case and surrounding spaces)</span><details className="match-options"><summary>Ignored columns ({ignore.length})</summary><div>{preview.columns.map(c=><label className="check-row" key={c}><input type="checkbox" checked={ignore.includes(c)} onChange={()=>setIgnore(ignore.includes(c)?ignore.filter(k=>k!==c):[...ignore,c])}/>{c}</label>)}</div></details><button className="secondary" disabled={!diff||compareBusy} onClick={downloadChanges}><ArrowDownToLine size={16}/>Power BI changes.xlsx</button></section>}
       {view==='changes'&&compareError&&<div className="notice warning" role="alert">{compareError}<button className="secondary" onClick={()=>setCompareAttempt(value=>value+1)}>Retry comparison</button></div>}

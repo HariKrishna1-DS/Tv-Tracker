@@ -120,6 +120,9 @@ def completion_status(value):
 
 def sla_queue_rule(row, as_of=None):
     """The active SLA queue never inherits production completion evidence."""
+    product = queue_field(row, 'Product')
+    if special_product_status(product) == 'Attorney Approval':
+        return -1, 'Attorney Approval', f'Product is {product}'
     compact = lambda value: re.sub(r'[^a-z0-9]', '', str(value).casefold())
     active = {column: value for column, value in row.items()
               if compact(column) not in ('outtime', 'completedtime')}
@@ -171,6 +174,14 @@ def preview_snapshot(store, settings=None, preview_id=None, production=None, as_
     current_orders = queue_orders(preview, as_of, rule=sla_queue_rule)
     captured_order_count = len(current_orders)
     raw_rows = preview['rows'] if preview else []
+    attorney_approval_rows = [
+        row for row in raw_rows
+        if special_product_status(queue_field(row, 'Product')) == 'Attorney Approval'
+    ]
+    attorney_approval_products = {
+        identity: queue_field(row, 'Product')
+        for row in attorney_approval_rows if (identity := number_key(row))
+    }
     occurrences = Counter(number_key(row) for row in raw_rows)
     repeated = {identity for identity, count in occurrences.items() if identity and count > 1}
     duplicate_rows = [dict(row, **{'Capture row': index, 'SLA selection':
@@ -246,6 +257,12 @@ def preview_snapshot(store, settings=None, preview_id=None, production=None, as_
               and not completion_status(settings['sheet_status_overrides'][identity])
               and str((settings.get('sheet_status_override_previews') or {}).get(identity, preview['id'])) == str(preview['id'])):
             row['Status'], reason = settings['sheet_status_overrides'][identity], 'Status edited in Google Sheets'
+        captured_product = attorney_approval_products.get(identity)
+        if captured_product:
+            row['Status'] = 'Attorney Approval'
+            reason = f'Captured Product is {captured_product}'
+        elif special_product_status(queue_field(row, 'Product')) == 'Attorney Approval':
+            row['Status'], reason = 'Attorney Approval', 'Product is Attorney Approval'
         row['Status'] = status_name(row['Status'])
         row.update({'Status Reason': reason, 'Source Preview': captured['name'],
                     'Queue Presence': 'Manual addition' if identity in added else 'In selected preview',
@@ -259,6 +276,8 @@ def preview_snapshot(store, settings=None, preview_id=None, production=None, as_
             'preview_name': preview['name'] if preview else None,
             'preview_row_count': len(preview['rows']) if preview else 0,
             'captured_order_count': captured_order_count, 'manual_order_count': len(added),
+            'attorney_approval_products': attorney_approval_products,
+            'attorney_approval_capture_row_count': len(attorney_approval_rows),
             'duplicate_order_count': len(repeated), 'duplicate_row_count': sum(occurrences[key]-1 for key in repeated),
             'missing_order_number_count': occurrences.get('', 0), 'duplicate_rows': duplicate_rows,
             'duplicate_groups': duplicate_groups,
@@ -315,7 +334,8 @@ def category(value, as_of, anchor=None, raw_countdown=None):
         days = int(match_cd[2] or 0)
         if days == 1:
             return 'Today SLA'
-        due = (anchor or as_of) + timedelta(days=days, hours=int(match_cd[3] or 0), minutes=int(match_cd[4] or 0))
+        due = local_datetime(value) or ((anchor or as_of) + timedelta(
+            days=days, hours=int(match_cd[3] or 0), minutes=int(match_cd[4] or 0)))
         return 'Today SLA' if due.date() == as_of.date() else 'Negative SLA' if due.date() < as_of.date() else 'Future SLA'
 
     raw = str(value if value is not None else '').replace('\u2212', '-').strip()
@@ -332,7 +352,7 @@ def category(value, as_of, anchor=None, raw_countdown=None):
         due = (anchor or as_of) + timedelta(days=days, hours=hours, minutes=minutes)
     else:
         from tracker_sync import deadline
-        due = local_datetime(value) or (deadline(value, anchor or as_of) if (anchor or as_of) else None)
+        due = local_datetime(value) or deadline(value, anchor or as_of)
     if due is None:
         return ''
     return 'Today SLA' if due.date() == as_of.date() else 'Negative SLA' if due.date() < as_of.date() else 'Future SLA'
@@ -361,6 +381,8 @@ def build_sla_status(snapshot, as_of=None):
     from monthly_production import local_datetime
     from status_updates import status_name
     from reporting_dates import arrival_details
+    from tracker_sync import deadline
+    from sla_manual import SLA_CATEGORY_OVERRIDE
     selected_day = snapshot.get('report_date')
     reference = local_datetime(snapshot.get('sla_reference_at'))
     sheets = snapshot.get('sheets', {})
@@ -395,19 +417,31 @@ def build_sla_status(snapshot, as_of=None):
         as_of = as_of.astimezone(PORTAL_TIMEZONE).replace(tzinfo=None)
     anchor = as_of if snapshot.get('report_scope') == 'imported_date' else (captured_at or as_of)
     if snapshot.get('report_scope') == 'preview':
-        # Relative deadlines still use the captured TitleVision queue clock.
-        queue_day = (portal_reference or captured_at or as_of) if capture_day_ist else as_of
-        anchor = queue_day.replace(hour=0, minute=0, second=0, microsecond=0)
+        # Use the report day when a saved countdown has no resolved deadline.
+        anchor = as_of.replace(hour=0, minute=0, second=0, microsecond=0)
     rows, excluded, counts = [], [], Counter()
     for original in source['rows']:
         if not str(original.get('Order Number') or '').strip():
             continue
         expiry = original.get('SLA Expiration') or original.get('SLA Expiration*')
         raw_cd = original.get('SLA Expiration*') or original.get('SLA Expiration')
-        result = category(expiry, as_of, anchor, raw_countdown=raw_cd)
-        if str(original.get('SLA Expiration Overdue', '')).strip().casefold() in ('true', '1', 'yes'):
+        overdue = str(original.get('SLA Expiration Overdue', '')).strip().casefold()
+        corrected_due = None
+        if overdue in ('false', '0', 'no'):
+            # The capture may already have normalized the portal date with the wrong year.
+            rolled_due = deadline(raw_cd, anchor, roll_yearless_forward=True)
+            if rolled_due and rolled_due != deadline(raw_cd, anchor):
+                corrected_due = rolled_due
+        result = category(corrected_due or expiry, as_of, anchor, raw_countdown=raw_cd)
+        if overdue in ('true', '1', 'yes'):
             result = 'Negative SLA'
+        override = original.get(SLA_CATEGORY_OVERRIDE)
+        if override in CATEGORIES:
+            result = override
         row = dict(original, **arrival_details(original), **{'SLA Category': result})
+        if corrected_due:
+            row['SLA Expiration'] = corrected_due.isoformat(sep=' ')
+            row['SLA Expiration*'] = corrected_due.strftime('%m/%d/%Y %I:%M %p')
         row['Status'] = status_name(original.get('Status') or original.get('Task Status') or '(Blank)')
         if not result and snapshot.get('report_scope') == 'preview':
             result = row['SLA Category'] = 'Unknown SLA'
@@ -428,6 +462,14 @@ def build_sla_status(snapshot, as_of=None):
                   **{'Grand Total': len(rows)})
     from import_identity import number_key
     counted = {number_key(row): row for row in rows + excluded}
+    attorney_approval = None
+    if snapshot.get('report_scope') == 'preview':
+        products = snapshot.get('attorney_approval_products', {})
+        attorney_approval = {
+            'capture_row_count': snapshot.get('attorney_approval_capture_row_count', 0),
+            'orders': [dict(row, **{'Captured Product': products[identity]})
+                       for identity, row in counted.items() if identity in products],
+        }
     duplicate_groups = []
     for group in snapshot.get('duplicate_groups') or []:
         order = counted[number_key({'Order Number': group['order_number']})]
@@ -448,7 +490,8 @@ def build_sla_status(snapshot, as_of=None):
                 'duplicate_order_count', 'duplicate_row_count', 'missing_order_number_count', 'duplicate_rows',
                 'manual_order_count', 'custom_statuses', 'editable_columns', 'report_date',
                 'report_dates', 'imported_order_count', 'date_order_count', 'undated_order_count', 'source_workbooks', 'data_revision')},
-            'custom_statuses': custom, 'duplicate_groups': duplicate_groups, 'duplicate_rows': duplicate_rows}
+            'custom_statuses': custom, 'duplicate_groups': duplicate_groups, 'duplicate_rows': duplicate_rows,
+            'attorney_approval': attorney_approval}
 
 
 def summary_values(report):

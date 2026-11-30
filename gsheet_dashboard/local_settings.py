@@ -56,6 +56,8 @@ def load_environment(directory):
         for field, variable in ENVIRONMENT.items():
             if field in settings:
                 os.environ[variable] = settings[field]
+        if 'headless' in settings:
+            os.environ['DATATRACE_HEADLESS'] = 'true' if settings['headless'] is True else 'false'
 
 
 def service_account(raw):
@@ -79,14 +81,15 @@ def current(config):
     value = {field: os.environ.get(variable, '') for field, variable in ENVIRONMENT.items()}
     value.update(spreadsheetId=config.SPREADSHEET_ID, fullTrackerTitle=config.FULL_TRACKER_TITLE,
                  remainingTrackerTitle=config.REMAINING_TRACKER_TITLE, queueUrl=config.QUEUE_URL)
-    raw = value['serviceAccount'] or 'service_account.json'
-    if not raw.lstrip().startswith('{'):
+    raw = os.environ.get(ENVIRONMENT['serviceAccount'], 'service_account.json').strip()
+    if raw and not raw.startswith('{'):
         path = Path(raw)
         try:
             raw = (path if path.is_absolute() else config.BASE_DIR / path).read_text(encoding='utf-8-sig')
         except OSError:
             raw = ''
     value['serviceAccount'] = raw
+    value['headless'] = os.environ.get('DATATRACE_HEADLESS') == 'true'
     return value
 
 
@@ -105,6 +108,10 @@ def validate(payload, previous):
     if not isinstance(payload, dict):
         raise ValueError('Settings must be an object.')
     settings = dict(previous)
+    if 'headless' in payload:
+        if not isinstance(payload['headless'], bool):
+            raise ValueError('Invalid headless setting.')
+        settings['headless'] = payload['headless']
     for field in ENVIRONMENT:
         if field not in payload:
             continue
@@ -119,7 +126,7 @@ def validate(payload, previous):
     match = re.fullmatch(r'https://docs\.google\.com/spreadsheets/d/([\w-]+)(?:[/?#].*)?', settings['spreadsheetId'])
     if match:
         settings['spreadsheetId'] = match[1]
-    if not re.fullmatch(r'[a-zA-Z0-9_-]{20,150}', settings['spreadsheetId']):
+    if settings['spreadsheetId'] and not re.fullmatch(r'[a-zA-Z0-9_-]{20,150}', settings['spreadsheetId']):
         raise ValueError('Enter a valid Google Sheets URL or spreadsheet ID.')
     for field in ('fullTrackerTitle', 'remainingTrackerTitle'):
         value = settings[field]
@@ -131,7 +138,9 @@ def validate(payload, previous):
     if (url.scheme != 'https' or url.netloc != 'tv.datatracetitle.com'
             or url.username or url.password):
         raise ValueError('Use an HTTPS queue URL on tv.datatracetitle.com.')
-    if settings['serviceAccount']:
+    if payload.get('clearServiceAccount') is True:
+        settings['serviceAccount'] = ''
+    elif settings['serviceAccount']:
         settings['serviceAccount'] = service_account(settings['serviceAccount'])
     return settings
 

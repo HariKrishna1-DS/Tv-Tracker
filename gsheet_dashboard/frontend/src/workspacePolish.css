@@ -164,15 +164,10 @@ td,.orders-table td { font-size:12.5px; line-height:1.5; padding:13px 16px; colo
 .date-detail-groups button strong { min-width:22px; padding:1px 6px; border-radius:5px; background:var(--hover); font-size:11px; text-align:center; }
 .date-detail-groups button.active { background:var(--accent-soft); border-color:var(--accent); font-weight:700; }
 .date-detail-groups button.active strong { color:var(--accent-on); background:var(--accent); }
-.capacity-month-days { margin-bottom:20px; }
-.capacity-month-days .table-scroll { max-height:210px; border:1px solid var(--line); }
-.capacity-month-days table { width:100%; min-width:880px; table-layout:fixed; }
-.capacity-month-days th,.capacity-month-days td { padding:10px 12px; text-align:right; }
-.capacity-month-days th { white-space:normal; line-height:1.4; }
-.capacity-month-days th:first-child { width:106px; }
-.capacity-month-days th:first-child,.capacity-month-days td:first-child { text-align:left; }
-.capacity-month-days tr.daily-date-selected>td { background:var(--accent-soft); font-weight:650; }
-.capacity-selected-date { margin-top:22px; padding-top:18px; border-top:1px solid var(--line); }
+.studio-dialog.capacity-orders-dialog { width:1280px; max-width:calc(100vw - 32px); }
+.capacity-orders-dialog .table-section { min-width:0; }
+.capacity-orders-dialog .table-section>.table-scroll { max-height:min(640px,65dvh); }
+.capacity-date-picker { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px; font-size:13px; font-weight:600; }
 .duplicate-metric small { margin-top:7px; color:var(--muted); line-height:1.4; }
 :root[data-theme='dark'] .metric { box-shadow:0 4px 16px #00000018; }
 :root[data-theme='dark'] .table-scroll th,:root[data-theme='dark'] .orders-table th { background:#1c3247; }
@@ -493,18 +488,16 @@ a.button-link { display: inline-flex; align-items: center; gap: 6px; text-decora
 .sla-status-workspace>.section-heading p,.sla-compare-workspace>.section-heading p { margin:3px 0 0; line-height:1.4; }
 .sla-status-workspace>.sla-preview-picker { margin:0; align-self:flex-start; }
 .sla-status-workspace .sla-report-tools { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:0; }
-.sla-status-workspace .sla-report-tools>.report-order-search,.capacity-report-tools>.report-order-search { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,300px); gap:8px; align-items:center; width:100%; max-width:100%; min-width:0; margin:0; }
-.sla-status-workspace .report-order-search-label,.capacity-report-tools>.report-order-search .report-order-search-label { grid-column:1; margin:0; font-size:11px; white-space:nowrap; }
-.sla-status-workspace .report-order-search>.search-input,.capacity-report-tools>.report-order-search>.search-input { grid-column:2; margin:0; width:100%; }
-.sla-status-workspace .report-order-search>[aria-live],.capacity-report-tools>.report-order-search>[aria-live] { grid-column:1/-1; min-width:0; max-width:100%; }
+.sla-status-workspace .sla-report-tools>.report-order-search { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,300px); gap:8px; align-items:center; width:100%; max-width:100%; min-width:0; margin:0; }
+.sla-status-workspace .report-order-search-label { grid-column:1; margin:0; font-size:11px; white-space:nowrap; }
+.sla-status-workspace .report-order-search>.search-input { grid-column:2; margin:0; width:100%; }
+.sla-status-workspace .report-order-search>[aria-live] { grid-column:1/-1; min-width:0; max-width:100%; }
 .sla-status-workspace>.metrics { margin:0; padding:0; gap:12px; }
 .sla-status-workspace>.metrics>.metric { padding:12px 18px; min-height:82px; }
 .sla-status-workspace>.table-scroll,.capacity-report>.table-section { margin:0; }
 .report-notes { margin:0; font-size:12px; color:var(--muted); }
 .report-notes>summary { cursor:pointer; padding:7px 0; color:var(--ink); font-weight:600; }
 .report-notes .report-context { margin:6px 0; line-height:1.5; }
-.capacity-report>.monthly-actions { margin:0; gap:10px; align-items:end; }
-.capacity-report>.monthly-actions input { width:170px; }
 .capacity-report>.table-section { padding:12px 16px; }
 .capacity-report>.table-section h2 { margin:0 0 8px; font-size:17px; }
 .sla-compare-workspace>.sla-compare-toolbar { margin:0; gap:12px; }
@@ -522,8 +515,8 @@ a.button-link { display: inline-flex; align-items: center; gap: 6px; text-decora
 .report-file-dropzone.is-dragging { border-color:var(--accent); background:var(--accent-soft); box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 20%,transparent); }
 .report-file-dropzone>span { font-size:12px; }
 @media(max-width:700px) {
-  .sla-status-workspace .sla-report-tools>.report-order-search,.capacity-report-tools>.report-order-search { width:100%; grid-template-columns:1fr; }
-  .sla-status-workspace .report-order-search>.search-input,.capacity-report-tools>.report-order-search>.search-input { grid-column:1; }
+  .sla-status-workspace .sla-report-tools>.report-order-search { width:100%; grid-template-columns:1fr; }
+  .sla-status-workspace .report-order-search>.search-input { grid-column:1; }
   .sla-status-workspace>.section-heading>.inline,.sla-compare-workspace>.section-heading>.inline { flex-wrap:wrap; }
   .report-file-dropzone { min-height:130px; padding:16px; }
 }

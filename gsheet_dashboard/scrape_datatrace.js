@@ -10,6 +10,51 @@ const TARGET_URL = process.env.DATATRACE_QUEUE_URL || config.queue_url;
 const USERNAME = process.env.DATATRACE_USERNAME;
 const PASSWORD = process.env.DATATRACE_PASSWORD;
 const TIMEOUT_MS = Number(process.env.DATATRACE_TIMEOUT_MS || 120000);
+const GRID_SELECTOR = '#ctl00_ContentPlaceHolder1_pnlResults';
+
+async function openQueueFromRvsi(page) {
+    const target = new URL(TARGET_URL);
+    if (new URL(page.url()).origin !== target.origin || target.searchParams.get('qid') !== '23656') return;
+
+    const more = (await page.evaluateHandle(() => {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let profile;
+        while ((profile = walker.nextNode())) {
+            if (/RVSI-Outsource/i.test(profile.textContent) && profile.parentElement.getClientRects().length) break;
+        }
+        for (let parent = profile?.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+            const menu = [...parent.querySelectorAll('a')].find(link => /^More\s*[▸►»›>]?$/i.test(link.textContent.trim()));
+            if (menu) return menu;
+        }
+        return null;
+    })).asElement();
+    if (!more) return;
+
+    console.log('[*] RVSI profile detected. Switching to ADS SP2...');
+    const profileLink = () => [...document.querySelectorAll('a')].find(link =>
+        /^ADS SP2\s*-\s*KishoreK_ADSSearchType$/i.test(link.textContent.trim()) &&
+        link.getClientRects().length && getComputedStyle(link).visibility === 'visible');
+    await more.hover();
+    if (!await page.evaluateHandle(profileLink).then(async handle => {
+        const visible = Boolean(handle.asElement());
+        await handle.dispose();
+        return visible;
+    })) await more.click();
+    const profile = (await page.waitForFunction(profileLink, {timeout: TIMEOUT_MS})).asElement();
+    await profile.click();
+
+    const query = (await page.waitForFunction((origin, id) => [...document.querySelectorAll('a')].find(link => {
+        const url = new URL(link.href, location.href);
+        return /^All Active and Available Tasks\s*\*?$/i.test(link.textContent.trim()) &&
+            url.origin === origin && /^\/Queues\.aspx$/i.test(url.pathname) && url.searchParams.get('qid') === id &&
+            link.getClientRects().length;
+    }), {timeout: TIMEOUT_MS}, target.origin, target.searchParams.get('qid'))).asElement();
+    await query.click();
+    await page.waitForFunction((origin, id, selector) =>
+        location.origin === origin && /^\/Queues\.aspx$/i.test(location.pathname) &&
+        new URLSearchParams(location.search).get('qid') === id && !!document.querySelector(selector),
+    {timeout: TIMEOUT_MS}, target.origin, target.searchParams.get('qid'), GRID_SELECTOR);
+}
 if (!USERNAME || !PASSWORD) {
     console.error('Set DATATRACE_USERNAME and DATATRACE_PASSWORD.');
     process.exit(1);
@@ -47,7 +92,9 @@ const outputPath = process.env.DATATRACE_OUTPUT_JSON || path.join(__dirname, 'qu
 
         phase = "portal login";
         console.log("[*] Checking for login inputs...");
-        await page.waitForSelector('#signInName, #txtUserName, [name*="UserName"], #ctl00_ContentPlaceHolder1_pnlResults', { timeout: TIMEOUT_MS }).catch(() => {});
+        await page.waitForFunction(grid => document.querySelector(`#signInName, #txtUserName, [name*="UserName"], ${grid}`) ||
+            /Currently Logged in as:\s*RVSI-Outsource/i.test(document.body?.innerText || ''),
+        {timeout: TIMEOUT_MS}, GRID_SELECTOR).catch(() => {});
 
         if (!await page.$(usernameSelector)) {
             if (await page.$('#txtUserName')) {
@@ -109,8 +156,9 @@ const outputPath = process.env.DATATRACE_OUTPUT_JSON || path.join(__dirname, 'qu
         }
 
         // Scope table discovery and paging to the portal's results panel.
+        phase = 'checking the queue profile';
+        await openQueueFromRvsi(page);
         phase = "loading the queue grid";
-        const GRID_SELECTOR = '#ctl00_ContentPlaceHolder1_pnlResults';
 
         console.log(`[*] Waiting for queue grid table selector: ${GRID_SELECTOR}...`);
         await page.waitForSelector(GRID_SELECTOR, { visible: true, timeout: TIMEOUT_MS });

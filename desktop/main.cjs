@@ -71,7 +71,7 @@ async function startBackend() {
     DATATRACE_FULL_TRACKER: settings.fullTrackerTitle, DATATRACE_REMAINING_TRACKER: settings.remainingTrackerTitle,
     DATATRACE_USERNAME: settings.username, DATATRACE_PASSWORD: settings.password,
     DATATRACE_CONNECTION_RECOVERY: vault.status()?.status === 'locked' || settings.connectionRepairPending ? '1' : '0',
-    GOOGLE_SERVICE_ACCOUNT_JSON: settings.serviceAccount, DATATRACE_HEADLESS: 'false',
+    GOOGLE_SERVICE_ACCOUNT_JSON: settings.serviceAccount, DATATRACE_HEADLESS: String(settings.headless === true),
     DATATRACE_NODE_EXECUTABLE: process.execPath,
     DATATRACE_EXTRACTOR_DIR: app.isPackaged ? path.join(process.resourcesPath, 'extractor') : path.join(root, '.desktop-build', 'extractor'),
     PUPPETEER_EXECUTABLE_PATH: detectBrowser(),
@@ -233,6 +233,7 @@ async function launch() {
     webPreferences: {preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, spellcheck: false}});
   updates = createUpdater({updater: require('electron-updater').autoUpdater,
     enabled: app.isPackaged && process.platform === 'win32', version: app.getVersion(),
+    releaseBuild: require('./build-info.json').releaseBuild,
     notify: state => { if (window && !window.isDestroyed()) window.webContents.send('desktop:update-state', state); },
     prepareInstall: async () => {
       if (restarting || quitRequested) throw Error('Wait for the app to finish restarting before installing.');

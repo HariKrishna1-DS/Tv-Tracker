@@ -1,12 +1,9 @@
 import {LoadingScreen} from './LoadingExperience';
-import {FilterableTable} from './ColumnFilters';
-import React, {useDeferredValue,useEffect,useMemo,useRef,useState} from 'react';
+import React, {useDeferredValue,useEffect,useMemo,useState} from 'react';
 import {LoaderCircle,Search} from 'lucide-react';
 import {Dialog,OfflineNotice} from './DesktopExperience';
 import {DataTable} from './WorkspaceViews';
 import {api,str} from './workspaceUtils';
-
-const countGroups={'Received':'received','Completed':'completed','Clarification':'clarification','Cancelled':'cancelled','Vendor Pending':'vendor','In-House Pending':'in_house','Capacity':'received','Ext capacity':'received'};
 
 export const reportDateLabel=value=>/^\d{4}-\d{2}-\d{2}$/.test(str(value))?`${value.slice(8,10)}-${value.slice(5,7)}-${value.slice(2,4)}`:str(value);
 
@@ -15,7 +12,6 @@ export default function DateOrdersDialog({kind,date='',month='',year='',aggregat
   const [group,setGroup]=useState(initialGroup),[search,setSearch]=useState(''),[editing,setEditing]=useState(null),[draft,setDraft]=useState({});
   const [busy,setBusy]=useState(false),[editError,setEditError]=useState(''),[message,setMessage]=useState('');
   const [selectedDate,setSelectedDate]=useState(date);
-  const dateList=useRef(null);
   const monthLabel=month?new Intl.DateTimeFormat('en',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(`${month}-01T00:00:00Z`)):'';
   const query=useDeferredValue(search).toLowerCase();
   useEffect(()=>{
@@ -27,13 +23,6 @@ export default function DateOrdersDialog({kind,date='',month='',year='',aggregat
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
   },[kind,selectedDate,month,year,aggregate,reload]);
-  useEffect(()=>{
-    const list=dateList.current,selected=list?.querySelector('[aria-pressed="true"]');
-    if(!selected)return;
-    const bounds=list.getBoundingClientRect(),row=selected.closest('tr').getBoundingClientRect();
-    const header=list.querySelector('thead').getBoundingClientRect().height;
-    if(row.bottom>bounds.bottom||row.top<bounds.top+header)list.scrollTop+=row.top-bounds.top-header;
-  },[details?.date,editing,month]);
   const selected=singleGroup||details?.groups.find(item=>item.key===group)||details?.groups[0];
   const columns=useMemo(()=>{
     const names=new Set(group==='changes'
@@ -69,20 +58,21 @@ export default function DateOrdersDialog({kind,date='',month='',year='',aggregat
       setSelectedDate(details.date);setEditing(null);setReload(value=>value+1);onUpdated?.();
     }catch(error){setEditError(error.message);}finally{setBusy(false);}
   }
-  function chooseDate(day,column='Received'){setSelectedDate(day);setGroup(countGroups[column]||'received');setSearch('');setEditError('');setMessage('');}
+  function chooseDate(day){setSelectedDate(day);setSearch('');setEditError('');setMessage('');}
   function close(){if(!busy)onClose();}
-  return <Dialog title={`${singleGroup?.label||(kind==='capacity'?'Capacity orders':'Daily orders')} · ${monthLabel||(year?`${year} YTD`:reportDateLabel(date))}`} onClose={close} className={`detail-dialog date-orders-dialog${singleGroup?' orders-detail-dialog':''}`}>
+  return <Dialog title={`${singleGroup?.label||(kind==='capacity'?'Capacity orders':'Daily orders')} · ${monthLabel||(year?`${year} YTD`:reportDateLabel(date))}`} onClose={close} className={`detail-dialog date-orders-dialog${kind==='capacity'?' capacity-orders-dialog':''}${singleGroup?' orders-detail-dialog':''}`}>
     <div className="dialog-content"><OfflineNotice snapshot={details}/>
       {message&&<p className="notice success" role="status">{message}</p>}
       {target&&<p className="report-context">{target}</p>}
       {error&&<div className="notice warning" role="alert">{error}<button type="button" className="secondary" onClick={()=>setReload(value=>value+1)}>Retry details</button></div>}
       {editError&&<p className="notice warning" role="alert">{editError}</p>}
-        {!hideSummary&&!editing&&month&&details&&<section className="capacity-month-days" aria-busy={loading} aria-label={`Daily capacity for ${monthLabel}`}>
-          <h3>Daily dates · {monthLabel}</h3>{aggregate&&<button type="button" className="text-button" onClick={()=>chooseDate('')} aria-pressed={!selectedDate}>All orders · {monthLabel}</button>}
-          <p className="report-context">Select a date to view and edit its orders below. Saturday and Sunday receipts and completions are included on the preceding Friday.</p>
-          {details.daily?.length?<div ref={dateList} className="table-scroll"><FilterableTable><thead><tr>{details.capacity_columns.map(column=><th key={column}>{column}</th>)}</tr></thead><tbody>{details.daily.map(day=><tr key={day.Date} className={details.date===day.Date?'daily-date-selected':undefined}>{details.capacity_columns.map(column=><td key={column}>{column==='Date'?<button type="button" className="text-button" aria-pressed={details.date===day.Date} disabled={busy} onClick={()=>chooseDate(day.Date)}>{reportDateLabel(day.Date)}</button>:<button type="button" className="text-button" aria-label={`${reportDateLabel(day.Date)}, ${column}: ${day[column]??0}`} disabled={busy} onClick={()=>chooseDate(day.Date,column)}>{day[column]??0}</button>}</td>)}</tr>)}</tbody></FilterableTable></div>:<p className="muted">No capacity activity is available for this month.</p>}
-          {details.date&&<h3 className="capacity-selected-date">Orders · {reportDateLabel(details.date)}</h3>}
-        </section>}
+      {!hideSummary&&!editing&&month&&details?.daily?.length>0&&<label className="capacity-date-picker">
+        Reporting date
+        <select value={selectedDate||(aggregate?'':details.date||'')} onChange={event=>chooseDate(event.target.value)}>
+          {aggregate&&<option value="">All dates</option>}
+          {details.daily.map(day=><option key={day.Date} value={day.Date}>{reportDateLabel(day.Date)}</option>)}
+        </select>
+      </label>}
       {editing?<form className="date-order-editor" aria-label="Edit order details" onSubmit={save}>
         <div className="section-heading"><h3>Edit order {editing.order['Order Number']}</h3><button type="button" className="secondary" disabled={busy} onClick={()=>{setEditing(null);setEditError('');}}>Back to orders</button></div>
         {editing.source_workbook&&<p className="report-context">Source workbook: {editing.source_workbook}</p>}

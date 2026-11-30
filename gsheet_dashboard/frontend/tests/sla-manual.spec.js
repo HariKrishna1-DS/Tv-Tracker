@@ -46,7 +46,9 @@ async function setup(page,{rejectDelete=false,fullComments=false}={}){
           const request=route.request().postDataJSON();saves.push(request);
           const row=rows.find(r=>r['Order Number'].toLowerCase()===request.order_number.toLowerCase());
           if(request.fields.Borrower==='Stale draft')return route.fulfill({status:409,json:{error:'This order changed. Look up the Order Number again before saving.'}});
-          const values={...request.fields,Status:request.status,'SLA Expiration':request.fields['SLA Expiration'],'SLA Category':request.fields['SLA Expiration'].startsWith('2026-10-19')?'Today SLA':'Future SLA',_sla_revision:'2'};
+          const expiration=request.fields['SLA Expiration']??row?.['SLA Expiration']??'';
+          const values={...request.fields,Status:request.status,'SLA Expiration':expiration,
+            'SLA Category':request.sla_category_override||(expiration.startsWith('2026-10-19')?'Today SLA':'Future SLA'),_sla_revision:'2'};
           if(row)Object.assign(row,values);else rows.push({...values,'Order Number':request.order_number,'Queue Presence':'Manual addition'});
           body={order_number:request.order_number,status:request.status,created:!row,publication:{synced:true}};
         }

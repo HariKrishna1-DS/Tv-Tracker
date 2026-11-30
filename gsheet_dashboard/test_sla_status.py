@@ -62,6 +62,25 @@ class SlaStatusTests(unittest.TestCase):
                                      'red-negative': 'Negative SLA', 'unicode-negative': 'Negative SLA',
                                      'red-absolute': 'Negative SLA'})
 
+    def test_yearless_deadline_rolls_forward_when_queue_marks_it_not_overdue(self):
+        snapshot = {'updated_at': '2026-11-30T07:17:08Z', 'report_scope': 'preview',
+                    'sheets': {'Overview': {'rows': [
+                        {'Order Number': 'TPS-AD-101-10929618', 'SLA Expiration*': '01/15 12:59 PM',
+                         'SLA Expiration': '2026-01-15 12:59:00',
+                         'SLA Expiration Overdue': False},
+                        {'Order Number': 'overdue', 'SLA Expiration*': '01/15 12:59 PM',
+                         'SLA Expiration Overdue': True},
+                        {'Order Number': 'explicit-year', 'SLA Expiration*': '01/15/2026 12:59 PM',
+                         'SLA Expiration Overdue': False},
+                        {'Order Number': 'same-day', 'SLA Expiration*': '11/30 12:59 PM',
+                         'SLA Expiration Overdue': False},
+                    ], 'columns': []}}}
+        report = build_sla_status(snapshot)
+        self.assertEqual({row['Order Number']: row['SLA Category'] for row in report['rows']},
+                         {'TPS-AD-101-10929618': 'Future SLA', 'overdue': 'Negative SLA',
+                          'explicit-year': 'Negative SLA', 'same-day': 'Today SLA'})
+        self.assertEqual(report['rows'][0]['SLA Expiration*'], '01/15/2027 12:59 PM')
+
     def test_one_day_countdown_takes_precedence_over_its_normalized_deadline(self):
         snapshot = {'sheets': {'Overview': {'rows': [
             {'Order Number': 'countdown', 'Status': 'Typing in Progress',
@@ -70,6 +89,20 @@ class SlaStatusTests(unittest.TestCase):
         report = build_sla_status(snapshot, self.today)
         self.assertEqual(report['rows'][0]['SLA Category'], 'Today SLA')
         self.assertEqual(report['totals']['Future SLA'], 0)
+
+    def test_positive_queue_countdown_stays_today_across_the_ist_day_boundary(self):
+        snapshot = {'updated_at': '2026-11-19T12:19:43+05:30', 'report_scope': 'preview',
+                    'sla_reference_at': '2026-11-18T23:10:00', 'sheets': {'Overview': {'rows': [
+                        {'Order Number': 'positive', 'SLA Expiration*': '7h 10m',
+                         'SLA Expiration': '2026-11-19 07:59:43'},
+                        {'Order Number': 'negative', 'SLA Expiration*': '-4h 54m'},
+                        {'Order Number': 'future', 'SLA Expiration*': '11/20 12:59 PM'},
+                    ], 'columns': []}}}
+        report = build_sla_status(snapshot)
+        self.assertEqual(report['as_of'], '2026-11-19')
+        self.assertEqual({row['Order Number']: row['SLA Category'] for row in report['rows']}, {
+            'positive': 'Today SLA', 'negative': 'Negative SLA', 'future': 'Future SLA',
+        })
 
     def test_summary_download_and_exclusions_reconcile(self):
         report = build_sla_status(self.snapshot, self.today)

@@ -6,6 +6,9 @@ const {createUpdater, scheduleUpdateChecks} = require('../updater.cjs');
 function fixture(options={}) {
   const updater = new EventEmitter(); let installs=0, checks=0, downloads=0, prepared=0;
   updater.setFeedURL = options => {updater.productionFeed=options;};
+  updater.isUpdateAvailable = async info => info.version === '2.3.0';
+  updater.isUpdateSupported = () => true;
+  updater.isUserWithinRollout = async () => true;
   updater.checkForUpdates = async () => {checks++; updater.emit('update-available',{version:'2.3.0'});};
   updater.downloadUpdate = async () => {downloads++;updater.emit('download-progress',{percent:42});updater.emit('update-downloaded',{version:'2.3.0'});};
   updater.quitAndInstall = (silent, restart) => {assert.equal(silent,true);assert.equal(restart,true);installs++;};
@@ -13,6 +16,29 @@ function fixture(options={}) {
   const controller=createUpdater({updater,enabled:true,version:'2.2.0',notify:s=>states.push(s),prepareInstall:async()=>{prepared++;},...options});
   return {updater,controller,states,counts:()=>({checks,downloads,installs,prepared})};
 }
+test('ReUpdate offers only a newer build of the installed version',async()=>{
+  const {updater,controller}=fixture({releaseBuild:21});
+  let info={version:'2.2.0',releaseBuild:22};
+  updater.checkForUpdates=async()=>updater.emit(await updater.isUpdateAvailable(info)
+    ?'update-available':'update-not-available',info);
+  assert.equal((await controller.check()).reupdate,true);
+  updater.downloadUpdate=async()=>{
+    assert.equal(updater.disableDifferentialDownload,true);
+    updater.emit('update-downloaded',info);
+  };
+  assert.equal((await controller.download()).status,'downloaded');
+  const installed=fixture({releaseBuild:22});
+  for(const releaseBuild of [undefined,21,22]){
+    installed.updater.checkForUpdates=async()=>{
+      const release={version:'2.2.0',releaseBuild};
+      installed.updater.emit(await installed.updater.isUpdateAvailable(release)
+        ?'update-available':'update-not-available',release);
+    };
+    const state=await installed.controller.check();
+    assert.equal(state.status,'current');
+    assert.equal(state.reupdate,false);
+  }
+});
 test('checking and downloading never install; installation is explicit and prepared',async()=>{
   const f=fixture();assert.equal(f.updater.autoDownload,false);assert.equal(f.updater.autoInstallOnAppQuit,false);
   assert.equal(f.updater.allowDowngrade,false);assert.equal(f.updater.allowPrerelease,false);

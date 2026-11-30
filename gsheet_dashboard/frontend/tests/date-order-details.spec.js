@@ -134,9 +134,15 @@ test('capacity totals sum direct counts and dates open exact received, completed
   await expect(dialog.locator('tbody tr')).toHaveCount(15);
   await dialog.getByLabel('Search detail records').fill(fixture.rows[64]['Order Number']);
   await expect(dialog.locator('tbody tr')).toHaveCount(1);
+  let exported;
+  await page.route('**/api/export/filtered-excel',async route=>{
+    exported=route.request().postDataJSON();
+    await route.fulfill({body:'mock workbook',contentType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  });
   const downloaded=page.waitForEvent('download');
-  await dialog.getByRole('button',{name:'Filtered CSV'}).click();
-  expect((await downloaded).suggestedFilename()).toContain('filtered.csv');
+  await dialog.getByRole('button',{name:'Filtered Excel'}).click();
+  expect((await downloaded).suggestedFilename()).toContain('filtered.xlsx');
+  expect(exported.rows.length).toBeGreaterThan(0);
   await dialog.getByRole('button',{name:'Completed 2',exact:true}).click();
   await expect(dialog.locator('tbody tr')).toHaveCount(2);
   await expect(dialog.getByLabel('Search detail records')).toHaveValue('');
@@ -188,28 +194,28 @@ test('monthly, daily total and YTD numbers request aggregate records',async({pag
   expect(errors).toEqual([]);
 });
 
-test('monthly capacity opens daily dates and editable orders inside the same popup',async({page})=>{
+test('monthly capacity uses a compact date picker and a wider editable orders table',async({page})=>{
   const {fixture,writes,errors}=await setup(page);
   await page.getByRole('button',{name:'Capacity Report',exact:true}).click();
   await page.getByRole('button',{name:'Aug-26',exact:true}).click();
   let dialog=page.getByRole('dialog',{name:'Capacity orders · August 2026'});
-  await expect(dialog.getByRole('button',{name:'20-08-26',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(dialog.getByLabel('Reporting date')).toHaveValue('2026-08-20');
   await expect(dialog.locator('.table-section tbody tr')).toHaveCount(1);
   await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'Sep-26',exact:true}).click();
   dialog=page.getByRole('dialog',{name:'Capacity orders · September 2026'});
-  await expect(dialog).toContainText('Saturday and Sunday receipts and completions are included on the preceding Friday.');
-  await expect(dialog.locator('.capacity-month-days tbody tr')).toHaveCount(2);
+  await expect(dialog.getByRole('table')).toHaveCount(1);
+  expect((await dialog.boundingBox()).width).toBeGreaterThan(1100);
   await expect(dialog.locator('.table-section tbody tr')).toHaveCount(5);
-  await dialog.getByRole('button',{name:'30-09-26',exact:true}).click();
-  await expect(dialog.getByRole('heading',{name:'Orders · 30-09-26',exact:true})).toBeVisible();
-  await expect(dialog.getByRole('button',{name:'30-09-26',exact:true})).toBeFocused();
+  await dialog.getByLabel('Reporting date').focus();
+  await dialog.getByLabel('Reporting date').selectOption('2026-09-30');
+  await expect(dialog.getByLabel('Reporting date')).toBeFocused();
   await expect(dialog.locator('.table-section tbody tr')).toHaveCount(1);
   await dialog.getByRole('button',{name:`Edit order ${fixture.rows[5]['Order Number']}`,exact:true}).click();
   await dialog.getByLabel('Edit Client',{exact:true}).fill('Monthly correction');
   await dialog.getByRole('button',{name:'Save order changes',exact:true}).click();
   await expect(dialog.getByRole('status').filter({hasText:'saved'})).toContainText('saved');
-  await expect(dialog.getByRole('button',{name:'30-09-26',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(dialog.getByLabel('Reporting date')).toHaveValue('2026-09-30');
   expect(writes[0]).toMatchObject({report_date:'2026-09-30',changes:{Client:'Monthly correction'}});
   await page.screenshot({path:'test-results/capacity-month-drilldown.png',fullPage:true});
   await page.setViewportSize({width:390,height:844});

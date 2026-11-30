@@ -78,7 +78,8 @@ class ReportWorkspace:
 
     def public(self):
         value = self.read()
-        public = {k: v for k, v in value.items() if k not in ('imported', 'sla_comparison_report', 'cloud_baseline', 'tracker_status_baseline', 'other_tab_status_baseline', 'sheet_status_overrides', 'sheet_status_override_previews', 'sla_preview_statuses', 'sla_preview_order_edits', 'sla_preview_manual_orders', 'sla_preview_custom_statuses', 'sla_import_custom_statuses')}
+        public = {k: v for k, v in value.items() if k not in ('imported', 'sla_comparison_report', 'cloud_baseline', 'tracker_status_baseline', 'other_tab_status_baseline', 'sheet_status_overrides', 'sheet_status_override_previews', 'sla_preview_statuses', 'sla_preview_order_edits', 'sla_preview_manual_orders', 'sla_preview_custom_statuses', 'sla_import_custom_statuses', 'sla_manual_change_history')}
+        public.pop('sla_manual_undo_receipts', None)
         effective = Counter(row.get('Source workbook', '') for row in (value.get('imported') or {}).get('rows', []))
         public['imports'] = [{'name': s['name'], 'rows': len(s['rows']), 'orders': len((value.get('imported') or {}).get('rows', [])) if s.get('legacy') else effective[s['name']],
                               'worksheets': len(s['files']), 'legacy': s.get('legacy', False)}
@@ -927,12 +928,29 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
         query = request.args.get('search', '').strip().casefold()[:200]
         if not query:
             return jsonify(rows=[], columns=[], total=0)
-        snapshot = capacity_snapshot(workspace.read()) if request.args.get('scope') == 'capacity' else load_snapshot()
+        capacity = request.args.get('scope') == 'capacity'
+        settings = workspace.read() if capacity else None
+        snapshot = capacity_snapshot(settings) if capacity else load_snapshot()
         overview = snapshot['sheets']['Overview']
         rows = overview['rows']
         exact = [row for row in rows if str(row.get('Order Number', '')).strip().casefold() == query]
         matches = exact or [row for row in rows if query in str(row.get('Order Number', '')).casefold()]
-        return jsonify(rows=matches[:200], columns=overview['columns'], total=len(matches),
+        results = matches[:200]
+        if capacity and results:
+            # The Overview numbers rows by arrival. For Capacity search, use the
+            # imported workbook value and keep repeated order rows independent.
+            from production_export import norm, SERIAL_NUMBER_HEADERS
+            from tracker_sync import key
+            wanted = {row['_record_key'] for row in results}
+            serials = {}
+            for row in (settings.get('imported') or {}).get('rows', []):
+                identity = key(row)
+                if identity in wanted:
+                    serials[identity] = next((value for header, value in row.items()
+                                              if norm(header) in SERIAL_NUMBER_HEADERS
+                                              and value is not None and str(value).strip()), '')
+            results = [dict(row, No=serials.get(row['_record_key'], '')) for row in results]
+        return jsonify(rows=results, columns=overview['columns'], total=len(matches),
                        mode=snapshot.get('mode'), source=snapshot.get('source'), offline=snapshot.get('offline', False))
 
     @app.get('/api/capacity-report/details')
@@ -1081,6 +1099,72 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
 
     sla_status_cache = {'checked': float('-inf'), 'revision': None, 'snapshot': None}
 
+    def change_history_key(report):
+        if report.get('report_scope') == 'imported_date':
+            return f"date:{report['report_date']}"
+        return f"preview:{report.get('preview_id')}:{report.get('updated_at') or report.get('as_of')}"
+
+    def record_sla_changes(report, orders, undo_token=None, receipt=None):
+        changed_at = datetime.now(timezone.utc).isoformat()
+        entries = [dict(change, order_number=number, action='Edit', changed_at=changed_at)
+                   for number, changes in orders for change in changes]
+        if entries:
+            with workspace.lock:
+                settings = workspace.read()
+                history = settings.get('sla_manual_change_history') or {}
+                key = change_history_key(report)
+                receipts = settings.get('sla_manual_undo_receipts') or {}
+                if receipt:
+                    receipts[undo_token] = receipt
+                    for entry in entries:
+                        entry['undo_token'] = undo_token
+                history[key] = entries + history.get(key, [])
+                workspace.save(sla_manual_change_history=history, sla_manual_undo_receipts=receipts)
+
+    def remove_undone_sla_changes(history_key, undo_token):
+        with workspace.lock:
+            settings = workspace.read()
+            history = settings.get('sla_manual_change_history') or {}
+            receipts = settings.get('sla_manual_undo_receipts') or {}
+            history[history_key] = [entry for entry in history.get(history_key, [])
+                                    if entry.get('undo_token') != undo_token]
+            receipts.pop(undo_token, None)
+            workspace.save(sla_manual_change_history=history, sla_manual_undo_receipts=receipts)
+
+    def with_change_history(report, settings):
+        history = settings.get('sla_manual_change_history') or {}
+        receipts = settings.get('sla_manual_undo_receipts') or {}
+        entries = []
+        undone = Counter()
+        for stored in history.get(change_history_key(report), []):
+            entry = dict(stored)
+            order_field = (entry['order_number'], entry['field'])
+            if entry['action'] == 'Undo':
+                undone[(*order_field, entry['after'], entry['before'])] += 1
+                continue
+            change = (*order_field, entry['before'], entry['after'])
+            if undone[change] and entry.get('undo_token') not in receipts:
+                undone[change] -= 1
+                continue
+            if entry.get('undo_token') not in receipts:
+                entry.pop('undo_token', None)
+            # These legacy entries only existed when the calculated category stayed the same.
+            if entry['field'] == 'SLA Category setting':
+                if entry['before'] == 'Automatic':
+                    entry['before'] = entry['after']
+                if entry['after'] == 'Automatic':
+                    entry['after'] = entry['before']
+            entries.append(entry)
+        return dict(report, manual_changes=entries)
+
+    def record_status_moves(report, selected, old, new):
+        from tracker_sync import key
+        selected = set(selected)
+        change = {'field': 'Status', 'before': old, 'after': new}
+        record_sla_changes(report, ((row['Order Number'], [change])
+            for row in report['rows'] + report['excluded_rows']
+            if row['Status'] == old and key(row) in selected))
+
     def load_sla_report(preview_id=None, report_date=None):
         from sla_status import build_sla_status, preview_snapshot, tracker_status_rows, imported_date_snapshot
         settings = workspace.read()
@@ -1090,7 +1174,8 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
                 selected if selected is not None else settings.get('sla_import_date'), strict=selected is not None)
             from sla_import_manual import decorate
             snapshot = decorate(snapshot, settings)
-            return dict(build_sla_status(snapshot), sync_error=settings.get('cloud_refresh_error'))
+            report = dict(build_sla_status(snapshot), sync_error=settings.get('cloud_refresh_error'))
+            return with_change_history(report, settings)
         return load_preview_sla_report(preview_id)
 
     def load_preview_sla_report(preview_id=None):
@@ -1113,10 +1198,32 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
             except Exception:
                 # A saved preview remains usable while its tracker is offline.
                 pass
-        return dict(build_sla_status(snapshot), sync_error=settings.get('sla_sync_error'))
+        report = dict(build_sla_status(snapshot), sync_error=settings.get('sla_sync_error'))
+        return with_change_history(report, settings)
+
+    def refresh_exported_workbooks(paths):
+        with workspace.lock:
+            previous = workspace.read().get('imported')
+            sources = import_sources(previous)
+            names = {source['name'].casefold() for source in sources if not source.get('legacy')}
+            uploads = [(path.name, path.read_bytes()) for path in paths if path.name.casefold() in names]
+            if not uploads:
+                return []
+            updated = read_report_files(uploads)
+            replacements = {source['name'].casefold(): source for source in updated['sources']}
+            next_sources = [replacements.get(source['name'].casefold(), source) for source in sources]
+            if next_sources == sources:
+                return []
+            imported = preserve_sheet_edits(previous, combine_sources(next_sources))
+            workspace.save(imported=imported, files=imported['files'], row_count=len(imported['rows']),
+                           imported_at=imported['created'], cloud_baseline=None, cloud_reset=True,
+                           cloud_refresh_error=None)
+        invalidate()
+        queue_publication()
+        return [name for name, _ in uploads]
 
     from production_export import register_production_export
-    register_production_export(app, workspace, load_preview_sla_report)
+    register_production_export(app, workspace, load_preview_sla_report, refresh_exported_workbooks)
 
     def publish_selected_sla(report):
         from sla_status import publish_preview_sla
@@ -1224,27 +1331,67 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
     @app.post('/api/sla-statuses')
     @app.post('/api/sla-order')
     def edit_manual_sla():
-        from sla_manual import save_order, save_status, delete_status
+        from sla_manual import save_order, save_status, delete_status, find_order, editable_fields, undo_order
         body = request.get_json(silent=True) or {}
         acquired = gate.acquire(timeout=10) if body.get('mode') == 'excel' else gate.acquire(blocking=False)
         if not acquired:
             return jsonify(error='Wait for the current capture or Sheets update to finish, then save.'), 409
         try:
             with sync_lock(workspace.store.root):
-                report = manual_sla_report(body.get('preview_id'), body.get('report_date'), body.get('mode'))
-                if report['report_scope'] == 'imported_date':
-                    from sla_import_manual import save_order, save_status, delete_status
-                if request.path == '/api/sla-statuses':
+                undo_token = body.get('undo_token') if request.path == '/api/sla-order' else None
+                if undo_token is not None:
+                    receipts = workspace.read().get('sla_manual_undo_receipts') or {}
+                    receipt = receipts.get(undo_token) if isinstance(undo_token, str) else None
+                    if not receipt:
+                        raise ValueError('This undo is no longer available.')
+                    scope, number, restore, _, history_key = receipt
+                else:
+                    scope = (body.get('preview_id'), body.get('report_date'), body.get('mode'))
+                report = manual_sla_report(*scope)
+                imported = report['report_scope'] == 'imported_date'
+                if imported:
+                    from sla_import_manual import save_order, save_status, delete_status, find_order, editable_fields, undo_order
+                if undo_token is not None:
+                    if history_key != change_history_key(report):
+                        raise ValueError('This undo belongs to a different report.')
+                    undo_order(workspace, report, restore)
+                    remove_undone_sla_changes(history_key, undo_token)
+                    result = {'order_number': number, 'undone': True}
+                elif request.path == '/api/sla-statuses':
                     action = body.get('action', 'create')
                     if action == 'delete':
                         result = delete_status(workspace, report, body)
+                        if result['moved']:
+                            record_status_moves(report, body['order_numbers'], result['status'], result['replacement'])
                     elif action == 'create':
                         result = {'status': save_status(workspace, report, body.get('status'), body.get('previous'))}
                     else:
                         raise ValueError('Choose create or delete for a manual status.')
                 else:
                     result = save_order(workspace, report, body)
-                if report['report_scope'] == 'imported_date':
+                    before = result.pop('_before')
+                    restore = result.pop('_undo')
+                    if before is not None:
+                        updated = manual_sla_report(*scope)
+                        number = result['order_number']
+                        after = find_order(updated, number, result['source_workbook'], before.get('_record_key', '')) if imported else find_order(updated, number)
+                        if after is not None:
+                            def values(row):
+                                return {'Status': row.get('Status', ''), 'SLA Category': row.get('SLA Category', ''),
+                                        **editable_fields(row)}
+
+                            old, new = values(before), values(after)
+                            result['changes'] = [{'field': field, 'before': old[field], 'after': value}
+                                                 for field, value in new.items() if old[field] != value]
+                            if before.get('_sla_category_override', '') != after.get('_sla_category_override', '') and old['SLA Category'] == new['SLA Category']:
+                                result['changes'].append({'field': 'SLA Category setting',
+                                    'before': old['SLA Category'], 'after': new['SLA Category']})
+                        if restore and result.get('changes'):
+                            token = secrets.token_urlsafe(24)
+                            record_sla_changes(report, [(number, result['changes'])], undo_token=token,
+                                receipt=(scope, number, restore, result['changes'], change_history_key(report)))
+                            result['undo_token'] = token
+                if imported:
                     invalidate()
                     return jsonify(**result, publication=queue_publication())
                 return jsonify(**result, publication=publish_selected_sla(load_sla_report(report['preview_id'])))
@@ -1292,6 +1439,7 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
                     count = rename_preview_status(workspace, snapshot, old, new,
                                                   [number.strip().casefold() for number in selected],
                                                   individual=edit_scope == 'orders')
+                    record_status_moves(report, [number.strip().casefold() for number in selected], old, new)
                     workspace.save(sla_preview_id=preview_id)
                     return jsonify(updated=count, status=new,
                                    publication=publish_selected_sla(load_sla_report(preview_id)))
@@ -1303,6 +1451,7 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
                             raise ValueError('Choose an available report date.')
                         report = load_sla_report(report_date=body['sla_report_date'])
                         count = move_status(workspace, report, old, new, selected, individual=edit_scope == 'orders')
+                        record_status_moves(report, selected, old, new)
                         invalidate()
                         return jsonify(updated=count, status=new, publication=queue_publication())
                     book, _ = get_book()
