@@ -417,6 +417,28 @@ class SlaQueueRulesTests(unittest.TestCase):
         self.assertEqual(rows['approval']['SLA Category'], 'Negative SLA')
         totals = next(row for row in latest['summary'] if row['Status'] == 'Attorney Approval')
         self.assertEqual(totals['Grand Total'], 2)
+    def test_attorney_approval_product_takes_priority_in_extracted_sla_status(self):
+        self.capture(1, [
+            {'Order Number': 'approval', 'Product': 'Attorney Approval', 'Task Status': 'Available'},
+            {'Order Number': 'hold', 'Product': 'Attorney Appro..', 'ETA Comments': 'ON HOLD',
+             'SLA Expiration Overdue': 'true'},
+            {'Order Number': 'fix', 'Product': 'Attorney Appro\u2026', 'Task Status': 'Available'},
+            {'Order Number': 'fix', 'Product': 'Full Title', 'Task Name': 'CRSP2'},
+            {'Order Number': 'hold', 'Product': 'Attorney Approval', 'Task Status': 'Available'},
+            {'Order Number': 'other', 'Product': 'Full Title', 'ETA Comments': 'Attorney Approval'},
+        ])
+        report = self.client.get('/api/sla-status').json
+        product = report['attorney_approval']
+        self.assertEqual(product['capture_row_count'], 4)
+        self.assertEqual({row['Order Number']: row['Status'] for row in product['orders']}, {
+            'approval': 'Attorney Approval', 'hold': 'Attorney Approval', 'fix': 'Attorney Approval',
+        })
+        fix = next(row for row in product['orders'] if row['Order Number'] == 'fix')
+        self.assertEqual(fix['Captured Product'], 'Attorney Appro\u2026')
+        approval = next(row for row in report['summary'] if row['Status'] == 'Attorney Approval')
+        self.assertEqual(approval['Grand Total'], 3)
+        self.assertEqual(approval['Negative SLA'], 1)
+        self.assertEqual(report['totals']['Grand Total'], 4)
 
     def test_manual_edit_overrides_queue_rules_and_only_changes_selected_order(self):
         self.capture(1, [{'Order Number': number, 'Task Name': 'CRSP2', 'SLA Expiration*': '2h'}

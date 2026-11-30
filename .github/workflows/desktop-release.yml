@@ -38,7 +38,9 @@ jobs:
         env:
           CSC_LINK: ${{ github.event_name != 'pull_request' && secrets.TV_TRACKER_CSC_LINK || '' }}
           CSC_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.TV_TRACKER_CSC_KEY_PASSWORD || '' }}
-        run: ./desktop/build.ps1 -Python python
+        run: |
+          @{ releaseBuild = [int64]$env:GITHUB_RUN_NUMBER } | ConvertTo-Json -Compress | Set-Content desktop/build-info.json
+          ./desktop/build.ps1 -Python python
       - name: Run desktop and engine regression tests
         shell: pwsh
         run: |
@@ -46,6 +48,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Desktop tests failed' }
           node --test gsheet_dashboard/test_browser_options.cjs gsheet_dashboard/test_scraper.cjs gsheet_dashboard/test_refresh_queue.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Extractor fixture tests failed' }
+          node gsheet_dashboard/test_scraper.cjs --rvsi
+          if ($LASTEXITCODE -ne 0) { throw 'RVSI queue fallback test failed' }
           $env:PYTHONPATH = "$pwd/.desktop-build/deps;$pwd/gsheet_dashboard"
           python -m unittest discover -s gsheet_dashboard -p 'test_*.py'
           if ($LASTEXITCODE -ne 0) { throw 'Engine tests failed' }
@@ -75,6 +79,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Source archive verification failed' }
           node desktop/verify-release.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Update manifest integrity check failed' }
+          Add-Content -LiteralPath "release/$version/latest.yml" -Value "releaseBuild: $env:GITHUB_RUN_NUMBER"
           if ((Get-Item "release/$version/Tv-Tracker-$version-x64.exe").VersionInfo.ProductVersion -ne $version) { throw 'Installer product version does not match the release' }
           Get-ChildItem -LiteralPath "release/$version" -File | Where-Object { $_.Name -like 'Tv-Tracker-*' -or $_.Name -eq 'latest.yml' } | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -125,8 +130,23 @@ jobs:
           "number=$version" >> $env:GITHUB_OUTPUT
           $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v$version" 2>release-lookup.err
           if ($LASTEXITCODE -eq 0) {
-            if (($release | ConvertFrom-Json).draft) { throw 'An unfinished draft exists. Inspect it before retrying this version.' }
-            "publish=false" >> $env:GITHUB_OUTPUT
+            $existing = $release | ConvertFrom-Json
+            if ($existing.draft) { throw 'An unfinished draft exists. Inspect it before retrying this version.' }
+            $latest = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw 'Could not verify the current release.' }
+            if ($latest.tag_name -ne "v$version" -or $existing.body -match "(?m)^Build source commit: $env:GITHUB_SHA\s*$") {
+              "publish=false" >> $env:GITHUB_OUTPUT
+            } else {
+              gh release download "v$version" --pattern latest.yml --dir existing-release
+              if ($LASTEXITCODE -ne 0) { throw 'Could not verify the already published build.' }
+              $manifest = Get-Content existing-release/latest.yml -Raw
+              if ($manifest -match '(?m)^releaseBuild:\s*(\d+)\s*$' -and [long]$Matches[1] -ge [long]$env:GITHUB_RUN_NUMBER) {
+                "publish=false" >> $env:GITHUB_OUTPUT
+              } else {
+                "publish=true" >> $env:GITHUB_OUTPUT
+                "reupdate=true" >> $env:GITHUB_OUTPUT
+              }
+            }
           } elseif ((Get-Content release-lookup.err -Raw) -match 'HTTP 404') {
             "publish=true" >> $env:GITHUB_OUTPUT
           } else { throw 'Could not query GitHub releases. No release will be created.' }
@@ -136,6 +156,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          REUPDATE: ${{ steps.version.outputs.reupdate }}
         run: |
           $version = (Get-Content desktop/package.json | ConvertFrom-Json).version
           $folder = "release/$version"
@@ -153,6 +174,31 @@ jobs:
           $notes = "docs/TV_TRACKER_$($version.Replace('.', '_'))_RELEASE.md"
           $body = if (Test-Path -LiteralPath $notes) { Get-Content -LiteralPath $notes -Raw } else { "Tv Tracker $version" }
           @($body, '', "Download Tv-Tracker-$version-x64.exe from Assets to install on Windows x64.", 'When replacing a 2.x installation with 1.0.x, install manually because the updater prevents downgrades.', 'Local captures and encrypted connections are retained.', '', $signingNote, 'Installer SHA-512 is verified against latest.yml; SHA256SUMS.txt covers all downloadable files.', '', "Build source commit: $env:GITHUB_SHA") | Set-Content release-notes.txt
+          if ($env:REUPDATE -eq 'true') {
+            # Keep the previous installer usable until the new manifest is uploaded.
+            $manifest = "$folder/latest.yml"
+            $prefix = "Tv-Tracker-$version"
+            $buildPrefix = "$prefix-build-$env:GITHUB_RUN_NUMBER"
+            $newAssets = foreach ($asset in $assets | Where-Object { (Split-Path $_ -Leaf).StartsWith($prefix) }) {
+              $name = (Split-Path $asset -Leaf).Replace($prefix, $buildPrefix)
+              $destination = Join-Path $folder $name
+              Copy-Item -LiteralPath $asset -Destination $destination
+              $destination
+            }
+            $manifestText = (Get-Content -LiteralPath $manifest -Raw).Replace("$prefix-x64.exe", "$buildPrefix-x64.exe")
+            Set-Content -LiteralPath $manifest -Value $manifestText -NoNewline
+            $checksum = "$folder/$buildPrefix-SHA256SUMS.txt"
+            @($newAssets) + @($manifest) | ForEach-Object {
+              "$((Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)"
+            } | Set-Content -LiteralPath $checksum
+            gh release upload "v$version" @newAssets "$checksum" --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'ReUpdate assets could not be uploaded.' }
+            gh release upload "v$version" "$manifest" --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'ReUpdate manifest could not be published.' }
+            gh release edit "v$version" --notes-file release-notes.txt
+            if ($LASTEXITCODE -ne 0) { throw 'ReUpdate was published but release notes could not be refreshed.' }
+            exit 0
+          }
           gh release create "v$version" --target "$env:GITHUB_SHA" --title "Tv Tracker $version" --draft --notes-file release-notes.txt
           if ($LASTEXITCODE -ne 0) { throw 'Draft creation failed' }
           gh release upload "v$version" @assets

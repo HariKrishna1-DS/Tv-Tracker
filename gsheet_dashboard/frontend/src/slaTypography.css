@@ -25,8 +25,11 @@
 .workspace .sla-status-workspace>.metrics>.metric>strong,.workspace .sla-compare-workspace .compare-kpi .kpi-val { font-size:34px; font-weight:700; letter-spacing:-.7px; font-variant-numeric:tabular-nums; }
 .workspace .sla-compare-workspace .kpi-tag { font-size:12px; }
 .workspace .sla-status-workspace .report-notes { margin:0; padding:16px 20px; border-radius:14px; font-size:14px; }
-.workspace .sla-status-workspace .report-notes summary { font-size:14px; font-weight:650; }
-.workspace .sla-status-workspace .report-notes .report-context { margin:10px 0; font-size:14px; line-height:1.65; }
+.workspace .sla-status-workspace .report-notes summary { font-size:18px; font-weight:700; }
+.workspace .sla-status-workspace .report-notes .report-context { margin:10px 0; font-size:16px; line-height:1.55; }
+.sla-change-history-heading { margin:20px 0 10px; font-size:17px; }
+.sla-change-history { max-height:360px; overflow:auto; }
+.sla-change-history :is(th,td) { font-size:14px; overflow-wrap:anywhere; }
 .workspace .sla-compare-workspace .section-subheading h3 { font-size:19px; }
 .orders-detail-dialog :is(td,td .text-button) { font-size:14px; }
 .orders-detail-dialog :is(th,.column-label) { font-size:13px; }

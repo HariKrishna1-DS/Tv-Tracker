@@ -7,6 +7,17 @@ FIELDS = ['Borrower', 'SLA Expiration', 'Orig', 'Online/Ground', 'Client', 'Prod
           'State', 'County', 'Municipality', 'Parcel ID', 'Task Name', 'Task Status',
           'Last User', 'ETA', 'ETA Comments', 'Comment', 'Skill Grade']
 ALIASES = {'slaexpiration': 'SLA Expiration', 'onlineground': 'Online/Ground', 'st': 'State'}
+SLA_CATEGORY_OVERRIDE = '_sla_category_override'
+
+
+def category_edit(body):
+    from sla_status import CATEGORIES
+    if 'sla_category_override' not in body:
+        return {}
+    value = body['sla_category_override']
+    if value not in ['', *CATEGORIES]:
+        raise ValueError('Choose a valid SLA category.')
+    return {SLA_CATEGORY_OVERRIDE: value}
 
 
 def canonical(column):
@@ -37,7 +48,8 @@ def apply_fields(row, fields):
 
 
 def revision(row):
-    value = [str(row.get('Order Number', '')).strip().casefold(), row.get('Status'), editable_fields(row)]
+    value = [str(row.get('Order Number', '')).strip().casefold(), row.get('Status'),
+             editable_fields(row), row.get(SLA_CATEGORY_OVERRIDE, '')]
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -157,13 +169,18 @@ def save_order(workspace, report, body):
     if not local_time(expiry):
         raise ValueError('Enter a valid SLA expiration date and time so this order is included in the totals.')
     # Store absolute dates; relative durations would drift on future report refreshes.
-    fields = dict(fields, **{'SLA Expiration': local_time(expiry).isoformat(sep=' ')})
+    fields = dict(fields)
+    if not existing or 'SLA Expiration' in fields:
+        fields['SLA Expiration'] = local_time(expiry).isoformat(sep=' ')
+    fields.update(category_edit(body))
     preview_key = str(report['preview_id'])
     with workspace.lock:
         settings = workspace.read()
         edits = deepcopy(settings.get('sla_preview_order_edits') or {})
         manual = deepcopy(settings.get('sla_preview_manual_orders') or {})
         overrides = deepcopy(settings.get('sla_preview_statuses') or {})
+        previous_edit = deepcopy(edits.get(preview_key, {}).get(identity))
+        previous_status = overrides.get(preview_key, {}).get(identity)
         if existing:
             edits.setdefault(preview_key, {}).setdefault(identity, {}).update(fields)
         else:
@@ -173,4 +190,28 @@ def save_order(workspace, report, body):
         save_safety_backup(workspace.store, 'before-update')
         workspace.save(sla_preview_order_edits=edits, sla_preview_manual_orders=manual,
                        sla_preview_statuses=overrides)
-    return {'order_number': number, 'status': status, 'created': existing is None}
+    return {'order_number': number, 'status': status, 'created': existing is None,
+            '_before': existing, '_undo': {'identity': identity, 'entries': {
+                'sla_preview_order_edits': [edits.get(preview_key, {}).get(identity), previous_edit],
+                'sla_preview_statuses': [status, previous_status],
+            }} if existing else None}
+
+
+def undo_order(workspace, report, receipt):
+    from workspace_backup import save_safety_backup
+    with workspace.lock:
+        current = workspace.read()
+        changes = {}
+        identity = receipt['identity']
+        for name, (expected, previous) in receipt['entries'].items():
+            values = deepcopy(current.get(name) or {})
+            orders = values.setdefault(str(report['preview_id']), {})
+            if orders.get(identity) != expected:
+                raise ValueError('This order changed again. Reopen it to make another edit.')
+            if previous is None:
+                orders.pop(identity, None)
+            else:
+                orders[identity] = previous
+            changes[name] = values
+        save_safety_backup(workspace.store, 'before-update')
+        workspace.save(**changes)

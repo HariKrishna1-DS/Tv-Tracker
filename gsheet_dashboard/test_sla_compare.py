@@ -203,6 +203,20 @@ class SlaCompareTests(unittest.TestCase):
         self.assertEqual(result['sla_summary']['totals']['Negative SLA'], 2)
         self.assertEqual({o['order_number'] for o in result['orders'] if o['sla_category'] == 'Negative SLA'}, {'NEG-1', 'NEG-2'})
 
+    def test_unmatched_download_includes_only_new_orders_with_sla_status_and_category(self):
+        result = compare_sla_with_production(self.report, self.production)
+        with self.subTest(status='Search In Progress'):
+            book = load_workbook(export_comparison_excel(
+                result, table_scope='orders', filter_type='unmatched',
+                summary_status='Search In Progress', category='Negative SLA'))
+            headers, *rows = book.active.iter_rows(min_row=4, values_only=True)
+            self.assertEqual(len(rows), 1)
+            record = dict(zip(headers, rows[0]))
+            self.assertEqual(record['Order Number'], 'NEG-2')
+            self.assertEqual(record['SLA Status (Queue)'], 'Search In Progress')
+            self.assertEqual(record['SLA Category'], 'Negative SLA')
+            book.close()
+
     def test_blank_status_is_not_reported_as_a_status_movement(self):
         self.production[0]['status'] = ''
         result = compare_sla_with_production(self.report, self.production)
@@ -266,6 +280,9 @@ class SlaCompareTests(unittest.TestCase):
             self.assertNotIn('sla_comparison_report', workspace.public())
             self.assertEqual(comparison['selected_preview_id'], status['preview_id'])
             self.assertEqual(comparison['sla_summary']['totals']['Grand Total'], len(status['rows']))
+            for category in ('Future SLA', 'Negative SLA', 'Today SLA', 'Unknown SLA'):
+                self.assertEqual(comparison['sla_summary']['totals'][category],
+                                 sum(row['SLA Category'] == category for row in status['rows']))
             self.assertEqual({o['order_number'] for o in comparison['orders'] if o['sla_category'] == 'Negative SLA'},
                              {o['Order Number'] for o in status['rows'] if o['SLA Category'] == 'Negative SLA'})
             switched = client.get('/api/sla-compare?preview_id=2').json

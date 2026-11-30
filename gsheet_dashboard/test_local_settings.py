@@ -43,11 +43,12 @@ class LocalSettingsTests(unittest.TestCase):
     def test_save_masks_secrets_and_survives_restart_with_blank_password(self):
         raw = self.key()
         payload = dict(self.settings, spreadsheetId='https://docs.google.com/spreadsheets/d/' + 'a' * 30 + '/edit#gid=2',
-                       password='private-fixture-password', serviceAccount=raw)
+                       password='private-fixture-password', serviceAccount=raw, headless=True)
         result = self.client.post('/api/local/settings', json=payload, headers=self.headers)
         self.assertEqual(result.status_code, 200, result.json)
         self.assertEqual(result.json['spreadsheetId'], 'a' * 30)
         self.assertTrue(result.json['passwordSet'])
+        self.assertIs(result.json['headless'], True)
         self.assertNotIn('password', result.json)
         self.assertNotIn('serviceAccount', result.json)
         vault = (self.root / 'settings.vault.browser').read_bytes()
@@ -56,7 +57,9 @@ class LocalSettingsTests(unittest.TestCase):
         result = self.client.post('/api/local/settings', json=dict(result.json, password=''), headers=self.headers)
         self.assertEqual(result.status_code, 200)
         os.environ['DATATRACE_PASSWORD'] = ''
+        os.environ['DATATRACE_HEADLESS'] = 'false'
         local_settings.load_environment(self.root)
+        self.assertEqual(os.environ['DATATRACE_HEADLESS'], 'true')
         self.assertTrue(os.environ['DATATRACE_PASSWORD'] == 'private-fixture-password',
                         'The encrypted password must survive a blank-password save.')
         self.assertTrue(json.loads(os.environ['GOOGLE_SERVICE_ACCOUNT_JSON']) == json.loads(raw),
@@ -101,6 +104,13 @@ class LocalSettingsTests(unittest.TestCase):
         self.assertEqual(os.environ['GOOGLE_SERVICE_ACCOUNT_JSON'], '')
         self.assertEqual(self.client.get('/api/local/settings').json['serviceAccountEmail'], '')
         self.assertTrue((self.root / 'service_account.json').is_file())
+    def test_headless_can_be_saved_without_google_sheets(self):
+        response = self.client.post('/api/local/settings',
+            json={'spreadsheetId': '', 'headless': True}, headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertFalse(response.json['googleConfigured'])
+        self.assertTrue(response.json['headless'])
+        self.assertEqual(os.environ['DATATRACE_HEADLESS'], 'true')
 
     def test_validation_does_not_replace_saved_settings(self):
         for changes in ({'spreadsheetId': 'bad'}, {'queueUrl': 'https://example.com'},

@@ -1051,7 +1051,7 @@ def export_comparison_excel(result, table_scope='all', filter_type=None, sla_sta
             ws_sum[f'G{idx}'].font = bold_font
             ws_sum[f'G{idx}'].alignment = Alignment(horizontal='right')
 
-        # SLA Status Summary Matrix Table (Matched Orders)
+        # SLA Status Summary Matrix Table
         sum_start = max(len(metric_rows) + 7, len(transitions) + 7)
         ws_sum[f'A{sum_start}'] = 'SLA Status Summary Matrix (SLA Status categories)'
         ws_sum[f'A{sum_start}'].font = Font(name='Calibri', size=12, bold=True, color='1F2937')

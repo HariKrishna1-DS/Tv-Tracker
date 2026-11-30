@@ -56,6 +56,8 @@ def load_environment(directory):
         for field, variable in ENVIRONMENT.items():
             if field in settings:
                 os.environ[variable] = settings[field]
+        if 'headless' in settings:
+            os.environ['DATATRACE_HEADLESS'] = 'true' if settings['headless'] is True else 'false'
 
 
 def service_account(raw):
@@ -87,6 +89,7 @@ def current(config):
         except OSError:
             raw = ''
     value['serviceAccount'] = raw
+    value['headless'] = os.environ.get('DATATRACE_HEADLESS') == 'true'
     return value
 
 
@@ -105,6 +108,10 @@ def validate(payload, previous):
     if not isinstance(payload, dict):
         raise ValueError('Settings must be an object.')
     settings = dict(previous)
+    if 'headless' in payload:
+        if not isinstance(payload['headless'], bool):
+            raise ValueError('Invalid headless setting.')
+        settings['headless'] = payload['headless']
     for field in ENVIRONMENT:
         if field not in payload:
             continue

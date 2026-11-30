@@ -2,7 +2,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const puppeteer = require('../desktop/extractor/node_modules/puppeteer-core');
+const puppeteer = require(require.resolve('puppeteer-core', {
+    paths: [path.resolve(__dirname, '../desktop/extractor'), __dirname],
+}));
 
 // Run the actual scraper against an isolated two-page portal fixture.
 (async () => {
@@ -13,10 +15,27 @@ const puppeteer = require('../desktop/extractor/node_modules/puppeteer-core');
     const browser = await puppeteer.launch({headless: true,
         ...(process.env.PUPPETEER_EXECUTABLE_PATH ? {executablePath:process.env.PUPPETEER_EXECUTABLE_PATH} : {channel:'chrome'})});
     const originalNewPage = browser.newPage.bind(browser);
+    const rvsi = process.argv.includes('--rvsi');
+    const target = 'https://portal.fixture.invalid/Queues.aspx?qid=23656';
+    let switched = false;
     browser.newPage = async () => {
         const page = await originalNewPage();
         await page.setRequestInterception(true);
-        page.on('request', request => request.respond({contentType: 'text/html', body: `
+        page.on('request', request => {
+            const url = new URL(request.url());
+            if (rvsi && url.pathname === '/switch') {
+                switched = true;
+                return request.respond({contentType: 'text/html',
+                    body: '<a href="/Queues.aspx?qid=23656">All Active and Available Tasks*</a>'});
+            }
+            if (rvsi && !switched && request.isNavigationRequest()) {
+                return request.respond({contentType: 'text/html', body: `
+                    <div>Currently Logged in as: <span>RVSI-Outsource - KishoreK_ADS</span>
+                      <a href="#" onclick="document.getElementById('profile').hidden=false;return false">More</a>
+                      <a id="profile" hidden href="/switch">ADS SP2 - KishoreK_ADSSearchType</a>
+                    </div><h1>Application Error</h1>`});
+            }
+            return request.respond({contentType: 'text/html', body: `
             <table><tr><th>Arrival Time</th><th>Task Status</th></tr><tr><td>outside</td><td>wrong</td></tr></table>
             <form method="POST"><input type="submit" name="refresh" value="Refresh View"></form>
             <div id="ctl00_ContentPlaceHolder1_pnlResults">
@@ -39,7 +58,8 @@ const puppeteer = require('../desktop/extractor/node_modules/puppeteer-core');
                 const span=document.createElement('span');span.setAttribute('onmouseover','return Tip('+JSON.stringify(window.nextEta.split(String.fromCharCode(10)).join('<br>'))+')');
                 span.textContent='ETA: Hello, we apol..';eta.replaceChildren(span);
               }
-            </script>`}));
+            </script>`});
+        });
         return page;
     };
     let captured;
@@ -47,10 +67,10 @@ const puppeteer = require('../desktop/extractor/node_modules/puppeteer-core');
         DATATRACE_USERNAME: 'fixture', DATATRACE_PASSWORD: 'fixture', DATATRACE_TIMEOUT_MS: '30000'}, exitCode: 0};
     try {
         await vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'scrape_datatrace.js'), 'utf8'), {
-            __dirname, console, setTimeout, process: fakeProcess,
+            __dirname, console, setTimeout, URL, process: fakeProcess,
             require(name) {
                 if (name === 'puppeteer-core') return {launch: async () => browser};
-                if (name === './sync_config.json') return {queue_url:'https://portal.fixture.invalid/queues',spreadsheet_id:'fixture-sheet'};
+                if (name === './sync_config.json') return {queue_url:target,spreadsheet_id:'fixture-sheet'};
                 if (name === './browser_options.cjs') return {browserOptions: () => require('./browser_options.cjs').browserOptions(fakeProcess.env, process.platform)};
                 if (name === 'dotenv') return {config() {}};
                 if (name === 'fs') return {writeFileSync: (_path, data) => {captured = JSON.parse(data);}};
@@ -58,6 +78,7 @@ const puppeteer = require('../desktop/extractor/node_modules/puppeteer-core');
             },
         });
         assert.equal(fakeProcess.exitCode, 0);
+        assert.equal(switched, rvsi);
         assert.deepEqual(captured.map(row => row.OPON), ['001', '002']);
         assert.equal(captured[0]['Task Status'], 'Available');
         assert.equal(captured[0]['ETA Comments'], fullEta.replace('abstractor, ', 'abstractor,\n'));

@@ -7,6 +7,7 @@ import secrets
 
 from import_identity import order_key, number_key
 from sla_manual import FIELDS as PREVIEW_FIELDS, checked_status, apply_fields
+from sla_manual import SLA_CATEGORY_OVERRIDE, category_edit
 
 FIELDS = PREVIEW_FIELDS + ['Out Time']
 MANUAL_SOURCE = 'Manual SLA orders'
@@ -43,7 +44,8 @@ def editable_fields(row):
 
 
 def revision(row):
-    value = [order_key(row), row.get('Date'), row.get('Status'), editable_fields(row)]
+    value = [order_key(row), row.get('Date'), row.get('Status'), editable_fields(row),
+             row.get(SLA_CATEGORY_OVERRIDE, '')]
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
@@ -185,7 +187,10 @@ def save_order(workspace, report, body):
         raise ValueError('Enter a valid SLA expiration date and time so this order is included in the totals.')
     if fields.get('Out Time') and not local_time(fields['Out Time']):
         raise ValueError('Enter a valid Out Time or leave it blank.')
-    fields = dict(fields, **{'SLA Expiration': due.isoformat(sep=' ')})
+    fields = dict(fields)
+    if not existing or 'SLA Expiration' in fields:
+        fields['SLA Expiration'] = due.isoformat(sep=' ')
+    fields.update(category_edit(body))
     source = existing.get('Source workbook', '') if existing else source or MANUAL_SOURCE
     if not existing and source not in report.get('source_workbooks', []) + [MANUAL_SOURCE]:
         raise ValueError('Choose one of the imported workbooks or Manual SLA orders.')
@@ -230,4 +235,21 @@ def save_order(workspace, report, body):
         if actual is None:
             events = [dict(events[0], Change='Added', Column='Order Number', **{'Previous Value': '', 'New Value': number, 'Before': {}})]
         persist(workspace, settings, imported, events)
-    return {'order_number': number, 'source_workbook': source, 'status': after['Status'], 'created': actual is None}
+    return {'order_number': number, 'source_workbook': source, 'status': after['Status'],
+            'created': actual is None, '_before': existing,
+            '_undo': {'identity': identity, 'before': before, 'after': after, 'fields': [*fields, 'Status']} if actual else None}
+
+
+def undo_order(workspace, report, receipt):
+    from order_details import edit_events
+    with workspace.lock:
+        current = workspace.read()
+        data = deepcopy(current['imported'])
+        saved = next((row for row in data['rows'] if order_key(row) == receipt['identity']), None)
+        if saved != receipt['after']:
+            raise ValueError('This order changed again. Reopen it to make another edit.')
+        before = receipt['before']
+        data['rows'][data['rows'].index(saved)] = before
+        restored = {name: before.get(name, '') for name in receipt['fields']}
+        events = edit_events(saved, before, restored, 'excel', report['report_date'], 'Undo SLA order edit')
+        persist(workspace, current, data, events)

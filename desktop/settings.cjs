@@ -5,7 +5,7 @@ const DEFAULTS = Object.freeze({
   spreadsheetId: '', queueUrl: 'https://tv.datatracetitle.com/Queues.aspx?qid=23656',
   fullTrackerTitle: 'TV_Search_Production_Report_Full_Search',
   remainingTrackerTitle: 'TV_Search_Production_Report_C-O_and_Update',
-  username: '', password: '', serviceAccount: '', browserPath: '', closeToTray: true, startAtLogin: false,
+  username: '', password: '', serviceAccount: '', browserPath: '', closeToTray: true, startAtLogin: false, headless: false,
 });
 
 function validateSettings(input, previous = DEFAULTS) {
@@ -32,7 +32,7 @@ function validateSettings(input, previous = DEFAULTS) {
     next.password = input.password;
   }
   if (input.clearPassword === true) next.password = '';
-  for (const key of ['closeToTray', 'startAtLogin']) {
+  for (const key of ['closeToTray', 'startAtLogin', 'headless']) {
     if (key in input) {
       if (typeof input[key] !== 'boolean') throw Error(`Invalid ${key}.`);
       next[key] = input[key];

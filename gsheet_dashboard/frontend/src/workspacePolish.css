@@ -164,15 +164,10 @@ td,.orders-table td { font-size:12.5px; line-height:1.5; padding:13px 16px; colo
 .date-detail-groups button strong { min-width:22px; padding:1px 6px; border-radius:5px; background:var(--hover); font-size:11px; text-align:center; }
 .date-detail-groups button.active { background:var(--accent-soft); border-color:var(--accent); font-weight:700; }
 .date-detail-groups button.active strong { color:var(--accent-on); background:var(--accent); }
-.capacity-month-days { margin-bottom:20px; }
-.capacity-month-days .table-scroll { max-height:210px; border:1px solid var(--line); }
-.capacity-month-days table { width:100%; min-width:880px; table-layout:fixed; }
-.capacity-month-days th,.capacity-month-days td { padding:10px 12px; text-align:right; }
-.capacity-month-days th { white-space:normal; line-height:1.4; }
-.capacity-month-days th:first-child { width:106px; }
-.capacity-month-days th:first-child,.capacity-month-days td:first-child { text-align:left; }
-.capacity-month-days tr.daily-date-selected>td { background:var(--accent-soft); font-weight:650; }
-.capacity-selected-date { margin-top:22px; padding-top:18px; border-top:1px solid var(--line); }
+.studio-dialog.capacity-orders-dialog { width:1280px; max-width:calc(100vw - 32px); }
+.capacity-orders-dialog .table-section { min-width:0; }
+.capacity-orders-dialog .table-section>.table-scroll { max-height:min(640px,65dvh); }
+.capacity-date-picker { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px; font-size:13px; font-weight:600; }
 .duplicate-metric small { margin-top:7px; color:var(--muted); line-height:1.4; }
 :root[data-theme='dark'] .metric { box-shadow:0 4px 16px #00000018; }
 :root[data-theme='dark'] .table-scroll th,:root[data-theme='dark'] .orders-table th { background:#1c3247; }

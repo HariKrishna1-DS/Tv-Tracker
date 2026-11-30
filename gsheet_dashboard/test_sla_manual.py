@@ -37,6 +37,34 @@ class SlaManualTests(unittest.TestCase):
             'Product': 'ClientReview'})[1], 'SearchFix')
         self.assertEqual(self.initial()['summary'][-1]['Status'], 'Typing in Progress')
 
+    def test_category_override_moves_order_and_automatic_restores_captured_category(self):
+        self.initial()
+        lookup = self.lookup('002')
+        self.assertEqual(lookup['row']['SLA Category'], 'Negative SLA')
+        for override, expected in [('Future SLA', 'Future SLA'), ('', 'Negative SLA')]:
+            response = self.client.post('/api/sla-order', json={
+                'preview_id': 1, 'order_number': '002', 'status': lookup['row']['Status'],
+                'fields': {}, 'sla_category_override': override, 'expected_revision': lookup['revision'],
+            })
+            self.assertEqual(response.status_code, 200, response.json)
+            lookup = self.lookup('002')
+            self.assertEqual(lookup['row']['SLA Category'], expected)
+            self.assertEqual(lookup['row']['_sla_category_override'], override)
+        self.assertIn({'field': 'SLA Category', 'before': 'Future SLA', 'after': 'Negative SLA'},
+                      response.json['changes'])
+        token = response.json['undo_token']
+        history = self.client.get('/api/sla-status?preview_id=1').json['manual_changes']
+        self.assertEqual(history[0]['undo_token'], token)
+        undone = self.client.post('/api/sla-order', json={'undo_token': token})
+        self.assertEqual(undone.status_code, 200, undone.json)
+        self.assertEqual(self.lookup('002')['row']['SLA Category'], 'Future SLA')
+        self.assertEqual(self.client.post('/api/sla-order', json={'undo_token': token}).status_code, 409)
+        history = self.client.get('/api/sla-status?preview_id=1').json['manual_changes']
+        self.assertFalse(any(entry.get('undo_token') == token for entry in history))
+        self.assertEqual([(entry['order_number'], entry['before'], entry['after'], entry['action'])
+                          for entry in history if entry['field'] == 'SLA Category'],
+                         [('002', 'Negative SLA', 'Future SLA', 'Edit')])
+
     def test_empty_custom_status_persists_without_changing_totals_and_can_rename(self):
         before = self.initial()
         for name in ('Need funds', ' need FUNDS '):

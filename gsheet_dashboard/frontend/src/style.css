@@ -1848,7 +1848,7 @@ nav {
   gap: 12px;
   margin-bottom: 20px;
 }
-.google-sheets-heading {
+.google-sheets-heading,.titlevision-settings-heading {
   flex-wrap: wrap;
 }
 .google-sheets-resource-links {
@@ -3669,7 +3669,11 @@ input[type=checkbox],input[type=range] {
 .sla-order-fields legend { padding:0 8px; font-weight:600; }
 .sla-order-fields small { color:var(--muted); }
 .sla-order-footer { padding:12px 0; position:sticky; bottom:0; background:var(--surface); }
-@media(max-width:600px) { .sla-order-fields .form-grid { grid-template-columns:1fr; } }
+.form-grid.sla-order-classification { align-items:start; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.sla-order-classification .sla-target-status { max-width:none; margin:0; }
+.sla-order-classification label { font-weight:700; }
+.sla-order-classification :is(.sla-status-control input,select) { box-sizing:border-box; height:36px; font-weight:400; }
+@media(max-width:600px) { .sla-order-fields .form-grid,.form-grid.sla-order-classification { grid-template-columns:1fr; } }
 .status-edit-form label { display: grid; gap: 8px; margin: 16px 0; max-width: 480px; }
 .sla-order-options { max-height:240px; overflow:auto; margin:12px 0; border:1px solid var(--line); border-radius:8px; padding:8px 12px; }
 .status-edit-form .sla-order-choice { display:flex; flex-direction:row; align-items:center; justify-content:flex-start; gap:12px; max-width:none; margin:8px 0; }

@@ -43,6 +43,7 @@ export default function SlaOrderEditor({report,entry,onClose,onSaved}){
   const contextLabel=report.preview_name||`Imported report · ${report.report_date}`;
   const [source,setSource]=useState(entry.row?.['Source workbook']||'');
   const [number,setNumber]=useState(editing?entry.row['Order Number']:''),[status,setStatus]=useState(entry.status||entry.row?.Status||report.summary[0]?.Status||'Search In Progress');
+  const [slaCategory,setSlaCategory]=useState(entry.row?._sla_category_override||'');
   const [fields,setFields]=useState(rowFields(entry.row,imported)),[lookup,setLookup]=useState(null),[busy,setBusy]=useState(false),[saving,setSaving]=useState(false),[error,setError]=useState(''),[copied,setCopied]=useState(false);
   const requestId=useRef(0);
   async function check(value=number){
@@ -53,6 +54,7 @@ export default function SlaOrderEditor({report,entry,onClose,onSaved}){
       const result=await api(`/api/sla-order?${new URLSearchParams({...scope,order_number:value.trim()})}`);
       if(id!==requestId.current)return;
       setLookup({...result,number:value.trim()});
+      setSlaCategory(result.row?._sla_category_override||(entry.copy&&!result.exists?entry.row?._sla_category_override:'')||'');
       if(result.exists)setFields(rowFields(result.fields,imported));
     }catch(error){if(id===requestId.current)setError(error.message);}
     finally{if(id===requestId.current)setBusy(false);}
@@ -63,7 +65,9 @@ export default function SlaOrderEditor({report,entry,onClose,onSaved}){
     event.preventDefault();if(saving||!checked)return;setSaving(true);setError('');
     try{
       const scope=imported?{mode:'excel',report_date:report.report_date,source_workbook:lookup.source_workbook||source,record_key:lookup.row?._record_key||''}:{preview_id:report.preview_id};
-      const result=await api('/api/sla-order',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...scope,order_number:number.trim(),status,fields,expected_revision:lookup.revision}),timeoutMs:180000});
+      const updatedFields={...fields};
+      if(lookup.exists&&fields['SLA Expiration']===rowFields(lookup.fields,imported)['SLA Expiration'])delete updatedFields['SLA Expiration'];
+      const result=await api('/api/sla-order',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...scope,order_number:number.trim(),status,fields:updatedFields,sla_category_override:slaCategory,expected_revision:lookup.revision}),timeoutMs:180000});
       await onSaved(result);
     }catch(error){setError(error.message);}finally{setSaving(false);}
   }
@@ -77,7 +81,13 @@ export default function SlaOrderEditor({report,entry,onClose,onSaved}){
       {imported&&<label>Workbook<select aria-label="SLA source workbook" value={source} disabled={editing||saving||busy} onChange={event=>{requestId.current++;setSource(event.target.value);setLookup(null);setBusy(false);setError('');}}><option value="">Find across imported workbooks</option>{[...new Set([...(report.source_workbooks||[]),'Manual SLA orders'])].map(name=><option key={name} value={name}>{name}</option>)}</select></label>}
       <div className="sla-order-lookup"><label>Order Number<input aria-label="SLA Order Number" value={number} readOnly={editing} disabled={saving} required maxLength={1000} onChange={event=>{requestId.current++;setBusy(false);setNumber(event.target.value);setLookup(null);setError('');}} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();if(!busy&&!saving)check();}}} autoFocus={!editing}/></label><button type="button" className="secondary" onClick={()=>check()} disabled={!number.trim()||busy||saving}><Search size={16}/>{busy?'Looking up…':'Look up order'}</button></div>
       {checked&&<p className="notice success" role="status">{lookup.exists?`Order found${lookup.row?.['Queue Presence']==='Manual addition'?' in manual additions':` in ${imported?lookup.row?.['Source workbook']||contextLabel:report.preview_name}`}. Its details are loaded.${lookup.row?.Status&&lookup.row.Status!==status?` Saving moves it from ${lookup.row.Status} to ${status}.`:''}`:'New order. Enter its details and SLA expiration to add it.'}</p>}
-      <StatusPicker value={status} onChange={setStatus} disabled={saving} options={[...new Set([status,...report.summary.map(row=>row.Status),'Typing in Progress',...(imported?['Completed and Delivered']:[])])].filter(name=>name&&(imported||name!=='Completed and Delivered'))}/>
+      <div className="form-grid sla-order-classification">
+        <StatusPicker value={status} onChange={setStatus} disabled={saving} options={[...new Set([status,...report.summary.map(row=>row.Status),'Typing in Progress',...(imported?['Completed and Delivered']:[])])].filter(name=>name&&(imported||name!=='Completed and Delivered'))}/>
+        <label>SLA Category<select value={slaCategory} onChange={event=>setSlaCategory(event.target.value)} disabled={!checked||saving||busy}>
+          <option value="">Automatic{lookup?.row?.['SLA Category']&&!lookup.row._sla_category_override?` (${lookup.row['SLA Category']})`:''}</option>
+          <option>Future SLA</option><option>Negative SLA</option><option>Today SLA</option>
+        </select></label>
+      </div>
       {checked&&lookup.exists&&lookup.row?.['Status Reason']&&<div className="sla-rule-result" role="region" aria-label="Current SLA result"><strong>Current status: {lookup.row.Status}</strong><p>{lookup.row['Status Reason']}</p></div>}
       <fieldset disabled={!checked||saving||busy} className="sla-order-fields"><legend>Order details</legend><div className="form-grid">{editableNames.map(name=><label key={name} className={name==='Comment'||name==='ETA Comments'?'sla-comment-field':undefined}>{name}{name==='SLA Expiration'?<><input aria-label={name} type="datetime-local" required value={(fields[name]||'').replace(' ','T').slice(0,16)} onChange={event=>setFields({...fields,[name]:event.target.value})}/><small>Source time · compared with the report’s Arrival Time date.</small></>:name==='Comment'||name==='ETA Comments'?<FullComment name={name} value={fields[name]} onChange={event=>setFields({...fields,[name]:event.target.value})}/>:<input aria-label={name} value={fields[name]} maxLength={10000} onChange={event=>setFields({...fields,[name]:event.target.value})}/>}</label>)}</div></fieldset>
       {error&&<p className="notice warning" role="alert">{error}</p>}

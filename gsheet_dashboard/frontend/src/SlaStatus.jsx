@@ -92,10 +92,20 @@ export default function SlaStatus({revision,onUpdated,mode='tracker'}){
       if(report.report_scope==='imported_date')onUpdated?.();
     }catch(error){setEditError(error.message);}finally{setSaving(false);}
   }
-  async function savedOrder(result){
+  async function savedOrder(){
     setReport(await api(reportUrl));setOrderEditor(null);
-    setMessage(`${result.order_number} ${result.created?'added':'updated'} under ${result.status}. ${result.publication?.synced?'SLA Status updated in Google Sheets.':'Saved locally.'}`);
+    setMessage('');
     if(report.report_scope==='imported_date')onUpdated?.();
+  }
+  async function undoOrder(undoToken){
+    if(saving)return;
+    setSaving(true);setError('');
+    try{
+      await api('/api/sla-order',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({undo_token:undoToken}),timeoutMs:180000});
+      setMessage('');
+      setReport(await api(reportUrl));
+      if(report.report_scope==='imported_date')onUpdated?.();
+    }catch(error){setError(error.message);}finally{setSaving(false);}
   }
   function startStatus(){setNewStatus('');setEditError('');}
   function removeStatus(status){
@@ -190,6 +200,20 @@ export default function SlaStatus({revision,onUpdated,mode='tracker'}){
     {report&&<p className="report-context sla-total-equation">Future SLA {report.totals['Future SLA'].toLocaleString()} + Negative SLA {report.totals['Negative SLA'].toLocaleString()} + Today SLA {report.totals['Today SLA'].toLocaleString()}{report.totals['Unknown SLA']?` + Unknown SLA ${report.totals['Unknown SLA'].toLocaleString()}`:''} = Grand Total {report.totals['Grand Total'].toLocaleString()}</p>}
     {report?.excluded_count>0&&<p className="report-context">{(report.rows.length+report.excluded_count).toLocaleString()} orders = {report.rows.length.toLocaleString()} in SLA totals + <button className="text-button" onClick={()=>setDetail({title:'Missing or invalid SLA expiration',scope:'excluded'})}>{report.excluded_count.toLocaleString()} orders have missing or invalid SLA expiration</button>.</p>}
     <p className="report-context">{report?.as_of?`Future SLA: due after ${report.as_of}. Negative SLA: due before ${report.as_of}. Today SLA: due on ${report.as_of}.`:'Future SLA: due after today. Negative SLA: overdue. Today SLA: due today.'}</p>
+        <h3 className="sla-change-history-heading">Manual changes</h3>
+        {report.manual_changes?.length?<div className="table-scroll sla-change-history">
+          <FilterableTable aria-label="Manual SLA changes">
+            <thead><tr>{['Order Number','Field','Previous value','New value','Action','Changed at'].map(column=><th key={column} scope="col">{column}</th>)}</tr></thead>
+            <tbody>{report.manual_changes.map((change,index)=><tr key={`${change.changed_at}-${index}`}>
+              <th scope="row">{change.order_number}</th><td>{change.field}</td>
+              <td>{change.before||'—'}</td><td>{change.after||'—'}</td><td><span className="inline">
+                {change.action}{change.undo_token&&<button type="button" className="text-button" disabled={saving}
+                  aria-label={`Undo edit for ${change.order_number}`} onClick={()=>undoOrder(change.undo_token)}>Undo</button>}
+              </span></td>
+              <td>{new Date(change.changed_at).toLocaleString()}</td>
+            </tr>)}</tbody>
+          </FilterableTable>
+        </div>:<p className="report-context">No manual changes recorded for this report.</p>}
       </details>
       {report.summary.length>0?<div className="chart-section" role="region" aria-label="SLA status bar chart"><div style={{height:Math.max(220,report.summary.length*40+70)}}><ResponsiveContainer width="100%" height="100%"><BarChart data={report.summary} layout="vertical" maxBarSize={24} margin={{top:12,right:24,left:10,bottom:12}}><CartesianGrid stroke="var(--chart-grid)" horizontal={false}/><XAxis type="number" allowDecimals={false}/><YAxis type="category" dataKey="Status" width={210} tick={{fontSize:12,fill:'var(--muted)'}}/><Tooltip/><Legend/>{categories.map(([name,color])=><Bar key={name} dataKey={name} stackId="sla" fill={color} isAnimationActive={false} onClick={entry=>show(entry.Status||entry.payload?.Status,name)} className="clickable-series"/>)}</BarChart></ResponsiveContainer></div></div>:<p className="table-empty">No queue orders available.</p>}
       {detail&&<SideDrawer key={detail.title} title={detail.title} rows={detailRows} columns={detailColumns} showOrderStatus onClose={()=>setDetail(null)} renderActions={editableDetail?rowActions:undefined} toolbar={editableDetail?<button type="button" className="secondary" onClick={()=>setOrderEditor({status:detail.status})}><Plus size={16}/>Add order</button>:undefined}/>}

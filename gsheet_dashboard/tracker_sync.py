@@ -160,7 +160,7 @@ def received_at(row):
     return timestamp(row.get('_received_at')) or timestamp(row.get('In-Time')) or timestamp(row.get('Date'))
 
 
-def deadline(raw, anchor):
+def deadline(raw, anchor, *, roll_yearless_forward=False):
     raw = text(raw)
     parsed = timestamp(raw)
     if parsed:
@@ -169,7 +169,10 @@ def deadline(raw, anchor):
         return None  # Relative deadlines need the capture time, never the current wall clock.
     for fmt in ('%m/%d %I:%M %p', '%m/%d %I:%M:%S %p', '%m/%d %H:%M'):
         try:
-            return datetime.strptime(f'{anchor.year:04d}/{raw}', f'%Y/{fmt}')
+            due = datetime.strptime(f'{anchor.year:04d}/{raw}', f'%Y/{fmt}')
+            if roll_yearless_forward and due.date() < anchor.date():
+                due = due.replace(year=due.year + 1)
+            return due
         except ValueError:
             pass
     match = re.fullmatch(r'(-)?(?:(\d+)d\s*)?(?:(\d+)h\s*)?(?:(\d+)m\s*)?', raw, re.I)

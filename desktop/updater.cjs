@@ -1,7 +1,7 @@
 // Main-process-only updater. Stable releases follow GitHub's Latest designation.
 const PRODUCTION_UPDATE_FEED=Object.freeze({provider:'github',owner:'HariKrishna1-DS',repo:'Tv-Tracker',private:false});
-function createUpdater({updater, enabled, version, notify = () => {}, prepareInstall, recoverInstall = async () => {}}) {
-  let state = {status: enabled ? 'idle' : 'unsupported', currentVersion: version, version: '', percent: 0, lastChecked: null, message: enabled ? 'Check for a new Windows release.' : 'Updates are available in the installed Windows app.'};
+function createUpdater({updater, enabled, version, releaseBuild = 0, notify = () => {}, prepareInstall, recoverInstall = async () => {}}) {
+  let state = {status: enabled ? 'idle' : 'unsupported', currentVersion: version, version: '', reupdate: false, percent: 0, lastChecked: null, message: enabled ? 'Check for a new Windows release.' : 'Updates are available in the installed Windows app.'};
   let operation = false;
   let installPrepared = false;
   const set = value => { state = {...state, ...value}; notify({...state}); return {...state}; };
@@ -11,6 +11,16 @@ function createUpdater({updater, enabled, version, notify = () => {}, prepareIns
   updater.allowPrerelease = false;
   updater.allowDowngrade = false;
   updater.disableWebInstaller = true;
+  const isReupdate = info => info?.version === version && Number.isSafeInteger(info.releaseBuild) &&
+    info.releaseBuild > releaseBuild;
+  if (enabled && typeof updater.isUpdateAvailable === 'function') {
+    // Pinned electron-updater 6.8.9 rejects equal versions before checking compatibility.
+    // Keep its download, verification, installation, and different-version checks.
+    const original = updater.isUpdateAvailable.bind(updater);
+    updater.isUpdateAvailable = async info => isReupdate(info)
+      ? Boolean(await updater.isUpdateSupported(info) && await updater.isUserWithinRollout(info))
+      : original(info);
+  }
   // Never include request URLs, headers, or release bodies in user-visible errors.
   updater.logger = {info() {}, warn() {}, error() {}, debug() {}};
   function failure(error) {
@@ -27,7 +37,11 @@ function createUpdater({updater, enabled, version, notify = () => {}, prepareIns
     return set({status: 'error', message, percent: 0});
   }
   updater.on('error', failure);
-  updater.on('update-available', info => set({status: 'available', version: info.version, percent: 0, lastChecked: new Date().toISOString(), message: `Version ${info.version} is available.`}));
+  updater.on('update-available', info => {
+    const reupdate = isReupdate(info);
+    set({status: 'available', version: info.version, reupdate, percent: 0, lastChecked: new Date().toISOString(),
+      message: reupdate ? `A newer build of version ${info.version} is available.` : `Version ${info.version} is available.`});
+  });
   updater.on('update-not-available', info => {
     const stable = value => /^\d+\.\d+\.\d+$/.test(value || '');
     const newer = stable(version) && stable(info?.version) && version.split('.').map(Number).some((part, i, parts) => part > Number(info.version.split('.')[i]) && parts.slice(0, i).every((p, j) => p === Number(info.version.split('.')[j])));
@@ -40,7 +54,7 @@ function createUpdater({updater, enabled, version, notify = () => {}, prepareIns
     async check() {
       if (!enabled || operation || ['downloaded', 'installing'].includes(state.status)) return {...state};
       operation = true;
-      set({status: 'checking', version: '', percent: 0, message: 'Checking GitHub releases…'});
+      set({status: 'checking', version: '', reupdate: false, percent: 0, message: 'Checking GitHub releases…'});
       try { await updater.checkForUpdates(); } catch (error) { failure(error); }
       finally { operation = false; }
       return {...state};
@@ -48,6 +62,7 @@ function createUpdater({updater, enabled, version, notify = () => {}, prepareIns
     async download() {
       if (!enabled || operation || state.status !== 'available') return {...state};
       operation = true;
+      updater.disableDifferentialDownload = state.reupdate;
       set({status: 'downloading', message: 'Starting download…'});
       try { await updater.downloadUpdate(); } catch (error) { failure(error); }
       finally { operation = false; }
