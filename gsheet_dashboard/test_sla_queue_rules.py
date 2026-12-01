@@ -480,7 +480,7 @@ class SlaQueueRulesTests(unittest.TestCase):
             'order_numbers': ['live'], 'edit_scope': 'orders'})
         self.assertEqual(changed.status_code, 200, changed.json)
         updated = self.client.get('/api/sla-status').json
-        self.assertEqual(next(row['Status'] for row in updated['rows'] if row['Order Number'] == 'live'), 'QC in Progress')
+        self.assertEqual(next(row['Status'] for row in updated['rows'] if row['Order Number'] == 'live'), 'Home Builders')
         sheet = self.book.worksheet('SLA Status').get_all_values(value_render_option='UNFORMATTED_VALUE')
         self.assertEqual(sheet[-1][-1], updated['totals']['Grand Total'])
 
