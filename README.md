@@ -1,14 +1,14 @@
-# Tv Tracker 2.0.4 — Windows desktop
+# Tv Tracker 2.0.6 — Windows desktop
 
 Tv Tracker is a local desktop workspace for TitleVision extraction, Google Sheets production tracking, saved captures, comparisons, and Power BI exports. Its Python and Node runtimes are bundled. No Render hosting or PostgreSQL service is required.
 
-The current source version is **2.0.3** on `tv-tracker-app`. Desktop and React package manifests and lockfiles use this version. See [2.0.3 release notes](docs/TV_TRACKER_2_0_3_RELEASE.md), [2.0.2 release notes](docs/TV_TRACKER_2_0_2_RELEASE.md), [2.0.1 release notes](docs/TV_TRACKER_2_0_1_RELEASE.md), [1.0.23 release notes](docs/TV_TRACKER_1_0_23_RELEASE.md), [1.0.22 release notes](docs/TV_TRACKER_1_0_22_RELEASE.md), [1.0.21 release notes](docs/TV_TRACKER_1_0_21_RELEASE.md), [1.0.19 release notes](docs/TV_TRACKER_1_0_19_RELEASE.md) and [changes since 1.0.10](docs/TV_TRACKER_1_0_11_RELEASE.md) and the [1.0.14 release notes](docs/TV_TRACKER_1_0_14_RELEASE.md). Tracker SLA Status uses one selected saved preview; its dropdown updates the summary, cards, chart, Excel download and SLA tab in Google Sheets while preserving that tab's formatting.
+The current source version is **2.0.6**. Desktop and React package manifests and lockfiles use this version. See the release notes for [2.0.6](docs/TV_TRACKER_2_0_6_RELEASE.md), [2.0.5](docs/TV_TRACKER_2_0_5_RELEASE.md), [2.0.4](docs/TV_TRACKER_2_0_4_RELEASE.md), [2.0.3](docs/TV_TRACKER_2_0_3_RELEASE.md), [2.0.2](docs/TV_TRACKER_2_0_2_RELEASE.md), [2.0.1](docs/TV_TRACKER_2_0_1_RELEASE.md), [1.0.23](docs/TV_TRACKER_1_0_23_RELEASE.md), [1.0.22](docs/TV_TRACKER_1_0_22_RELEASE.md), [1.0.21](docs/TV_TRACKER_1_0_21_RELEASE.md), [1.0.19](docs/TV_TRACKER_1_0_19_RELEASE.md), and [1.0.14](docs/TV_TRACKER_1_0_14_RELEASE.md), and the [changes since 1.0.10](docs/TV_TRACKER_1_0_11_RELEASE.md). Tracker SLA Status uses one selected saved preview. Its dropdown updates the summary, cards, chart, Excel download and SLA tab in Google Sheets while preserving that tab's formatting.
 
 Version 1.0.10 includes the complete working local application: manual SLA statuses and orders, order search, column filters, full ETA comments and arrival dates, imported-report date selection, completion normalization, and the current capacity calculations. Version 1.0.9 omitted these local changes.
 
 ## Desktop branch
 
-**`tv-tracker-app`** contains the desktop application source, based on the earlier 2.6.0 code. `main` also contains the desktop source. This application branch was previously named `tv-tracker-online`.
+**`tv-tracker-app`** is the desktop release branch. The desktop source is also available on `main`. This application branch was previously named `tv-tracker-online`.
 
 ```powershell
 git fetch origin
