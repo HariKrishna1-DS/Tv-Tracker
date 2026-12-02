@@ -16,40 +16,39 @@ async function openQueueFromRvsi(page) {
     const target = new URL(TARGET_URL);
     if (new URL(page.url()).origin !== target.origin || target.searchParams.get('qid') !== '23656') return;
 
-    const more = (await page.evaluateHandle(() => {
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        let profile;
-        while ((profile = walker.nextNode())) {
-            if (/RVSI-Outsource/i.test(profile.textContent) && profile.parentElement.getClientRects().length) break;
-        }
-        for (let parent = profile?.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
-            const menu = [...parent.querySelectorAll('a')].find(link => /^More\s*[▸►»›>]?$/i.test(link.textContent.trim()));
-            if (menu) return menu;
-        }
-        return null;
-    })).asElement();
-    if (!more) return;
+    const activeAccount = expected => {
+        const header = document.querySelector('[id$="pageHeader_tdLinks"]');
+        const current = document.querySelector('[id$="currentlyLoggedinn0"]');
+        const match = (current?.innerText || header?.innerText || document.body?.innerText || '')
+            .match(/^\s*(?:(?:Currently Logged in as:|Skip Navigation Links)\s*)*(RVSI-Outsource|ADS SP2)\s*-/i);
+        return match && (!expected || match[1].toLowerCase() === expected) && match[1].toLowerCase();
+    };
+    const currentAccount = await page.waitForFunction(activeAccount, {timeout: TIMEOUT_MS});
+    if (await currentAccount.jsonValue() === 'ads sp2') return;
 
     console.log('[*] RVSI profile detected. Switching to ADS SP2...');
-    const profileLink = () => [...document.querySelectorAll('a')].find(link =>
-        /^ADS SP2\s*-\s*KishoreK_ADSSearchType$/i.test(link.textContent.trim()) &&
-        link.getClientRects().length && getComputedStyle(link).visibility === 'visible');
-    await more.hover();
-    if (!await page.evaluateHandle(profileLink).then(async handle => {
-        const visible = Boolean(handle.asElement());
-        await handle.dispose();
-        return visible;
-    })) await more.click();
-    const profile = (await page.waitForFunction(profileLink, {timeout: TIMEOUT_MS})).asElement();
-    await profile.click();
+    const more = await page.waitForSelector('[id$="currentlyLoggedinn1"] img[alt="Expand More"]',
+        {visible: true, timeout: TIMEOUT_MS});
+    await more.click();
+    // Trigger the menu cell's mouseover handler even if the pointer already
+    // landed on the control or the click caused the menu to close.
+    await more.evaluate(arrow => {
+        const cell = arrow.closest('[id$="currentlyLoggedinn1"]');
+        cell.dispatchEvent(new MouseEvent('mouseover', {bubbles: true, view: window}));
+    });
+    const profile = (await page.waitForFunction(() =>
+        [...document.querySelectorAll('a')].find(link =>
+            /^ADS SP2\s*-/i.test(link.textContent.trim()) &&
+            link.getClientRects().length && getComputedStyle(link).visibility === 'visible'),
+    {timeout: TIMEOUT_MS})).asElement();
+    console.log('[*] More menu opened. Clicking ADS SP2...');
+    // Activate the link without moving outside the More cell and closing the menu.
+    await profile.evaluate(link => link.click());
+    await page.waitForFunction(activeAccount, {timeout: TIMEOUT_MS}, 'ads sp2');
+    console.log('[+] ADS SP2 profile confirmed. Reopening the configured queue...');
 
-    const query = (await page.waitForFunction((origin, id) => [...document.querySelectorAll('a')].find(link => {
-        const url = new URL(link.href, location.href);
-        return /^All Active and Available Tasks\s*\*?$/i.test(link.textContent.trim()) &&
-            url.origin === origin && /^\/Queues\.aspx$/i.test(url.pathname) && url.searchParams.get('qid') === id &&
-            link.getClientRects().length;
-    }), {timeout: TIMEOUT_MS}, target.origin, target.searchParams.get('qid'))).asElement();
-    await query.click();
+    await page.goto(target.href, {waitUntil: 'domcontentloaded', timeout: TIMEOUT_MS});
+    await page.waitForFunction(activeAccount, {timeout: TIMEOUT_MS}, 'ads sp2');
     await page.waitForFunction((origin, id, selector) =>
         location.origin === origin && /^\/Queues\.aspx$/i.test(location.pathname) &&
         new URLSearchParams(location.search).get('qid') === id && !!document.querySelector(selector),
@@ -75,6 +74,7 @@ const outputPath = process.env.DATATRACE_OUTPUT_JSON || path.join(__dirname, 'qu
         console.log('[+] Chromium launched successfully.');
 
         page = await browser.newPage();
+        if (headless) await page.setViewport({width: 1920, height: 1080});
         page.on('pageerror',error=>pageErrors.push(error.message));
         page.on('requestfailed',request=>{try{const url=new URL(request.url());pageErrors.push(`${url.origin}${url.pathname}: ${request.failure()?.errorText}`);}catch{}});
         phase = "opening the portal";

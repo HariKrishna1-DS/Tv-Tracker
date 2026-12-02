@@ -26,16 +26,24 @@ const puppeteer = require(require.resolve('puppeteer-core', {
             if (rvsi && url.pathname === '/switch') {
                 switched = true;
                 return request.respond({contentType: 'text/html',
-                    body: '<a href="/Queues.aspx?qid=23656">All Active and Available Tasks*</a>'});
+                    body: '<span id="pageHeader_currentlyLoggedinControl_currentlyLoggedinn0">ADS SP2 - Sachin_ADSSearchType</span><a href="/Queues.aspx?qid=23656">All Active and Available Tasks*</a>'});
             }
             if (rvsi && !switched && request.isNavigationRequest()) {
                 return request.respond({contentType: 'text/html', body: `
-                    <div>Currently Logged in as: <span>RVSI-Outsource - KishoreK_ADS</span>
-                      <a href="#" onclick="document.getElementById('profile').hidden=false;return false">More</a>
-                      <a id="profile" hidden href="/switch">ADS SP2 - KishoreK_ADSSearchType</a>
+                    <a href="#">More</a>
+                    <div>Currently Logged in as:
+                      <span id="pageHeader_currentlyLoggedinControl_currentlyLoggedinn0">RVSI-Outsource - Sachin_ADS</span>
+                      <span id="pageHeader_currentlyLoggedinControl_currentlyLoggedinn1"
+                            onmouseover="document.getElementById(this.id + 'Items').hidden=false">
+                        <a href="#">More</a><img alt="Expand More" width="10" height="10">
+                      </span>
+                      <div id="pageHeader_currentlyLoggedinControl_currentlyLoggedinn1Items" hidden>
+                        <a href="/switch">ADS SP2 - Sachin_ADSSearchType</a>
+                      </div>
                     </div><h1>Application Error</h1>`});
             }
             return request.respond({contentType: 'text/html', body: `
+            <span id="pageHeader_currentlyLoggedinControl_currentlyLoggedinn0">ADS SP2 - Sachin_ADSSearchType</span>
             <table><tr><th>Arrival Time</th><th>Task Status</th></tr><tr><td>outside</td><td>wrong</td></tr></table>
             <form method="POST"><input type="submit" name="refresh" value="Refresh View"></form>
             <div id="ctl00_ContentPlaceHolder1_pnlResults">
