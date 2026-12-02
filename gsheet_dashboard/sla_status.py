@@ -118,8 +118,14 @@ def completion_status(value):
         'complete', 'completed', 'completeanddelivered', 'completedanddelivered')
 
 
+def is_searchfix_task(row):
+    return ''.join(queue_field(row, 'Task Name').casefold().split()) == 'searchfix'
+
+
 def sla_queue_rule(row, as_of=None):
     """The active SLA queue never inherits production completion evidence."""
+    if is_searchfix_task(row):
+        return -3, 'SearchFix', 'Task Name is SearchFix'
     product = queue_field(row, 'Product')
     if special_product_status(product) == 'Home Builders':
         return -2, 'Home Builders', f'Product is {product}'
@@ -230,6 +236,7 @@ def preview_snapshot(store, settings=None, preview_id=None, production=None, as_
     for identity, original in current_orders.items():
         captured = preview
         anchor = local_time(captured['created'])
+        captured_searchfix = is_searchfix_task(original)
         captured_product = queue_field(original, 'Product')
         row = dict(original)
         apply_fields(row, detail_edits.get(identity, {}))
@@ -261,7 +268,9 @@ def preview_snapshot(store, settings=None, preview_id=None, production=None, as_
               and str((settings.get('sheet_status_override_previews') or {}).get(identity, preview['id'])) == str(preview['id'])):
             row['Status'], reason = settings['sheet_status_overrides'][identity], 'Status edited in Google Sheets'
         product = queue_field(row, 'Product')
-        if special_product_status(captured_product) == 'Home Builders':
+        if captured_searchfix or is_searchfix_task(row):
+            row['Status'], reason = 'SearchFix', 'Task Name is SearchFix'
+        elif special_product_status(captured_product) == 'Home Builders':
             row['Status'], reason = 'Home Builders', f'Captured Product is {captured_product}'
         elif special_product_status(product) == 'Home Builders':
             row['Status'], reason = 'Home Builders', f'Product is {product}'
