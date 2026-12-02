@@ -121,6 +121,8 @@ def completion_status(value):
 def sla_queue_rule(row, as_of=None):
     """The active SLA queue never inherits production completion evidence."""
     product = queue_field(row, 'Product')
+    if special_product_status(product) == 'Home Builders':
+        return -2, 'Home Builders', f'Product is {product}'
     if special_product_status(product) == 'Attorney Approval':
         return -1, 'Attorney Approval', f'Product is {product}'
     compact = lambda value: re.sub(r'[^a-z0-9]', '', str(value).casefold())
@@ -228,6 +230,7 @@ def preview_snapshot(store, settings=None, preview_id=None, production=None, as_
     for identity, original in current_orders.items():
         captured = preview
         anchor = local_time(captured['created'])
+        captured_product = queue_field(original, 'Product')
         row = dict(original)
         apply_fields(row, detail_edits.get(identity, {}))
         original = dict(row)
@@ -257,11 +260,15 @@ def preview_snapshot(store, settings=None, preview_id=None, production=None, as_
               and not completion_status(settings['sheet_status_overrides'][identity])
               and str((settings.get('sheet_status_override_previews') or {}).get(identity, preview['id'])) == str(preview['id'])):
             row['Status'], reason = settings['sheet_status_overrides'][identity], 'Status edited in Google Sheets'
-        captured_product = attorney_approval_products.get(identity)
-        if captured_product:
+        product = queue_field(row, 'Product')
+        if special_product_status(captured_product) == 'Home Builders':
+            row['Status'], reason = 'Home Builders', f'Captured Product is {captured_product}'
+        elif special_product_status(product) == 'Home Builders':
+            row['Status'], reason = 'Home Builders', f'Product is {product}'
+        elif identity in attorney_approval_products:
             row['Status'] = 'Attorney Approval'
-            reason = f'Captured Product is {captured_product}'
-        elif special_product_status(queue_field(row, 'Product')) == 'Attorney Approval':
+            reason = f'Captured Product is {attorney_approval_products[identity]}'
+        elif special_product_status(product) == 'Attorney Approval':
             row['Status'], reason = 'Attorney Approval', 'Product is Attorney Approval'
         row['Status'] = status_name(row['Status'])
         row.update({'Status Reason': reason, 'Source Preview': captured['name'],
