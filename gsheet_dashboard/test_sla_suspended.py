@@ -7,7 +7,7 @@ from sla_status import build_sla_status, sla_queue_rule, excel_report, sheet_sum
 
 class SuspendedSlaTests(unittest.TestCase):
     def test_on_hold_requires_suspended_task_status_for_clarification(self):
-        for task in ('Search', 'SearchFix', 'TypingModule'):
+        for task in ('Search', 'TypingModule'):
             for comment in ('ON HOLD - Awaiting response', 'on\n hold', 'On Hold'):
                 with self.subTest(task=task, comment=comment):
                     self.assertEqual(sla_queue_rule({'Task Name': task, 'Task Status': 'Workflow Suspended',
@@ -19,7 +19,6 @@ class SuspendedSlaTests(unittest.TestCase):
         for fields in [
             {'Task Name': 'Search', 'Comment': 'Cannot Complete Order', 'ETA Comments': 'assigned to the abstractor'},
             {'Task Name': 'Workflow Suspended', 'Comments': 'CANNOT complete'},
-            {'Task Name': 'SearchFix', 'ETA Comments': 'ON HOLD'},
             {'Task Name': 'CRSP2'},
             {'Task Name': 'Search', 'ETA Comments': 'Abstraction pending'},
             {'Task Name': 'Search', 'ETA Comments': 'Order assigned to the abst..'},
@@ -27,7 +26,9 @@ class SuspendedSlaTests(unittest.TestCase):
             with self.subTest(fields=fields):
                 row = {'Task Status': 'Workflow Suspended', **fields}
                 self.assertEqual(sla_queue_rule(row)[1], 'Awaiting for Clarification')
-        self.assertEqual(sla_queue_rule({'Task Name': 'SearchFix', 'Task Status': 'Available'})[1], 'SearchFix')
+        for state in ('Workflow Suspended', 'Available'):
+            self.assertEqual(sla_queue_rule({'Task Name': 'Search Fix', 'Task Status': state,
+                'Product': 'Home Builders', 'ETA Comments': 'ON HOLD', 'Comments': 'Cannot complete'})[1], 'SearchFix')
         self.assertEqual(sla_queue_rule({'Task Name': 'Search', 'Task Status': 'Available',
                                        'ETA Comments': 'assigned to the abstractor'})[1], 'Assign to ABS')
 
