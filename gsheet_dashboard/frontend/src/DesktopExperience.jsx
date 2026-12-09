@@ -64,8 +64,8 @@ function DesktopUpdates({running}) {
     {state.status==='downloading'&&<div className="update-progress"><progress aria-label="Update download progress" max="100" value={state.percent}/><span>{Math.round(state.percent)}%</span></div>}
     <div className="settings-actions">
       {!['downloaded','installing','unsupported'].includes(state.status)&&<button type="button" className="secondary" disabled={working} onClick={()=>act('checkForUpdates')}>{state.status==='checking'?<LoaderCircle size={16} className="spin"/>:<Download size={16}/>}Check for updates</button>}
-      {state.status==='available'&&<button type="button" className="primary" onClick={()=>act('downloadUpdate')}><Download size={16}/>{state.reupdate?'ReUpdate':`Download ${state.version}`}</button>}
-      {state.status==='downloaded'&&<button type="button" className="primary" disabled={running} onClick={()=>act('installUpdate')}><ArrowRight size={16}/>Install & open {state.version}</button>}
+      {state.status==='available'&&<button type="button" className="primary" onClick={()=>act('downloadUpdate')}><Download size={16}/>{state.reupdate?'Reinstall':`Download ${state.version}`}</button>}
+      {state.status==='downloaded'&&<button type="button" className="primary" disabled={running} onClick={()=>act('installUpdate')}><ArrowRight size={16}/>{state.reupdate?'Reinstall & open':'Install & open'} {state.version}</button>}
     </div><p className="field-help">Updates are checked automatically after startup and every six hours. Downloads and installation start only when you choose. Finish active captures and syncs before restarting. Your local workspace and saved connections are backed up before installation.</p>{state.lastChecked&&<p className="field-help">Last checked: {new Date(state.lastChecked).toLocaleString()}</p>}{error&&<p role="alert">{error}</p>}
   </section>;
 }

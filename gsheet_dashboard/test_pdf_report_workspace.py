@@ -209,7 +209,7 @@ class PdfReportWorkspaceTests(unittest.TestCase):
                 response=client.get('/api/export/report?sheet=PR%20Excel')
                 self.assertEqual(response.status_code,200)
                 book=load_workbook(BytesIO(response.data))
-                self.assertEqual(book.sheetnames,['PR Excel'])
+                self.assertEqual(book.sheetnames,['PR Excel', 'Capacity Orders'])
                 sheet=book.active
                 self.assertEqual(sheet.max_column,9)
                 self.assertEqual((sheet['A2'].number_format,sheet['A5'].number_format),('mmm-yy','dd-mm-yy'))

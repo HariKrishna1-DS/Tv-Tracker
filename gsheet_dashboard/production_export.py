@@ -19,11 +19,11 @@ from openpyxl.styles.numbers import is_date_format
 from openpyxl.formatting.formatting import ConditionalFormattingList
 from openpyxl.worksheet.cell_range import CellRange, MultiCellRange
 from new_order_report import plain_comment
-from indian_clock import IST
-from portal_time import PORTAL_TIMEZONE, capture_time
+from portal_time import capture_time
 
 LOCK = threading.Lock()
-EXACT_OUT_TIME_FORMAT = 'yyyy-mm-dd hh:mm:ss'
+EXACT_OUT_TIME_FORMAT = 'yyyy-mm-dd hh:mm:ss.000'
+EXACT_OUT_TIME_FORMATS = {EXACT_OUT_TIME_FORMAT, 'yyyy-mm-dd hh:mm:ss'}
 SERIAL_NUMBER_HEADERS = {'no', 'sno', 'serialno', 'serialnumber'}
 GOOGLE_COLUMNS = ['No', 'Date', 'Order Number', 'TraceQ Id', 'State', 'County', 'Client',
     'Online/Ground', 'Product', 'Status', 'ETA', 'Comments', 'Assignee', 'Searcher',
@@ -48,6 +48,22 @@ def default_product_destination(product):
 def number(value):
     # Preserve punctuation: hyphens and slashes can distinguish real orders.
     return str(value or '').strip().casefold()
+
+
+def completion_order_number(value):
+    """Compare the entire order number after removing an optional AD prefix."""
+    return re.sub(r'^(?:tps|tds)-ad-', '', number(value), count=1)
+
+
+def completion_order_index(values):
+    """Allow uploads saved before prefix matching and skip their ambiguous aliases."""
+    matches, conflicts = {}, set()
+    for order, value in (values or {}).items():
+        key = completion_order_number(order)
+        if key in matches and matches[key] != value:
+            conflicts.add(key)
+        matches[key] = value
+    return {key:value for key, value in matches.items() if key and key not in conflicts}
 
 
 def completed_status(value):
@@ -136,7 +152,8 @@ def template(path, *, data_only=False):
     return book, sheet, header_row, headers, existing, products
 
 
-def production_serial_numbers(folder, order_keys):
+def production_serial_numbers(folder, order_numbers):
+    order_keys = {completion_order_number(order) for order in order_numbers}
     serials = {}
     for path in discover(folder).values():
         book, sheet, header_row, headers, _, _ = template(path, data_only=True)
@@ -145,7 +162,7 @@ def production_serial_numbers(folder, order_keys):
             serial_column = next((i for i, header in enumerate(headers)
                                   if norm(header) in SERIAL_NUMBER_HEADERS), None)
             for row in sheet.iter_rows(min_row=header_row + 1, values_only=True):
-                key = number(row[order_column])
+                key = completion_order_number(row[order_column])
                 if key not in order_keys:
                     continue
                 matches = serials.setdefault(key, {})
@@ -154,11 +171,13 @@ def production_serial_numbers(folder, order_keys):
                     matches[str(serial).strip()] = None
         finally:
             book.close()
-    return {key: ', '.join(values) for key, values in serials.items()}
+    return {number(order): ', '.join(serials[key]) for order in order_numbers.values()
+            if (key := completion_order_number(order)) in serials}
 
 
 def read_completion_report(data, excluded_orders=None, record_timestamp=None):
     """Read absolute completion timestamps; conflicting duplicates are excluded."""
+    from monthly_production import local_datetime
     book = load_workbook(BytesIO(data), read_only=True, data_only=True)
     values, conflicts, found = {}, set(), False
     try:
@@ -168,17 +187,17 @@ def read_completion_report(data, excluded_orders=None, record_timestamp=None):
                 headers = [norm(value) for value in row]
                 if 'ordernumber' in headers and 'completedtimehours' in headers:
                     oi, ti = headers.index('ordernumber'), headers.index('completedtimehours')
-                    pi = headers.index('product') if 'product' in headers else None
+                    pi = next((headers.index(key) for key in ('product', 'producttype') if key in headers), None)
                     found = True
                     break
                 if index >= 14: break
             else: continue
-            if not ('ordernumber' in headers and 'completedtimehours' in headers): continue
+            if 'ordernumber' not in headers or 'completedtimehours' not in headers: continue
             for row in rows:
-                key = number(row[oi])
+                key = completion_order_number(row[oi])
                 raw = row[ti]
                 # Numeric hours are durations, not an absolute Out Time.
-                value = capture_time(raw) if isinstance(raw, (str, datetime)) else None
+                value = local_datetime(raw) if isinstance(raw, (str, datetime)) else None
                 if not key or value is None: continue
                 value = value.isoformat()
                 prod = str(row[pi]).strip() if (pi is not None and pi < len(row) and row[pi] is not None) else ''
@@ -189,7 +208,7 @@ def read_completion_report(data, excluded_orders=None, record_timestamp=None):
                         record_timestamp(key, str(row[oi]).strip(), value)
                 if key in values and values[key] != value: conflicts.add(key)
                 values[key] = value
-        if not found: raise ValueError('Upload an ExcelReport with Order Number and Completed Time (hours) columns.')
+        if not found: raise ValueError('Use an ExcelReport with Order Number and Completed Time (hours).')
         if excluded_orders is not None:
             excluded_orders.update(conflicts)
         return {key:value for key,value in values.items() if key not in conflicts}, len(conflicts)
@@ -200,7 +219,8 @@ def read_completion_report(data, excluded_orders=None, record_timestamp=None):
 def plan(folder, report, routes=None, comparison_rows=None, status_overrides=None, completion_times=None,
          export_options=None, *, product_completion_times=None):
     from monthly_production import local_datetime
-    exact_times = {key: local_datetime(value) for key, value in (completion_times or {}).items()}
+    exact_times = {key: local_datetime(value) for key, value in completion_order_index(completion_times).items()}
+    product_times_by_order = completion_order_index(product_completion_times)
     options = dict(new_orders=True, status_changes=True, completion_times=True, completed_tv=False)
     if export_options is not None:
         if not isinstance(export_options, dict) or any(key not in options or type(value) is not bool for key, value in export_options.items()):
@@ -232,8 +252,8 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
                 if not identity: continue
                 cell = sheet.cell(r,out_index+1)
                 current = cell.value
-                key = number(identity)
-                product_times = (product_completion_times or {}).get(key, {})
+                key = completion_order_number(identity)
+                product_times = product_times_by_order.get(key, {})
                 product_time = product_times.get(norm(sheet.cell(r, product_index+1).value))
                 exact = local_datetime(product_time) if product_time else exact_times.get(key)
                 if not completed_status(previous_status):
@@ -243,14 +263,14 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
                             'Previous Out Time':out_time_text(current), 'Out Time':exact.isoformat()})
                     continue
                 if exact:
-                    if current != exact or cell.number_format != EXACT_OUT_TIME_FORMAT:
+                    if current != exact or cell.number_format not in EXACT_OUT_TIME_FORMATS:
                         times.append({'row':r,'Order Number':str(identity), 'exact_out_time':True,
                                       'Previous Out Time':out_time_text(current), 'Out Time':exact.isoformat()})
                     else:
                         kept += 1
                 elif current is not None and str(current).strip():
                     # Keep exact timestamps written by a previous completion upload.
-                    adjusted = None if cell.number_format == EXACT_OUT_TIME_FORMAT else friday_completion(current)
+                    adjusted = None if cell.number_format in EXACT_OUT_TIME_FORMATS else friday_completion(current)
                     if adjusted and adjusted != local_datetime(current):
                         times.append({'row':r,'Order Number':str(identity),
                                       'Previous Out Time':out_time_text(current), 'Out Time':adjusted.isoformat()})
@@ -311,8 +331,9 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
             continue
         # An existing order in either report is retained and never duplicated.
         info[kind]['additions'].append(row)
-        if exact_times.get(key) and 'exact_times' in info[kind]:
-            info[kind]['exact_times'][key] = exact_times[key].isoformat()
+        exact = exact_times.get(completion_order_number(key))
+        if exact and 'exact_times' in info[kind]:
+            info[kind]['exact_times'][key] = exact.isoformat()
         preview.append(dict(row, Destination=files[kind].name))
     if status_overrides is not None and not isinstance(status_overrides,dict):
         raise ValueError('Invalid planned status selections.')
@@ -604,6 +625,8 @@ def revert_excel(checkpoint):
 def register_production_export(app, workspace, load_report, refresh_workbooks=None):
     from flask import request, jsonify, send_file
     exports = workspace.store.root.parent/'production-exports'
+    # Earlier upload tokens did not record which completion column each file used.
+    completion_uploads = exports/'excelreport-completion-uploads'
 
     def refresh_imports(paths):
         if refresh_workbooks is None:
@@ -646,16 +669,10 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                     if key in times and times[key] != value:
                         excluded.add(key)
                     times[key] = value
-            # Store Indian wall time for the timezone-free Excel Out Time cells.
-            times = {
-                key: datetime.fromisoformat(value).replace(tzinfo=PORTAL_TIMEZONE)
-                .astimezone(IST).replace(tzinfo=None).isoformat()
-                for key, value in times.items() if key not in excluded
-            }
+            times = {key:value for key, value in times.items() if key not in excluded}
             token = uuid4().hex
-            directory = exports/'completion-uploads'
-            directory.mkdir(parents=True,exist_ok=True)
-            (directory/(token+'.json')).write_text(json.dumps(times))
+            completion_uploads.mkdir(parents=True,exist_ok=True)
+            (completion_uploads/(token+'.json')).write_text(json.dumps(times))
             details = {
                 'times': times,
                 'candidates': {key: {v: list(f) for v, f in cand.items()} for key, cand in candidates.items()},
@@ -665,12 +682,12 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                 'excluded': sorted(excluded),
                 'names': names
             }
-            (directory/(token+'_details.json')).write_text(json.dumps(details))
+            (completion_uploads/(token+'_details.json')).write_text(json.dumps(details))
             completion_rows = [
                 {
                     'Order Number': order_numbers[key],
                     'Product': ', '.join(order_products.get(key, [])) or '—',
-                    'Completion time (IST)': value.replace('T', ' '),
+                    'Out Time': value.replace('T', ' '),
                     'Source files': ', '.join(sorted(next(iter(candidates[key].values()))))
                 }
                 for key, value in times.items()
@@ -679,7 +696,7 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                 {
                     'Order Number': order_numbers[key],
                     'Products': ', '.join(order_products.get(key, [])) or '—',
-                    'Reported times (U.S. Central)': '\n'.join(
+                    'Reported completion times': '\n'.join(
                         f"{value.replace('T', ' ')} ({', '.join(sorted(files))})"
                         for value, files in sorted(candidates[key].items())),
                     'times_count': len(candidates[key]),
@@ -687,8 +704,7 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                     'candidates': [
                         {
                             'time_central': value.replace('T', ' '),
-                            'time_ist': datetime.fromisoformat(value).replace(tzinfo=PORTAL_TIMEZONE)
-                                .astimezone(IST).replace(tzinfo=None).strftime('%Y-%m-%d %H:%M:%S'),
+                            'time_ist': value.replace('T', ' '),
                             'files': sorted(files),
                             'files_str': ', '.join(sorted(files)),
                             'product': candidate_products.get(key, {}).get(value) or (order_products.get(key, [''])[0] if order_products.get(key) else '') or '—',
@@ -702,7 +718,7 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
             return jsonify(token=token,name=', '.join(names),names=names,files=len(names),orders=len(times),
                            conflicts=len(excluded),completion_rows=completion_rows,conflict_rows=conflict_rows)
         except Exception:
-            return jsonify(error='Could not read the completion report. Use a valid .xlsx file with Order Number and Completed Time (hours) columns.'),400
+            return jsonify(error='Upload an ExcelReport .xlsx with Order Number and Completed Time (hours) columns.'),400
 
     @app.post('/api/production-report/resolve-conflicts-version')
     @app.post('/api/production-report/resolve-product-conflicts')
@@ -716,7 +732,7 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
         if not isinstance(resolutions, list) or not resolutions:
             return jsonify(error='No conflict resolutions provided.'), 400
 
-        directory = exports/'completion-uploads'
+        directory = completion_uploads
         source = directory/(token+'.json')
         if not source.is_file():
             return jsonify(error='Upload session expired. Please upload the ExcelReports again.'), 404
@@ -742,6 +758,8 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
             for res in resolutions:
                 order_num = str(res.get('order_number') or '').strip()
                 key = number(order_num)
+                if key not in order_numbers:
+                    key = completion_order_number(order_num)
                 time_ist = str(res.get('time_ist') or '').strip()
                 source_file = res.get('source_file')
                 if not key or not time_ist:
@@ -783,7 +801,7 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                 {
                     'Order Number': order_numbers.get(key, key),
                     'Product': ', '.join(order_products.get(key, [])) if isinstance(order_products.get(key), list) else str(order_products.get(key) or '—'),
-                    'Completion time (IST)': value,
+                    'Out Time': value,
                     'Source files': ', '.join(sorted(resolved_sources.get(key) or next(iter(candidates.get(key, {}).values()), ['ExcelReport.xlsx'])))
                 }
                 for key, value in displayed_times.items()
@@ -792,7 +810,7 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                 {
                     'Order Number': order_numbers.get(key, key),
                     'Products': ', '.join(order_products.get(key, [])) if isinstance(order_products.get(key), list) else str(order_products.get(key) or '—'),
-                    'Reported times (U.S. Central)': '\n'.join(
+                    'Reported completion times': '\n'.join(
                         f"{val.replace('T', ' ')} ({', '.join(sorted(files))})"
                         for val, files in sorted(candidates.get(key, {}).items())
                     ),
@@ -801,8 +819,7 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                     'candidates': [
                         {
                             'time_central': val.replace('T', ' '),
-                            'time_ist': datetime.fromisoformat(val).replace(tzinfo=PORTAL_TIMEZONE)
-                                .astimezone(IST).replace(tzinfo=None).strftime('%Y-%m-%d %H:%M:%S'),
+                            'time_ist': val.replace('T', ' '),
                             'files': sorted(files),
                             'files_str': ', '.join(sorted(files)),
                             'product': candidate_products.get(key, {}).get(val) or (order_products.get(key, [''])[0] if isinstance(order_products.get(key), list) and order_products.get(key) else str(order_products.get(key) or '—')),
@@ -844,7 +861,7 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
         token = body.get('token')
         if not isinstance(token, str) or not re.fullmatch('[a-f0-9]{32}', token):
             return jsonify(error='Invalid completion upload token.'), 400
-        details_file = exports/'completion-uploads'/(token+'_details.json')
+        details_file = completion_uploads/(token+'_details.json')
         if not details_file.is_file():
             return jsonify(error='Upload the ExcelReports again to look up production S.No values.'), 404
         try:
@@ -883,7 +900,7 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                     token = body['completion_token']
                     if not isinstance(token,str) or not re.fullmatch('[a-f0-9]{32}',token):
                         raise ValueError('Upload the completion report again.')
-                    source = exports/'completion-uploads'/(token+'.json')
+                    source = completion_uploads/(token+'.json')
                     if not source.is_file(): raise ValueError('Upload the completion report again.')
                     completion_times = json.loads(source.read_text())
                     details_file = source.with_name(token+'_details.json')

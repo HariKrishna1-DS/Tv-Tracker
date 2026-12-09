@@ -19,7 +19,7 @@ export function conflictProductChoices(rows, candidatesFor) {
   return [...products].sort((a, b) => a.localeCompare(b));
 }
 
-export function selectConflictProducts(rows, products, previous, candidatesFor, toIndianTime) {
+export function selectConflictProducts(rows, products, previous, candidatesFor) {
   const selections = { ...previous };
   const wanted = new Set(products);
   let selected = 0;
@@ -66,7 +66,7 @@ export function selectConflictProducts(rows, products, previous, candidatesFor, 
         continue;
       }
       const candidate = candidates[0];
-      const time = candidate.time_ist || toIndianTime(candidate.time_central);
+      const time = candidate.time_central;
       if (!time || next.some(entry => entry.time_central === candidate.time_central)) {
         review = true;
         continue;

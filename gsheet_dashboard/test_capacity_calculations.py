@@ -291,6 +291,16 @@ class CapacityCalculationTests(unittest.TestCase):
             daily={cells[0].value.date().isoformat():cells[2].value for cells in book['PR Excel'].iter_rows()
                    if isinstance(cells[0].value,datetime) and cells[0].number_format=='dd-mm-yy'}
             self.assertEqual(daily,{'2026-11-03':0,'2026-11-06':3,'2026-11-09':1})
+            orders = book['Capacity Orders']
+            header, *entries = orders.values
+            rows = [dict(zip(header, values)) for values in entries]
+            completed_rows = [row for row in rows if row['Capacity Status'] == 'Completed']
+            saturday = next(row for row in completed_rows if row['Order Number'] == 'Saturday')
+            self.assertEqual(saturday['In-Time'], datetime(2026, 10, 30))
+            self.assertEqual(saturday['Received Orders'], datetime(2026, 10, 30))
+            self.assertEqual(saturday['Out Time'], datetime(2026, 11, 7, 5, 8))
+            self.assertEqual([row['Order Number'] for row in rows if row['Order Number'] == 'Saturday'], ['Saturday'])
+            self.assertEqual((len(rows), len(completed_rows)), (4, 4))
             book.close()
         self.assertEqual(imported,before)
 
@@ -318,6 +328,18 @@ class CapacityCalculationTests(unittest.TestCase):
             self.assertEqual(values[4][1:3],(3,0))
             self.assertEqual(values[5][1:3],(1,1))
             self.assertEqual(values[6][1:3],(4,1))
+            header, *entries = book['Capacity Orders'].values
+            rows = [dict(zip(header, values)) for values in entries]
+            orders = {row['Order Number']: row for row in rows}
+            self.assertEqual(header, ('No', 'Received Orders', 'Date', 'Order Number', 'Product', 'State', 'County',
+                                      'Capacity Status', 'In-Time', 'Out Time', 'SLA Expiration', 'Free Site'))
+            self.assertEqual(orders['A']['Capacity Status'], 'Clarification')
+            self.assertEqual(orders['B']['Capacity Status'], 'Vendor Pending')
+            self.assertEqual(orders['D']['Capacity Status'], 'In-House Pending')
+            self.assertEqual(orders['C']['Out Time'], datetime(2026, 10, 2, 10))
+            self.assertEqual(orders['C']['Received Orders'], datetime(2026, 10, 1))
+            self.assertEqual(orders['C']['SLA Expiration'], '10/20/2026 09:00 AM')
+            self.assertEqual(sum(row['Capacity Status'] == 'Completed' for row in rows), 1)
 
     def test_previous_pending_and_later_completions_never_create_new_receipts(self):
         rows=[order('clarification','Awaiting for Clarification'), order('vendor','Assign to ABS'),
