@@ -5,4 +5,6 @@
 - The order editor supports SLA category overrides. Manual changes show previous and new values and support undo for individual order edits.
 - Queue extraction opens the configured TitleVision queue directly or switches from RVSI to ADS SP2 when needed.
 - TitleVision settings include a Headless On/Off option that can be saved without Google Sheets.
-- The Updates tab offers ReUpdate when GitHub publishes a newer build of the installed version. The option disappears after that build is installed.
+- The Updates tab offers **Reinstall** when GitHub publishes a newer build of the installed version. After the download, choose **Reinstall & open** when your work is finished.
+- Production Report uploads read **Completed Time (hours)** from ExcelReports and preserve the reported date and time. Matching supports order numbers with or without a leading TPS-AD- or TDS-AD- prefix.
+- Capacity Report downloads include a **Capacity Orders** tab. **Received Orders** shows the capacity date used to count each receipt.

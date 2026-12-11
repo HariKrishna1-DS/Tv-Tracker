@@ -608,7 +608,7 @@ class ProductionExportTests(unittest.TestCase):
         self.assertEqual(sum(r['status_changed'] for r in result.json['reports']),0)
         self.assertEqual(sum(r['completion_count'] for r in result.json['reports']),1)
         self.assertEqual(result.json['refreshed_imports'],[self.files['full'].name,self.files['co'].name])
-        after=client.get('/api/capacity-report/details?date=2026-11-12').json
+        after=client.get('/api/capacity-report/details?date=2026-11-11').json
         self.assertEqual(after['counts']['Completed'],1)
         for file in result.json['downloads']:
             response=client.get(file['url']);book=load_workbook(BytesIO(response.data))
@@ -616,7 +616,7 @@ class ProductionExportTests(unittest.TestCase):
             self.assertEqual(sheet.max_row,2)
             if 'Full Search' in file['name']:
                 self.assertEqual(sheet.cell(2,8).value,'Completed and delivered')
-                self.assertEqual(sheet.cell(2,14).value,datetime(2026,11,12,5,49,29))
+                self.assertEqual(sheet.cell(2,14).value,datetime(2026,11,11,18,19,29))
             else:self.assertEqual(sheet.cell(2,8).value,'Assign to ABS')
             book.close();response.close()
         for kind,path in self.files.items():
@@ -634,11 +634,17 @@ class ProductionExportTests(unittest.TestCase):
         from types import SimpleNamespace
         from production_export import register_production_export
 
+        full_number = 'TPS-AD-P1556706'
+        co_number = '101-10964075'
+        new_number = 'TDS-AD-P1558116'
+        self.report['rows'][0]['Order Number'] = full_number
+        self.report['rows'][1]['Order Number'] = new_number
         for kind, path in self.files.items():
             book = load_workbook(path)
             sheet = book.active
             sheet.cell(1, 14, 'Out Time')
             sheet.cell(2, 14, datetime(2026, 11, 5)).number_format = 'mm/dd/yyyy'
+            sheet.cell(2, 3, full_number if kind == 'full' else co_number)
             if kind == 'co':
                 sheet.cell(2, 8, 'Assign to ABS')
             book.save(path)
@@ -652,26 +658,42 @@ class ProductionExportTests(unittest.TestCase):
         client = app.test_client()
 
         expected = {
-            'full-old': datetime(2026, 11, 7, 14, 37, 1),
-            'co-old': datetime(2026, 11, 8, 21, 16, 9),
-            'new-full': datetime(2026, 11, 8, 12, 6, 15),
+            full_number: datetime(2026, 11, 7, 2),
+            co_number: datetime(2026, 11, 8, 9, 46, 9, 351000),
+            new_number: datetime(2026, 11, 8, 0, 36, 15),
+            'new-co': datetime(2026, 11, 8, 8, 58, 53),
         }
         report = Workbook()
         report.active.append(['Order Number', 'Completed Time (hours)'])
-        report.active.append(['full-old', '11/7/2026 02:00:00'])
-        report.active.append(['full-old', '11/7/2026 03:00:00'])
-        report.active.append(['co-old', '11/8/2026 09:46:09'])
-        report.active.append(['new-full', '11/8/2026 00:36:15'])
+        report.active.append([full_number, '11/7/2026 02:00:00'])
+        report.active.append(['P1556706', '11/7/2026 03:00:00'])
+        report.active.append(['new-co', '11/8/2026 8:58:53 AM'])
+        completed = report.create_sheet('Completed orders')
+        completed.append(['Order number', 'Product', 'Completed Time (hours)'])
+        completed.append(['TDS-AD-101-10964075', 'Update', expected[co_number]])
+        completed.append(['P1558116', 'Full Search', '2026-11-08T00:36:15Z'])
         stream = BytesIO()
         report.save(stream)
         report.close()
         stream.seek(0)
         upload = client.post('/api/production-report/completion-upload', data={'file': (stream, 'ExcelReport.xlsx')})
         self.assertEqual(upload.json['conflicts'], 1)
+        self.assertEqual(
+            {row['Order Number']:row['Out Time'] for row in upload.json['completion_rows']},
+            {'TDS-AD-101-10964075': expected[co_number].isoformat(sep=' '),
+             'P1558116': expected[new_number].isoformat(sep=' '),
+             'new-co': expected['new-co'].isoformat(sep=' ')},
+        )
+        candidate = upload.json['conflict_rows'][0]['candidates'][0]
+        self.assertEqual(candidate['time_ist'], expected[full_number].isoformat(sep=' '))
+        serials = client.post('/api/production-report/completion-serials', json={
+            'token': upload.json['token'], 'folder': str(self.root),
+        })
+        self.assertEqual(serials.json['serials'], {full_number.casefold(): '1', 'tds-ad-101-10964075': '1'})
 
         moved = client.post('/api/production-report/resolve-conflicts-version', json={
             'token': upload.json['token'],
-            'resolutions': [{'order_number': 'full-old', 'time_ist': expected['full-old'].isoformat(sep=' ')}],
+            'resolutions': [{'order_number': full_number, 'time_ist': candidate['time_ist']}],
         })
         self.assertEqual(moved.status_code, 200, moved.json)
         request = {
@@ -690,7 +712,7 @@ class ProductionExportTests(unittest.TestCase):
                     order = row[2].value
                     if order in expected:
                         self.assertEqual(row[13].value, expected.pop(order))
-                        self.assertEqual(row[13].number_format, 'yyyy-mm-dd hh:mm:ss')
+                        self.assertEqual(row[13].number_format, 'yyyy-mm-dd hh:mm:ss.000')
                 book.close()
         self.assertEqual(expected, {})
         rechecked = client.post('/api/production-report/check', json=request)

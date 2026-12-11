@@ -45,10 +45,10 @@ class CompletionBatchTests(unittest.TestCase):
             })
             self.assertEqual(serials.status_code, 200, serials.json)
             self.assertEqual(serials.json['serials'], {'a': '671', 'b': '749, 23', 'c': ''})
-            conflict = response.json['conflict_rows'][1]['Reported times (U.S. Central)']
+            conflict = response.json['conflict_rows'][1]['Reported completion times']
             self.assertIn('2026-11-07 00:00:00 (one.xlsx, two.xlsx)',conflict)
             self.assertIn('2026-11-08 00:00:00 (one.xlsx)',conflict)
-            saved=Path(folder)/'production-exports/completion-uploads'/(response.json['token']+'.json')
+            saved=Path(folder)/'production-exports/excelreport-completion-uploads'/(response.json['token']+'.json')
             self.assertEqual(set(json.loads(saved.read_text())),{'a','d'})
 
             # Test resolving conflict B
@@ -66,7 +66,7 @@ class CompletionBatchTests(unittest.TestCase):
             self.assertEqual(set(json.loads(saved.read_text())), {'a', 'd', 'b'})
             self.assertEqual([row['Order Number'] for row in res.json['conflict_rows']], ['C'])
             resolved_row = next(r for r in res.json['completion_rows'] if r['Order Number'] == 'B')
-            self.assertEqual(resolved_row['Completion time (IST)'], '2026-11-07 11:30:00')
+            self.assertEqual(resolved_row['Out Time'], '2026-11-07 11:30:00')
 
     def test_batch_captures_products_and_resolves_via_action_route(self):
         with TemporaryDirectory() as folder:
@@ -102,7 +102,7 @@ class CompletionBatchTests(unittest.TestCase):
             self.assertNotEqual(multiple.json['token'], response.json['token'])
             self.assertEqual(multiple.json['orders'], 2)
             resolved = next(row for row in multiple.json['completion_rows'] if row['Order Number'] == 'ORD-2')
-            self.assertEqual(resolved['Completion time (IST)'], '\n'.join(
+            self.assertEqual(resolved['Out Time'], '\n'.join(
                 f"{candidate['product']}: {candidate['time_ist']}" for candidate in conflict['candidates']))
 
             # Test resolving conflict via /api/production-report/resolve-conflicts AND via action route
@@ -119,7 +119,7 @@ class CompletionBatchTests(unittest.TestCase):
             self.assertEqual(res_action.json['conflicts'], 0)
             res_ord2 = next(r for r in res_action.json['completion_rows'] if r['Order Number'] == 'ORD-2')
             self.assertEqual(res_ord2['Product'], 'Full Title, Update')
-            self.assertEqual(res_ord2['Completion time (IST)'], '2026-11-07 23:30:00')
+            self.assertEqual(res_ord2['Out Time'], '2026-11-07 23:30:00')
 
     def test_versioned_move_preserves_both_export_states(self):
         with TemporaryDirectory() as folder:
@@ -143,7 +143,7 @@ class CompletionBatchTests(unittest.TestCase):
             self.assertNotEqual(upload['token'], moved.json['token'])
             self.assertEqual(moved.json['conflict_rows'], [])
             self.assertEqual(moved.json['completion_rows'][0]['Source files'], 'two.xlsx')
-            directory = root/'production-exports'/'completion-uploads'
+            directory = root/'production-exports'/'excelreport-completion-uploads'
             self.assertEqual(json.loads((directory/(upload['token']+'.json')).read_text()), {})
             self.assertEqual(json.loads((directory/(moved.json['token']+'.json')).read_text()),
                              {'a': '2026-11-08T11:45:00'})
@@ -155,4 +155,18 @@ class CompletionBatchTests(unittest.TestCase):
             response=app.test_client().post('/api/production-report/completion-upload',data={'files':[
                 (report([['A','11/7/2026']]),'good.xlsx'),(BytesIO(b'invalid'),'bad.xlsx')]})
             self.assertEqual(response.status_code,400)
+            self.assertFalse(list(Path(folder).rglob('*.json')))
+
+    def test_completed_at_export_is_rejected(self):
+        with TemporaryDirectory() as folder:
+            app = Flask(__name__)
+            workspace = SimpleNamespace(store=SimpleNamespace(root=Path(folder)/'previews'))
+            register_production_export(app, workspace, lambda _: None)
+            for header in ('Completed At', 'Completed at (UTC)'):
+                with self.subTest(header=header):
+                    response = app.test_client().post('/api/production-report/completion-upload', data={
+                        'file': (report([['A', '11/7/2026 10:00 AM']], ['Order Number', header]), 'completed-orders.xlsx'),
+                    })
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn('Completed Time (hours)', response.json['error'])
             self.assertFalse(list(Path(folder).rglob('*.json')))

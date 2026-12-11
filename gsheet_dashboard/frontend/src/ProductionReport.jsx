@@ -13,56 +13,18 @@ function SuccessNotice({title,children}) {
   return <div className="production-success" role="status"><span className="production-success-icon" aria-hidden="true">✅</span><div className="production-success-content"><strong>{title}</strong>{children}</div></div>;
 }
 
-export function centralToIst(str) {
-  if (!str) return '';
-  const m = String(str).match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
-  if (!m) return str;
-  try {
-    const [_, y, mo, d, h, mi, s] = m;
-    const date = new Date(Date.UTC(+y, +mo - 1, +d, +h, +mi, +s));
-    const fmt = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/Chicago',
-      year: 'numeric', month: 'numeric', day: 'numeric',
-      hour: 'numeric', minute: 'numeric', second: 'numeric',
-      hour12: false
-    });
-    const parts = {};
-    for (const p of fmt.formatToParts(date)) {
-      if (p.type !== 'literal') parts[p.type] = parseInt(p.value, 10);
-    }
-    const chicagoDate = new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour % 24, parts.minute, parts.second));
-    const diff = date.getTime() - chicagoDate.getTime();
-    const actualUtc = new Date(date.getTime() + diff);
-
-    const istFmt = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Kolkata',
-      year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit',
-      hour12: false
-    });
-    const istParts = {};
-    for (const p of istFmt.formatToParts(actualUtc)) {
-      if (p.type !== 'literal') istParts[p.type] = p.value;
-    }
-    return `${istParts.year}-${istParts.month}-${istParts.day} ${istParts.hour}:${istParts.minute}:${istParts.second}`;
-  } catch {
-    return str;
-  }
-}
-
 function parseConflictCandidates(row) {
   if (Array.isArray(row?.candidates) && row.candidates.length) {
     return row.candidates;
   }
-  const raw = String(row?.['Reported times (U.S. Central)'] || '');
+  const raw = String(row?.['Reported completion times'] || '');
   const lines = raw.split('\n').map(l => l.trim()).filter(Boolean);
   return lines.map(line => {
-    const match = line.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})\s*(?:\(([^)]+)\))?/);
+    const match = line.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*(?:\(([^)]+)\))?/);
     const time_central = match ? match[1] : line;
     const files_str = match && match[2] ? match[2] : '';
     return {
       time_central,
-      time_ist: centralToIst(time_central),
       files_str,
       display: line
     };
@@ -190,7 +152,7 @@ export default function ProductionReport({revision,session,onImportsUpdated}) {
   const searchableRows=useMemo(()=>(result?.rows||[]).map(({Destination,...row})=>row),[result]);
   const conflictDetails=uploadDetails==='conflicts';
   const uploadTitle=conflictDetails?'Conflicting orders excluded':'Orders with completion times';
-  const uploadColumns=conflictDetails?['S.No','Order Number','Products','Reported times (U.S. Central)','Indian times (IST)','Action']:['S.No','Order Number','Product','Completion time (IST)','Source files'];
+  const uploadColumns=conflictDetails?['S.No','Order Number','Products','Reported completion times','Out Times','Action']:['S.No','Order Number','Product','Out Time','Source files'];
   const searchOrder=uploadSearch.trim().toLowerCase();
   const completionToken=completionUpload?.token;
   const reportFolder=folder.trim();
@@ -258,7 +220,7 @@ export default function ProductionReport({revision,session,onImportsUpdated}) {
       const selections=selectedTimes[orderNum]||[];
       return {
         ...row,
-        'Indian times (IST)':selections.map(item=>item.time_ist).join('\n')||'—',
+        'Out Times':selections.map(item=>item.time_ist).join('\n')||'—',
         'Action':selections.length?'Move to Completed':'—'
       };
     });
@@ -284,7 +246,7 @@ export default function ProductionReport({revision,session,onImportsUpdated}) {
       if(limit>1&&remaining.length>=limit)return prev;
       const choice={
         time_central:cand.time_central,
-        time_ist:cand.time_ist||centralToIst(cand.time_central),
+        time_ist:cand.time_central,
         source_file:cand.files_str||(cand.files||[]).join(', '),
         product:cand.product,
         byProduct:limit>1
@@ -374,7 +336,7 @@ export default function ProductionReport({revision,session,onImportsUpdated}) {
 
   function applyConflictProducts(rows, products){
     if(busy)return;
-    const {selections,selected,needsReview}=selectConflictProducts(rows,products,selectedTimes,parseConflictCandidates,centralToIst);
+    const {selections,selected,needsReview}=selectConflictProducts(rows,products,selectedTimes,parseConflictCandidates);
     setSelectedTimes(selections);
     cancelDraftIst();
     setConflictNotice(`Products selected in ${selected} order(s).${needsReview?` Review product or completion time in ${needsReview} order(s).`:''}`);
@@ -416,7 +378,7 @@ export default function ProductionReport({revision,session,onImportsUpdated}) {
         })}
       </div>;
     }
-    if(column==='Reported times (U.S. Central)'){
+    if(column==='Reported completion times'){
       const candidates=parseConflictCandidates(row);
       return <div className="conflict-time-options">
         {candidates.map((cand,idx)=>{
@@ -431,7 +393,7 @@ export default function ProductionReport({revision,session,onImportsUpdated}) {
         })}
       </div>;
     }
-    if(column==='Indian times (IST)'){
+    if(column==='Out Times'){
       const selections=selectedTimes[orderNum]||[];
       if(!selections.length){
         return <span className="muted conflict-unselected-hint">Select a product</span>;
@@ -456,7 +418,7 @@ export default function ProductionReport({revision,session,onImportsUpdated}) {
               />
             </div>
             <TimeFields
-              label="Indian completion time"
+              label="Completion time"
               value={draftTime}
               onChange={setDraftTime}
               onKeyDown={e=>{
@@ -470,7 +432,7 @@ export default function ProductionReport({revision,session,onImportsUpdated}) {
         }
         return <div key={selected.time_central} className="conflict-ist-display">
           <span className="conflict-ist-val">{selected.byProduct&&<>{selected.product}: </>}{selected.time_ist}</span>
-          <button type="button" className="icon-button conflict-btn-edit" title="Edit Indian date and time" onClick={()=>startEditIst(orderNum,selected)}><Pencil size={15}/></button>
+          <button type="button" className="icon-button conflict-btn-edit" title="Edit completion date and time" onClick={()=>startEditIst(orderNum,selected)}><Pencil size={15}/></button>
         </div>;
       })}</div>;
     }
@@ -502,7 +464,7 @@ export default function ProductionReport({revision,session,onImportsUpdated}) {
       <label>Production report folder<input aria-label="Production report folder" placeholder={'C:\\Users\\Harikrishna\\Desktop\\PR'} value={folder} disabled={busy} onChange={event=>{setFolder(event.target.value);invalidate();}}/></label>
       <p className="muted">Paste the folder containing one C-O and Update workbook and one Full Search workbook. Local folders and accessible network paths are supported.</p>
       <label>Source preview<select aria-label="Production report preview" value={preview} disabled={busy} onChange={event=>{setPreview(event.target.value);invalidate();}}><option value="" disabled>Choose a saved preview</option>{previews.map(item=><option key={item.id} value={item.id}>{item.name} · {item.row_count} captured rows</option>)}</select></label>
-      <div className={`production-completion-upload${completionDragging?' is-dragging':''}`} onDragOver={event=>{event.preventDefault();event.dataTransfer.dropEffect=busy?'none':'copy';if(!busy)setCompletionDragging(true);}} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget))setCompletionDragging(false);}} onDrop={event=>{event.preventDefault();setCompletionDragging(false);uploadCompletion(event.dataTransfer.files);}} aria-busy={busy}><FileSpreadsheet size={30} aria-hidden="true"/><h3>Completed ExcelReports</h3><p className="muted">Proceed writes the exact date and time shown in Orders with completion times to Excel Out Time for matching orders.</p><label className="production-upload-button"><Upload size={18} aria-hidden="true"/><span>{completionUpload?'Replace ExcelReports':'Upload multiple files'}</span><input type="file" multiple accept=".xlsx" aria-label="Upload completed ExcelReport" disabled={busy} onChange={event=>{uploadCompletion(event.target.files);event.target.value='';}}/></label>
+      <div className={`production-completion-upload${completionDragging?' is-dragging':''}`} onDragOver={event=>{event.preventDefault();event.dataTransfer.dropEffect=busy?'none':'copy';if(!busy)setCompletionDragging(true);}} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget))setCompletionDragging(false);}} onDrop={event=>{event.preventDefault();setCompletionDragging(false);uploadCompletion(event.dataTransfer.files);}} aria-busy={busy}><FileSpreadsheet size={30} aria-hidden="true"/><h3>Completed ExcelReports</h3><p className="muted">Upload ExcelReports with Order Number and Completed Time (hours). Proceed copies the reported timestamp into Out Time for matching orders.</p><label className="production-upload-button"><Upload size={18} aria-hidden="true"/><span>{completionUpload?'Replace ExcelReports':'Upload multiple files'}</span><input type="file" multiple accept=".xlsx" aria-label="Upload completed ExcelReport" disabled={busy} onChange={event=>{uploadCompletion(event.target.files);event.target.value='';}}/></label>
       <p className="muted">Up to 30 .xlsx files · 20 MB per file · 100 MB total. A new upload replaces the selected batch.</p>
 
       {completionUpload&&<div className="production-upload-summary">

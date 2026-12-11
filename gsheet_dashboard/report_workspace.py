@@ -350,6 +350,59 @@ def capacity_report(reports, settings):
             'completion_date_basis': 'out_time' if out_time_only else 'completion_time'}
 
 
+def add_capacity_orders_sheet(book, reports, header_fill):
+    from openpyxl.styles import Alignment, Font
+    from openpyxl.utils import get_column_letter
+    from capacity_calculations import capacity_details
+    from monthly_production import local_datetime
+    from tracker_sync import key
+
+    sheet = book.create_sheet('Capacity Orders')
+    fields = ('No', 'Received Orders', 'Date', 'Order Number', 'Product', 'State', 'County',
+              'Capacity Status', 'In-Time', 'Out Time', 'SLA Expiration', 'Free Site')
+    sheet.append(fields)
+    if all(isinstance(day.get('rows'), list) for day in reports.get('daily', [])):
+        details = capacity_details(reports, out_time_only=True)
+        records = {}
+        for group in details['groups']:
+            category = group['label']
+            occurrences = Counter()
+            for order in group['rows']:
+                identity = (key(order), order.get('Date'), order.get('In-Time'))
+                occurrences[identity] += 1
+                # Receipt and completion can belong to different capacity dates.
+                record = records.setdefault((*identity, occurrences[identity]), {})
+                record[category] = order
+        for number, categories in enumerate(records.values(), 1):
+            receipt = categories.get('Received', {})
+            completion = categories.get('Completed', {})
+            order = completion or receipt
+            capacity_status = next((label for label in categories if label != 'Received'), 'Received')
+            row = dict(order, No=number, **{'Capacity Status': capacity_status,
+                                           'Received Orders': receipt.get('Capacity date')})
+            sheet.append([row.get(field) for field in fields])
+    for cells in sheet.iter_rows(min_row=2):
+        for field, cell in zip(fields, cells):
+            if isinstance(cell.value, str):
+                cell.data_type = 's'
+            timestamp = local_datetime(cell.value) if field in ('Received Orders', 'Date', 'In-Time', 'Out Time') else None
+            if timestamp:
+                cell.value = timestamp
+                if field in ('Received Orders', 'Date'):
+                    cell.number_format = 'dd-mm-yyyy'
+                else:
+                    cell.number_format = 'dd-mm-yyyy hh:mm:ss.000' if timestamp.microsecond else 'dd-mm-yyyy hh:mm:ss'
+    for cell in sheet[1]:
+        cell.font = Font(name='Calibri', size=11, bold=True)
+        cell.fill = header_fill
+        cell.alignment = Alignment(vertical='center', wrap_text=True)
+    sheet.row_dimensions[1].height = 30
+    for column, width in enumerate((8, 21, 19, 28, 32, 10, 19, 22, 25, 25, 25, 18), 1):
+        sheet.column_dimensions[get_column_letter(column)].width = width
+    sheet.auto_filter.ref = sheet.dimensions
+    sheet.freeze_panes = 'E2'
+
+
 def report_frames(snapshot, settings, sheet_publication=False):
     from tracker_sync import matrix
     from monthly_views import view_name, product_view_headers
@@ -1623,6 +1676,8 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
             chart.set_categories(Reference(sheet, min_col=1, min_row=start, max_row=end))
             chart += lines
             sheet.add_chart(chart, f'A{len(frames["PR Excel"])+3}')
+        if capacity_export:
+            add_capacity_orders_sheet(book, snapshot['reports'], fills[REPORT_COLORS['header']])
         stream = BytesIO()
         book.save(stream)
         stream.seek(0)

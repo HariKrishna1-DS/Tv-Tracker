@@ -113,9 +113,9 @@ test('completion upload is included in checks and shows completion counts and de
       const names=Array.from(route.request().postData().matchAll(/filename="([^"]+)"/g),match=>match[1]);
       uploads.push(names);
       body={token:`test-token-${uploads.length}`,names,files:names.length,orders:2,conflicts:names.length>1?2:0,
-        completion_rows:[{'Order Number':'DONE-1','Completion time (IST)':'2026-11-11 06:19:29','Source files':names[0]},
+        completion_rows:[{'Order Number':'DONE-1','Out Time':'2026-11-11 06:19:29','Source files':names[0]},
           {'Order Number':'UNMATCHED-DONE'}],
-        conflict_rows:names.length>1?[{'Order Number':'CONFLICT-1','Reported times (U.S. Central)':'Two different times'},
+        conflict_rows:names.length>1?[{'Order Number':'CONFLICT-1','Reported completion times':'Two different times'},
           {'Order Number':'UNMATCHED-CONFLICT'}]:[]};
       if(uploads.length===1){
         delete body.completion_rows;
@@ -259,11 +259,11 @@ test('report titles and counts open only their missing orders in a popup',async(
 
 
 for(const multiple of [false,true]){
-test(`product selection (${multiple?'multiple S.No values':'single S.No'}) keeps IST and supports undo and redo`,async({page})=>{
+test(`product selection (${multiple?'multiple S.No values':'single S.No'}) keeps the reported time and supports undo and redo`,async({page})=>{
   const fixture=workspaceFixture(3);
-  const candidate={product:'Full Title',time_central:'2026-11-11 00:22:36',time_ist:'2026-11-11 11:52:36',files:['one.xlsx']};
+  const candidate={product:'Full Title',time_central:'2026-11-11 00:22:36',time_ist:'2026-11-11 00:22:36',files:['one.xlsx']};
   const conflict={'Order Number':'CONFLICT-1',Products:'Full Title, ClientReview',candidates:[
-    candidate,{product:'ClientReview',time_central:'2026-11-12 01:00:00',time_ist:'2026-11-12 12:30:00',files:['two.xlsx']}
+    candidate,{product:'ClientReview',time_central:'2026-11-12 01:00:00',time_ist:'2026-11-12 01:00:00',files:['two.xlsx']}
   ]};
   let move;
   let engineOutdated=true;
@@ -276,7 +276,7 @@ test(`product selection (${multiple?'multiple S.No values':'single S.No'}) keeps
     if(name.endsWith(multiple?'/resolve-product-conflicts':'/resolve-conflicts-version')){
       if(engineOutdated)return route.fulfill({status:404,json:{error:'Unknown action'}});
       move=route.request().postDataJSON();
-      body={token:'updated',orders:1,conflicts:0,completion_rows:[{'Order Number':'CONFLICT-1','Completion time (IST)':candidate.time_ist}],conflict_rows:[]};
+      body={token:'updated',orders:1,conflicts:0,completion_rows:[{'Order Number':'CONFLICT-1','Out Time':candidate.time_ist}],conflict_rows:[]};
     }
     await route.fulfill({json:body});
   });
@@ -300,13 +300,13 @@ test(`product selection (${multiple?'multiple S.No values':'single S.No'}) keeps
   await expect(product).toHaveAttribute('aria-pressed','false');
   await product.click();
   await expect(product).toHaveAttribute('aria-pressed','true');
-  await expect(row.getByText(candidate.time_ist,{exact:!multiple})).toBeVisible();
-  await row.getByRole('button',{name:'Edit Indian date and time'}).click();
-  const timeFields=row.getByRole('group',{name:'Indian completion time'});
+  await expect(row.locator('.conflict-ist-val')).toContainText(candidate.time_central);
+  await row.getByRole('button',{name:'Edit completion date and time'}).click();
+  const timeFields=row.getByRole('group',{name:'Completion time'});
   for(const heading of ['HH','MM','SS'])await expect(timeFields.getByText(heading,{exact:true})).toBeVisible();
   await timeFields.getByLabel('Seconds').selectOption('42');
   await row.getByRole('button',{name:'Confirm date and time'}).click();
-  await expect(row.getByText('2026-11-11 11:52:42',{exact:!multiple})).toBeVisible();
+  await expect(row.getByText('2026-11-11 00:22:42',{exact:!multiple})).toBeVisible();
   const second=row.getByRole('button',{name:'ClientReview',exact:true});
   await second.click();
   await expect(product).toHaveAttribute('aria-pressed',String(multiple));
@@ -322,10 +322,10 @@ test(`product selection (${multiple?'multiple S.No values':'single S.No'}) keeps
   await expect(dialog).toBeHidden();
   await page.getByRole('button',{name:'0 conflicting orders excluded',exact:true}).click();
   await expect(dialog.getByText('No conflicting orders in this upload.')).toBeVisible();
-  const resolutions=[{order_number:'CONFLICT-1',time_ist:multiple?'2026-11-11 11:52:42':candidate.time_ist,source_file:'one.xlsx',time_central:candidate.time_central}];
+  const resolutions=[{order_number:'CONFLICT-1',time_ist:multiple?'2026-11-11 00:22:42':candidate.time_ist,source_file:'one.xlsx',time_central:candidate.time_central}];
   if(multiple){
     resolutions[0].product='Full Title';
-    resolutions.push({order_number:'CONFLICT-1',product:'ClientReview',time_ist:'2026-11-12 12:30:00',
+    resolutions.push({order_number:'CONFLICT-1',product:'ClientReview',time_ist:'2026-11-12 01:00:00',
       source_file:'two.xlsx',time_central:'2026-11-12 01:00:00'});
   }
   expect(move).toEqual({token:'original',resolutions});
