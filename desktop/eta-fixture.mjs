@@ -8,7 +8,8 @@ const folder = process.env.DATATRACE_DATA_DIR;
 assert.equal(process.env.DATATRACE_USERNAME,'isolated-fixture');
 assert.equal(process.env.DATATRACE_PASSWORD,'isolated-fixture');
 assert.equal(process.env.DATATRACE_HEADLESS,'true');
-assert.equal(folder,join(process.env.ETA_TEST_ROOT,'profile','workspace'));
+const expectedWorkspace = join(process.env.ETA_TEST_ROOT,'profile','workspace');
+assert.equal(fs.realpathSync.native(folder).toLowerCase(),fs.realpathSync.native(expectedWorkspace).toLowerCase());
 const options = require('../browser_options.cjs');
 const original = options.browserOptions;
 options.browserOptions = () => {

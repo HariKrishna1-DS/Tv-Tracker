@@ -80,7 +80,14 @@ async function run(){
     const worker=path.join(appDir,'resources','extractor','eta');
     fs.renameSync(path.join(worker,'worker.js'),path.join(worker,'entry.js'));
     fs.copyFileSync(path.join(__dirname,'eta-fixture.mjs'),path.join(worker,'eta-fixture.mjs'));
-    fs.writeFileSync(path.join(worker,'worker.js'),"await import('./eta-fixture.mjs'); await import('./entry.js');");
+    fs.writeFileSync(path.join(worker,'worker.js'),`
+      import { appendFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      const report = error => appendFileSync(join(process.env.ETA_TEST_ROOT, 'worker-errors.log'), String(error?.stack || error) + '\\n');
+      process.on('uncaughtExceptionMonitor', report);
+      await import('./eta-fixture.mjs');
+      await import('./entry.js');
+    `);
     scenario('drop-frame');
     await start();
     const base=new URL(page.url()).origin;
@@ -347,6 +354,8 @@ async function run(){
     }
     assert.deepEqual(errors,[]);
   }catch(error){
+    const workerErrors=path.join(dir,'worker-errors.log');
+    if(fs.existsSync(workerErrors))console.error(fs.readFileSync(workerErrors,'utf8').slice(-5000));
     if(app){
       await show().catch(()=>{});
       const s=await eta('state').catch(e=>({error:e.message}));

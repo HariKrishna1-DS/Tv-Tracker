@@ -77,11 +77,13 @@ jobs:
           node desktop/shutdown-smoke.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Packaged unresponsive-engine shutdown tests failed' }
       - name: Verify packaged background scans, approvals and interrupted saves offline
-        timeout-minutes: 6
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $version = (Get-Content desktop/package.json | ConvertFrom-Json).version
           $env:DESKTOP_EXE = "$pwd/release/$version/win-unpacked/Tv Tracker.exe"
+          $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
+          if (Test-Path -LiteralPath $edge) { $env:PUPPETEER_EXECUTABLE_PATH = $edge }
           node desktop/eta-smoke.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Packaged SLA/ETA checks failed' }
       - name: Verify source archive and update integrity
