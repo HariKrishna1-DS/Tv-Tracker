@@ -4,7 +4,19 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const {DEFAULTS, validateSettings, validateServiceAccount, validateUiPreferences, publicSettings, createVault, allowedExternal} = require('../settings.cjs');
+const {DEFAULTS, validateSettings, validateServiceAccount, validateUiPreferences, publicSettings, createVault, allowedExternal, etaAccess} = require('../settings.cjs');
+
+test('ETA writes require explicit opt-in and a rollback launcher overrides saved permission',()=>{
+  assert.equal(etaAccess({}).etaWrites,false);
+  assert.equal(etaAccess(DEFAULTS).etaWrites,false);
+  assert.throws(()=>validateSettings({etaWrites:'true'}), /etaWrites/);
+  const enabled=validateSettings({etaWrites:true});
+  assert.deepEqual(etaAccess(validateSettings({headless:true},enabled)),{etaWrites:true,etaWritesForced:false});
+  for(const override of ['0','','false','invalid']) {
+    assert.deepEqual(etaAccess(enabled,override),{etaWrites:false,etaWritesForced:true});
+  }
+  assert.equal(etaAccess(validateSettings({etaWrites:false},enabled)).etaWrites,false);
+});
 
 test('table layout preferences are bounded and retain existing saved views',()=>{
   const tableLayout={mode:'custom',hidden:['County'],widths:{'Order Number':240},pinIdentifier:true,wrap:true};

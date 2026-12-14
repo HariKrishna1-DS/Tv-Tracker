@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>SLA/ETA Update</title>
+  <link rel="stylesheet" href="panel.css">
+  <link rel="stylesheet" href="workspace.css">
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <div class="app">
+    <nav class="queue-nav" aria-label="SLA/ETA navigation">
+      <button data-view="work" id="back-to-orders" hidden>← Orders</button>
+      <div id="work-tabs" role="group" aria-label="Workflow">
+        <button data-mode="sla" aria-pressed="true">Online orders</button>
+        <button data-mode="ground" aria-pressed="false">Ground orders</button>
+      </div>
+      <span id="freshness"></span>
+      <button id="preview-only" hidden class="quiet" title="Refresh preview" aria-label="Refresh preview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M4.8 9a8 8 0 0 1 15.1 1M19.2 15a8 8 0 0 1-15.1-1"/></svg><span>Preview orders</span></button>
+      <button id="stop" class="danger-button" hidden>Stop</button>
+      <button data-view="history" title="Update history"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>History</button>
+      <details id="more-actions"><summary aria-label="More options" title="More options">•••</summary>
+        <div class="options-menu">
+          <div class="connection"><span class="connection-dot" id="connection-dot"></span><span id="account-label">Not connected</span></div>
+          <button id="connect">Connect</button>
+          <label class="refresh-label"><input type="checkbox" id="force"> Pull fresh details first</label>
+          <button data-view="coverage">Coverage &amp; breakdown</button>
+          <button data-view="settings">Background refresh &amp; settings</button>
+        </div>
+      </details>
+    </nav>
+    <div class="mode-note" id="read-only" hidden>Live updates off · Settings → TitleVision</div>
+    <div class="mode-note" id="live-mode" hidden><strong>Live TitleVision</strong> · Approval required</div>
+    <div class="mode-note" id="demo-banner" hidden>Demo · Sample orders only <button id="exit-demo">Exit demo</button></div>
+    <section id="update-banner" class="update-banner" role="status" hidden><div><strong>Refresh SLA/ETA Update</strong><p id="update-copy"></p></div><button id="restart-extension" class="primary">Reload panel</button></section>
+    <section id="release-banner" class="release-banner" role="status" aria-live="polite" hidden>
+      <div><strong id="release-title"></strong><p id="release-copy"></p></div>
+      <div class="release-actions"><button id="download-update" class="primary compact">Download update</button><button id="dismiss-update" class="text-button">Later</button></div>
+    </section>
+    <div id="error" class="alert" role="alert" hidden></div>
+    <main id="main">
+      <section id="work-view" class="view">
+        <p id="starting-panel" class="micro" role="status">Opening SLA/ETA Update…</p>
+
+        <p id="run-background-hint" class="micro" hidden>You can switch sections during a run. Keep TV Tracker open.</p><div id="progress" class="progress-card" aria-live="polite" hidden><div class="progress-top"><span id="progress-kicker">Checking qualifying orders</span><strong id="progress-count"></strong></div><progress id="progress-bar" max="1" value="0" aria-label="Preview progress"></progress><p id="progress-label"></p><p id="progress-scope" class="micro"></p></div>
+        <p id="run-announcement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+        <div id="welcome" class="welcome" hidden>
+          <div class="welcome-art" aria-hidden="true"><svg viewBox="0 0 48 48"><rect x="9" y="5" width="30" height="38" rx="7"/><path d="M17 16h14M17 23h9m-9 9 4 4 10-10"/></svg></div>
+          <h2 id="welcome-title">Before the timer runs out.</h2><p id="welcome-copy">Update due ETAs, review the notices, then apply.</p>
+          <button class="primary" id="first-preview">Preview orders</button>
+          <button id="demo" class="secondary">Explore a demo</button><p class="micro">Previewing leaves orders unchanged.</p>
+        </div>
+        <div id="results" hidden>
+          <section id="run-summary" class="run-summary" aria-label="Update results" hidden></section>
+          <div id="scan-results">
+          <section id="status-breakdown" class="status-breakdown" aria-label="Task status breakdown" hidden></section>
+          <div class="queue-box">
+            <div class="grid-tools"><select id="filter" aria-label="Show orders"><optgroup label="Results"><option value="actionable">Actionable</option><option value="all">All scanned</option><option value="Proposed">Ready to update</option><option value="Needs review">Needs review</option><option value="Saved">Updated · verified</option><option value="failed">Update failed</option><option value="uncertain">Unconfirmed saves</option><option value="skipped">Excluded</option></optgroup><optgroup label="Why flagged"><option value="blank">Blank ETA comment</option><option value="overdue">Overdue</option><option value="soon">Due within 2 hours</option></optgroup><optgroup label="Task status"><option value="in-progress">In Progress</option><option value="available">Online / Available</option><option value="task-suspended">Task Suspended</option><option value="workflow-suspended">Workflow Suspended · skipped</option></optgroup></select>
+              <label class="find-order"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="search" placeholder="Search orders" aria-label="Search orders"></label>
+              <button id="open-excel" class="quiet"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M10 3v18"/></svg>Excel</button>
+            </div>
+            <div class="queue-scroll">
+              <table class="orders"><thead><tr>
+                <th><label><input id="select-all" type="checkbox" aria-label="Select all matching ready products"></label></th>
+                <th>Order / Product</th><th>Task status</th><th>Current ETA</th><th>Proposed ETA <small>ET</small></th><th>ETA comment</th><th aria-label="Edit"></th>
+              </tr></thead><tbody id="order-list"></tbody></table>
+            </div>
+            <footer id="batch-footer" hidden>
+              <span id="visible-count" aria-live="polite"></span>
+              <button id="previous-page" aria-label="Previous page">‹</button><button id="next-page" aria-label="Next page">›</button>
+              <span id="selection-count"></span><button id="bulk-edit">Bulk edit</button>
+              <button id="review-batch" class="primary">Review updates →</button>
+            </footer>
+          </div>
+          </div>
+        </div>
+      </section>
+      <section id="coverage-view" class="view" hidden><div class="heading-row"><h1>Queue coverage</h1><button id="export-coverage" class="secondary compact">Export CSV ↓</button></div><p class="muted">Every queue row, including duplicates, exclusions and interrupted work.</p>        <details id="ground-intro" class="ground-intro" hidden><summary>Initial ETA comment &amp; deadline</summary><p id="ground-comment"></p><p class="micro">Blank Ground ETA comments: keep the existing client SLA calendar date at 5 PM Eastern, with no extra days. A missing, invalid or already-past client date needs review. For filled comments, Maryland (MD) and Pennsylvania (PA) add five working days; other states add two working days only for the relevant visibly red timer, otherwise use the preview date. A matching current ETA uses its ETA timer color; without one, the SLA timer color applies. Working days exclude Saturday and Sunday; holidays are included. Review the proposed date before approving. The ETA is saved on the matching product.</p></details><div id="status-details"></div><div id="coverage-summary"></div><label class="field-label">Outcome<select id="coverage-filter"><option value="all">All outcomes</option><option>Proposed</option><option>Already updated</option><option>Needs review</option><option>Excluded</option><option>Skipped</option><option>Not scanned</option><option>Saved</option></select></label><div id="coverage-list" class="order-list"></div></section>
+      <section id="history-view" class="view" hidden><div class="heading-row"><h1>Update history</h1><button id="refresh-history" class="text-button">Refresh ↻</button></div><p class="muted">Verified saves and reserved attempts, saved in this workspace.</p><div class="history-actions"><button id="export-history" class="secondary compact">Export CSV ↓</button><button id="backup" class="secondary compact">Back up JSON ↓</button><button id="import-history" class="secondary compact">Import history ↑</button></div><label class="search"><span aria-hidden="true">⌕</span><input id="history-search" type="search" placeholder="Search your update history" aria-label="Search history"></label><div id="history-list" class="order-list"></div></section>
+      <section id="settings-view" class="view" hidden><h1>Settings &amp; help</h1>
+        <section class="settings-card"><h2>Background refresh</h2>
+          <p>Refresh both queues while you work or keep TV Tracker in the tray. Choose which tab opens after a scheduled preview. Updates still require approval.</p>
+          <div class="auto-fields">
+            <select id="auto-mode" aria-label="Default tab after scheduled preview"><option value="sla">Online orders</option><option value="ground">Ground orders</option></select>
+            <select id="auto-minutes" aria-label="Refresh interval"><option value="0">Off</option><option value="15">Every 15 minutes</option><option value="30">Every 30 minutes</option><option value="60">Hourly</option></select>
+            <button class="primary compact" id="save-auto">Save schedule</button>
+          </div>
+          <p id="auto-note" role="status"></p><button id="resume-auto" class="secondary compact" hidden>Release preview for refresh</button>
+        </section><section class="settings-card release-settings" aria-labelledby="updates-heading">
+  <h2 id="updates-heading">Pace updates</h2>
+  <p id="release-status" role="status">Connect your Pace website to receive update notices.</p>
+  <label class="field-label" for="update-site">Pace website</label>
+  <input id="update-site" readonly type="url" value="https://traceqlabs.com" placeholder="https://traceqlabs.com" autocomplete="off" spellcheck="false" maxlength="2048" aria-describedby="update-privacy">
+  <p id="update-privacy" class="micro">Optional access to this website only. Update checks send no order, account, comment or History data.</p>
+  <div class="release-settings-actions"><button id="connect-updates" class="secondary compact">Enable update notices</button><button id="check-update" class="secondary compact">Check for updates</button><button id="disable-updates" class="text-button" hidden>Disconnect</button></div>
+  <p id="release-checked" class="micro"></p>
+  <p class="micro">These optional notices track the standalone Pace release. Use TV Tracker’s Updates tab for the integrated workspace.</p>
+</section><div class="settings-card"><h2>Appearance</h2><label class="field-label">Theme<select id="theme"><option value="system">Match TV Tracker</option><option value="light">Light</option><option value="dark">Dark</option></select></label><label class="setting-toggle"><span>Compact order cards<small>Fit more orders in your workspace.</small></span><input id="compact" type="checkbox" role="switch"></label></div><div class="settings-card"><h2>Bring your history with you</h2><p>Import your Pace JSON backup or a legacy desktop history CSV before updating those orders.</p><button id="settings-import" class="secondary">Import history</button><p class="micro">Imports merge atomically. Conflicting records leave history unchanged.</p></div><div class="settings-card"><h2>Workspace data</h2><p>No account to create, no analytics, no external AI services. Order automation uses TitleVision only. Optional update checks contact the Pace website you connect above, without order data. Sign in through TitleVision itself.</p><p>History is stored in the TV Tracker workspace. Use Back up JSON for an independent copy. Desktop and extension history are separate after import; use one tool for live updates.</p></div><div class="settings-card"><h2>The rules, at a glance</h2><ul><li>Ground: fill blank ETA comments regardless of timer; revise existing ETAs only when overdue.</li><li>Online Orders: Online orders that are overdue or due within 2 hours, with In Progress, Online / Available, or Task Suspended status. A later current ETA takes precedence over the original SLA.</li><li>Workflow Suspended: counted only. ETA comments are never drafted or edited in either workspace.</li><li>Excel: open Review updates after a preview, download these orders, edit ETA Date, ETA Time and Comment, then upload and approve in the same review. Order identity and reference fields stay read-only.</li><li>ETA notices use the clock for the matching product.</li><li>Default ETA: Ground blanks keep the client SLA calendar date at 5 PM Eastern, with no extra days; missing or past client dates need review. Online blanks keep five working days from the Eastern preview date, regardless of timer color. For filled comments, MD/PA add five working days. Other states add two only when the relevant timer is visibly red; otherwise no days are added. Defaults use 5 PM Eastern. Weekends are excluded; holidays are included. Manual/Excel choices override defaults. Ground’s pencil offers Use system SLA date at 5 PM, keeping that calendar date.</li><li>Supported current notes and prior ETA wording can supply a delay reason. Otherwise, a neutral ETA update gives the new deadline without stating a delay cause.</li><li>Uncertain saves are flagged for a saved-result check and never submitted again blindly. Unrelated products can continue.</li></ul><p>Runs continue when you switch sections. Use Stop to cancel; an in-flight save is verified first.</p></div><div class="settings-card"><h2>Pace <span id="build-version" class="small-pill">Prototype</span></h2><p>Independent software, not an official DataTrace product. Check your first update in TitleVision before processing a batch.</p><div class="history-actions"><button id="settings-demo" class="secondary compact">Try demo</button><button id="open-site" class="text-button">Open TitleVision ↗</button></div><p class="micro">The embedded tools update with TV Tracker. Shortcut: Alt + Shift + T · Dates use America/New_York</p></div></section>
+    </main>
+  </div>
+  <dialog id="detail-dialog" aria-labelledby="detail-title"><div class="dialog-header"><div><p class="eyebrow">ORDER REVIEW</p><h2 id="detail-title"></h2></div><button class="icon-button close-dialog" aria-label="Close order review">×</button></div><div id="detail-body" class="dialog-body"></div></dialog>
+  <dialog id="discard-dialog" aria-labelledby="discard-title" aria-describedby="discard-copy"><div class="dialog-header"><h2 id="discard-title">Start a fresh check?</h2></div><div class="dialog-body"><p id="discard-copy"></p></div><div class="dialog-footer"><button id="discard-cancel" class="secondary">Keep working</button><button id="discard-confirm" class="primary">Discard & continue</button></div></dialog>
+  <dialog id="batch-dialog" aria-labelledby="batch-title"><div class="dialog-header"><div><h2 id="batch-title">Review updates</h2><p class="muted" id="batch-caption"></p></div><button class="icon-button close-dialog" aria-label="Close batch review">×</button></div><div class="dialog-body"><details id="excel-toolbar" class="excel-toolbar" aria-label="Review spreadsheet" hidden><summary>Excel</summary><div class="excel-actions"><button id="export-excel" class="secondary compact"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/></svg> Download Excel</button><button id="upload-excel" class="secondary compact"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m-4 4 4-4 4 4M4 16v5h16v-5"/></svg> Upload Excel</button></div><p class="micro">Download these orders, edit ETA Date, ETA Time and Comment, then upload your saved file. Nothing is submitted until you approve.</p></details>
+        <div id="excel-progress" class="excel-progress" role="status" hidden><span id="excel-progress-label">Reading file</span><progress id="excel-progress-meter" aria-labelledby="excel-progress-label" max="100" value="0"></progress></div><details id="batch-time-controls" class="batch-time-controls" hidden><summary>Bulk edit</summary><p class="micro">Leave date blank to keep each row’s date. Check dates written in comments after changing the deadline.</p><div class="eta-fields"><label>Date<input id="batch-eta-date" type="date"></label><label>Time · Eastern<input id="batch-eta-time" type="time" step="60" value="17:00"></label></div><button id="batch-eta-apply" class="secondary compact" type="button">Apply to selected updates</button></details><section id="excel-feedback" class="excel-feedback" role="alert" hidden></section><p id="batch-explainer" class="muted"></p><div id="excel-review-counts" class="excel-review-counts" hidden></div><button id="excel-reset" class="text-button excel-reset" hidden>Use original drafts</button><div id="batch-list"></div><label class="approval-check"><input id="approval" type="checkbox"><span>I’ve reviewed the ETAs and comments.</span></label><div id="batch-error" class="alert" role="alert" hidden></div></div><div class="dialog-footer"><span id="approval-note"></span><button class="secondary close-dialog" aria-label="Back to workspace">Back</button><button id="apply" class="primary" disabled>Approve & update</button></div></dialog>
+  <input type="file" id="import-file" accept=".json,.csv" hidden>
+  <input type="file" id="excel-file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+  <div id="toast" role="status" class="toast" hidden></div>
+</body>
+</html>

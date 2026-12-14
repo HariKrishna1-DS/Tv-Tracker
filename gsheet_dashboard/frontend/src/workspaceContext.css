@@ -63,3 +63,15 @@
   .workspace .workspace-context .context-refresh { margin-left:0; }
   .workspace .workspace-context .context-job { flex:1; justify-content:flex-end; }
 }
+
+.workspace[data-view="eta"] :is(.page-heading, .workspace-context, .topbar-report-source, .page-footer) { display: none; }
+.eta-workspace[hidden] { display: none; }
+.eta-workspace iframe {
+  display: block;
+  width: 100%;
+  height: max(370px, calc(100dvh - 158px));
+  border: 0;
+}
+.activity-eta { display:flex; align-items:center; justify-content:space-between; margin-top:12px; border-top:1px solid var(--line); padding-top:10px; gap:12px; }
+.activity-eta .text-button { padding:4px; color:var(--accent); }
+.workspace[data-view="eta"] .eta-workspace { margin-block: -12px 0; }

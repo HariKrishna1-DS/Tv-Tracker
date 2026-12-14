@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {spawn, execFile} = require('node:child_process');
-const {createVault, publicSettings, validateSettings, validateServiceAccount, validateUiPreferences, allowedExternal} = require('./settings.cjs');
+const {createVault, publicSettings, validateSettings, validateServiceAccount, validateUiPreferences, allowedExternal, etaAccess} = require('./settings.cjs');
 const {createUpdater, scheduleUpdateChecks} = require('./updater.cjs');
 
 app.setName('Tv Tracker');
@@ -35,9 +35,10 @@ function safeError(error) {
   for (const secret of [token, settings?.password, settings?.serviceAccount]) if (secret) message = message.split(secret).join('[redacted]');
   return message.slice(0, 2000);
 }
+const etaMode = () => etaAccess(settings, process.env.DATATRACE_ETA_WRITES);
 function publicState() {
   const connectionRecovery = vault.status() || (settings.connectionRepairPending ? {status: 'incomplete', message: 'Complete your Google Sheets and TitleVision connection details, then save to resume scheduled work. Your saved captures are available.'} : null);
-  return {...publicSettings(settings), connectionRecovery, version: app.getVersion(), dataPath, browserDetected: !!detectBrowser(), packaged: app.isPackaged};
+  return {...publicSettings(settings), ...etaMode(), connectionRecovery, version: app.getVersion(), dataPath, browserDetected: !!detectBrowser(), packaged: app.isPackaged};
 }
 function configureStartup(preserveDisabled = false) {
   // Retain the v2.0 registry entry name but update its executable after an upgrade.
@@ -67,6 +68,7 @@ async function startBackend() {
   const args = app.isPackaged ? [] : [path.join(root, 'gsheet_dashboard', 'desktop_engine.py')];
   const env = {...process.env, PYTHONUNBUFFERED: '1', DATATRACE_DESKTOP: '1',
     DATATRACE_DATA_DIR: dataPath, DATATRACE_DESKTOP_TOKEN: token,
+    DATATRACE_ETA_WRITES: etaMode().etaWrites ? '1' : '0',
     DATATRACE_SPREADSHEET_ID: settings.spreadsheetId, DATATRACE_QUEUE_URL: settings.queueUrl,
     DATATRACE_FULL_TRACKER: settings.fullTrackerTitle, DATATRACE_REMAINING_TRACKER: settings.remainingTrackerTitle,
     DATATRACE_USERNAME: settings.username, DATATRACE_PASSWORD: settings.password,
@@ -144,7 +146,7 @@ async function requestQuit() {
   try {
     const state = backendUrl && backend?.exitCode === null ? await (await engineRequest('/api/health')).json().catch(() => ({})) : {};
     if (state.running) {
-      const {response} = await dialog.showMessageBox(window, {type: 'warning', message: 'An extraction or sync is still running.', detail: 'Keep the app open to let it finish. Quitting cancels active work; saved previews remain available for retry.', buttons: ['Keep running', 'Quit and cancel'], defaultId: 0, cancelId: 0});
+      const {response} = await dialog.showMessageBox(window, {type: 'warning', message: 'A workspace job is still running.', detail: 'Keep the app open to let it finish. After a forced quit, check ETA History for any unconfirmed saves.', buttons: ['Keep running', 'Quit and cancel'], defaultId: 0, cancelId: 0});
       if (response === 0) return;
     }
     quitting = true;
@@ -154,12 +156,13 @@ async function requestQuit() {
   } catch (error) { log(error); quitting = true; await stopBackend(true); app.quit(); }
   finally { quitRequested = false; }
 }
-function registerIpc() {
+function registerIpc(refreshEta) {
   const handle = (channel, handler) => ipcMain.handle(channel, async (event, payload) => {
     if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || new URL(event.senderFrame.url).origin !== backendUrl) throw Error('This request is not from the trusted application window.');
     try { return await handler(payload); } catch (error) { throw Error(safeError(error)); }
   });
   handle('desktop:settings', () => publicState());
+  handle('desktop:refresh-eta-progress', refreshEta);
   handle('desktop:preferences', () => settings.uiPreferences || {theme:'system', orderViews:[]});
   handle('desktop:save-preferences', input => {
     const uiPreferences = validateUiPreferences(input, settings.uiPreferences);
@@ -188,6 +191,15 @@ function registerIpc() {
     const health = await (await engineRequest('/api/health')).json();
     if (health.running) throw Error('Wait for the current extraction or sync to finish before changing connections.');
     const next = validateSettings(input, settings);
+    if (etaMode().etaWritesForced) next.etaWrites = settings.etaWrites;
+    if (next.etaWrites && !settings.etaWrites) {
+      const choice = await dialog.showMessageBox(window, {
+        type: 'warning', message: 'Allow approved SLA/ETA updates on TitleVision?',
+        detail: 'Import prior History and check unresolved attempts first. Each batch still requires review and approval. Background scans never submit changes.',
+        buttons: ['Cancel', 'Allow reviewed updates'], defaultId: 0, cancelId: 0,
+      });
+      if (choice.response !== 1) throw Error('Settings unchanged. Live updates remain off.');
+    }
     if (pendingAccount) next.serviceAccount = pendingAccount;
     if (input.clearServiceAccount === true) next.serviceAccount = '';
     if (vault.status()?.status === 'locked') next.connectionRepairPending = true;
@@ -254,12 +266,20 @@ async function launch() {
       finally { restarting = false; }
     },
   });
-  configureSession(); registerIpc();
+  configureSession(); registerIpc(() => reportEta());
   window.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(`${backendUrl}/`) && url !== backendUrl) event.preventDefault(); });
-  window.webContents.setWindowOpenHandler(({url}) => { if (allowedExternal(url)) shell.openExternal(url); return {action: 'deny'}; });
+  window.webContents.setWindowOpenHandler(({url}) => { if (allowedExternal(url) || /^https:\/\/traceqlabs\.com\/downloads\/pace\/\d+(?:\.\d+){2,3}$/.test(url)) shell.openExternal(url); return {action: 'deny'}; });
   window.webContents.on('will-attach-webview', event => event.preventDefault());
   window.webContents.on('render-process-gone', (_, details) => { if (!quitting) showRecovery(`The interface stopped (${details.reason}).`); });
   window.webContents.session.on('will-download', (_, item) => item.setSaveDialogOptions({title: 'Save export', defaultPath: path.join(app.getPath('downloads'), path.basename(item.getFilename()))}));
+  // Chromium can report a visible document after the native window hides.
+  const reportVisibility = () => {
+    if (!quitting && !window.isDestroyed()) {
+      window.webContents.send('desktop:window-hidden', !window.isVisible() || window.isMinimized());
+    }
+  };
+  for (const event of ['hide','show','minimize','restore']) window.on(event, reportVisibility);
+  window.webContents.on('did-finish-load', reportVisibility);
   window.once('ready-to-show', () => window.show());
   window.on('close', event => { if (quitting) return; event.preventDefault(); if (settings.closeToTray) window.hide(); else requestQuit(); });
   const menu = [
@@ -273,6 +293,30 @@ async function launch() {
   tray.setToolTip('Tv Tracker · running locally');
   tray.setContextMenu(Menu.buildFromTemplate([{label: 'Open Tv Tracker', click: focusWindow}, {label: 'Connections & settings', click: () => sendCommand('settings')}, {type: 'separator'}, {label: 'Quit', click: requestQuit}]));
   tray.on('double-click', focusWindow);
+  // Main stays live when Chromium throttles the hidden renderer in tray mode.
+  let etaTimer, reporting = false, refreshQueued = false;
+  const reportEta = async () => {
+    if (quitting || window?.isDestroyed()) return;
+    if (reporting) { refreshQueued = true; return; }
+    clearTimeout(etaTimer);
+    reporting = true;
+    let interval = 5000;
+    try {
+      const {label, busy, schedule, held, available} = await (await engineRequest('/api/desktop/eta/status', {}, 3000)).json();
+      const status = label || (schedule.minutes ? !available ? 'Setup needed' : held ? 'On hold' : 'Scheduled' : '');
+      if (busy) interval = 1500;
+      if (!refreshQueued && !quitting && !tray.isDestroyed() && !window.isDestroyed()) {
+        tray.setToolTip(status ? 'Tv Tracker · SLA/ETA · ' + status : 'Tv Tracker · running locally');
+        window.webContents.send('desktop:eta-progress', status);
+      }
+    } catch { /* A transient local engine restart is covered by the next poll. */ }
+    finally {
+      reporting = false;
+      if (!quitting) etaTimer = setTimeout(reportEta, refreshQueued ? 0 : interval).unref();
+      refreshQueued = false;
+    }
+  };
+  window.webContents.once('did-finish-load', reportEta);
   await window.loadURL(backendUrl);
   if (app.isPackaged) stopUpdateChecks = scheduleUpdateChecks(updates);
 }

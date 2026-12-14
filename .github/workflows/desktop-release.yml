@@ -46,8 +46,13 @@ jobs:
         run: |
           npm --prefix desktop test
           if ($LASTEXITCODE -ne 0) { throw 'Desktop tests failed' }
-          node --test gsheet_dashboard/test_browser_options.cjs gsheet_dashboard/test_scraper.cjs gsheet_dashboard/test_refresh_queue.cjs
+          $env:NODE_PATH = "$pwd/desktop/extractor/node_modules"
+          node --test gsheet_dashboard/test_eta.cjs gsheet_dashboard/test_browser_options.cjs gsheet_dashboard/test_scraper.cjs gsheet_dashboard/test_refresh_queue.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Extractor fixture tests failed' }
+          $env:DATATRACE_DESKTOP = '1'
+          node --test "gsheet_dashboard/eta_tests/*.test.mjs"
+          if ($LASTEXITCODE -ne 0) { throw 'ETA policy and workbook tests failed' }
+          Remove-Item Env:DATATRACE_DESKTOP
           node gsheet_dashboard/test_scraper.cjs --rvsi
           if ($LASTEXITCODE -ne 0) { throw 'RVSI queue fallback test failed' }
           $env:PYTHONPATH = "$pwd/.desktop-build/deps;$pwd/gsheet_dashboard"
@@ -71,6 +76,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Packaged connection recovery tests failed' }
           node desktop/shutdown-smoke.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Packaged unresponsive-engine shutdown tests failed' }
+      - name: Verify packaged background scans, approvals and interrupted saves offline
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          $version = (Get-Content desktop/package.json | ConvertFrom-Json).version
+          $env:DESKTOP_EXE = "$pwd/release/$version/win-unpacked/Tv Tracker.exe"
+          node desktop/eta-smoke.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged SLA/ETA checks failed' }
       - name: Verify source archive and update integrity
         shell: pwsh
         run: |

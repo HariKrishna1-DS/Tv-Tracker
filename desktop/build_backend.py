@@ -34,6 +34,8 @@ extractor = ROOT / '.desktop-build' / 'extractor'
 extractor.mkdir(parents=True, exist_ok=True)
 for filename in ('scrape_datatrace.js', 'browser_options.cjs', 'refresh_queue.cjs', 'sync_config.json'):
     shutil.copy2(ROOT / 'gsheet_dashboard' / filename, extractor / filename)
+shutil.copytree(ROOT / 'gsheet_dashboard' / 'eta', extractor / 'eta', dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns('panel.*', 'vendor', '.gitattributes'))
 for filename in ('package.json', 'package-lock.json'):
     shutil.copy2(ROOT / 'desktop' / 'extractor' / filename, extractor / filename)
 shutil.copytree(ROOT / 'desktop' / 'extractor' / 'node_modules', extractor / 'node_modules', dirs_exist_ok=True)

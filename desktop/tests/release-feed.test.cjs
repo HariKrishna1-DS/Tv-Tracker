@@ -5,7 +5,12 @@ const semver = require('semver');
 const {GitHubProvider} = require('electron-updater/out/providers/GitHubProvider');
 const {createUpdater, PRODUCTION_UPDATE_FEED} = require('../updater.cjs');
 
-for (const [installed, latest] of [['1.0.1','1.0.2'],['1.0.2','1.0.3'],['1.0.6','1.0.8'],['1.0.8','1.0.9'],['1.0.9','1.0.10'],['1.0.10','1.0.11'],['1.0.23','2.0.1'],['2.0.3','2.0.4']]) {
+const releasePaths = [
+  ['1.0.1','1.0.2'],['1.0.2','1.0.3'],['1.0.6','1.0.8'],['1.0.8','1.0.9'],
+  ['1.0.9','1.0.10'],['1.0.10','1.0.11'],['1.0.23','2.0.1'],['2.0.3','2.0.4'],
+  ...['1.0.1','1.0.23','2.0.1','2.0.6'].map(installed => [installed, '2.0.7']),
+];
+for (const [installed, latest] of releasePaths) {
   test(`${installed} discovers and installs production ${latest} through Latest, ignoring an older testing series`,async()=>{
     const paths=[];
     const updater=new EventEmitter();let provider,info,downloads=0,installs=0,prepared=0;

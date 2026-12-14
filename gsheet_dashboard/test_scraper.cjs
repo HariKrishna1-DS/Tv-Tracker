@@ -12,8 +12,10 @@ const puppeteer = require(require.resolve('puppeteer-core', {
     const nextEta = 'ETA: Hello, we apologize for the delay.\nWe will send the complete update shortly.';
     const fullComment = 'Continue - Full review details that are only present in the tooltip.';
     const describedComment = 'Additional comment details including the complete second paragraph.';
-    const browser = await puppeteer.launch({headless: true,
-        ...(process.env.PUPPETEER_EXECUTABLE_PATH ? {executablePath:process.env.PUPPETEER_EXECUTABLE_PATH} : {channel:'chrome'})});
+    const {browserOptions, launchBrowser} = require('./browser_options.cjs');
+    const options = {...browserOptions(), headless: true};
+    if (!options.executablePath) options.channel = 'chrome';
+    const browser = await launchBrowser(puppeteer, options);
     const originalNewPage = browser.newPage.bind(browser);
     const rvsi = process.argv.includes('--rvsi');
     const target = 'https://portal.fixture.invalid/Queues.aspx?qid=23656';
@@ -71,7 +73,7 @@ const puppeteer = require(require.resolve('puppeteer-core', {
         return page;
     };
     let captured;
-    const fakeProcess = {env: {DATATRACE_DESKTOP:'1', PUPPETEER_EXECUTABLE_PATH:browser.process().spawnfile,
+    const fakeProcess = {env: {DATATRACE_DESKTOP:'1', PUPPETEER_EXECUTABLE_PATH:options.executablePath || browser.process().spawnfile,
         DATATRACE_USERNAME: 'fixture', DATATRACE_PASSWORD: 'fixture', DATATRACE_TIMEOUT_MS: '30000'}, exitCode: 0};
     try {
         await vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'scrape_datatrace.js'), 'utf8'), {
@@ -79,7 +81,7 @@ const puppeteer = require(require.resolve('puppeteer-core', {
             require(name) {
                 if (name === 'puppeteer-core') return {launch: async () => browser};
                 if (name === './sync_config.json') return {queue_url:target,spreadsheet_id:'fixture-sheet'};
-                if (name === './browser_options.cjs') return {browserOptions: () => require('./browser_options.cjs').browserOptions(fakeProcess.env, process.platform)};
+                if (name === './browser_options.cjs') return {browserOptions: () => browserOptions(fakeProcess.env, process.platform), launchBrowser: (driver, config) => driver.launch(config)};
                 if (name === 'dotenv') return {config() {}};
                 if (name === 'fs') return {writeFileSync: (_path, data) => {captured = JSON.parse(data);}};
                 return require(name);

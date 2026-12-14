@@ -1,10 +1,10 @@
 const puppeteer = require('puppeteer');
-const {browserOptions} = require('./browser_options.cjs');
+const { browserOptions, launchBrowser } = require('./browser_options.cjs');
 
 (async () => {
     const options = browserOptions();
     console.log(`Checking Chromium: ${options.executablePath || await puppeteer.executablePath()}`);
-    const browser = await puppeteer.launch(options);
+    const browser = await launchBrowser(puppeteer, options);
     try {
         const page = await browser.newPage();
         await page.setContent('<title>Browser check</title>');

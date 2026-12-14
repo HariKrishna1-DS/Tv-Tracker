@@ -1,4 +1,7 @@
 const {contextBridge, ipcRenderer} = require('electron');
+ipcRenderer.on('desktop:window-hidden', (_, hidden) => {
+  document.documentElement?.toggleAttribute('data-window-hidden', hidden);
+});
 contextBridge.exposeInMainWorld('desktop', Object.freeze({
   getSettings: () => ipcRenderer.invoke('desktop:settings'),
   getPreferences: () => ipcRenderer.invoke('desktop:preferences'),
@@ -19,6 +22,12 @@ contextBridge.exposeInMainWorld('desktop', Object.freeze({
   openDataFolder: () => ipcRenderer.invoke('desktop:open-data'),
   backup: () => ipcRenderer.invoke('desktop:backup'),
   restoreBackup: () => ipcRenderer.invoke('desktop:restore'),
+  refreshEtaProgress: () => ipcRenderer.invoke('desktop:refresh-eta-progress'),
+  onEtaProgress: callback => {
+    const listener = (_, text) => callback(text);
+    ipcRenderer.on('desktop:eta-progress', listener);
+    return () => ipcRenderer.removeListener('desktop:eta-progress', listener);
+  },
   onCommand: callback => {
     const listener = (_, command) => callback(command);
     ipcRenderer.on('desktop:command', listener);

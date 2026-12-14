@@ -35,7 +35,15 @@ def make_backup(store):
         with store.connect() as source, closing(sqlite3.connect(database)) as target:
             source.backup(target)
         with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr('manifest.json', json.dumps({'format': 'datatrace-workspace', 'version': 1, 'created': datetime.now(timezone.utc).isoformat()}))
+            version = 1
+            history = store.root.parent / 'eta.sqlite'
+            if history.is_file():
+                with closing(sqlite3.connect(history)) as ledger:
+                    records = [json.loads(row[0]) for row in ledger.execute('SELECT payload FROM operations ORDER BY key')]
+                if records:
+                    version = 2
+                    archive.writestr('eta-history.json', json.dumps(records, ensure_ascii=False))
+            archive.writestr('manifest.json', json.dumps({'format': 'datatrace-workspace', 'version': version, 'created': datetime.now(timezone.utc).isoformat()}))
             archive.write(database, 'previews.sqlite')
             for name in SETTINGS:
                 file = store.root.parent / name
@@ -45,17 +53,17 @@ def make_backup(store):
     return stream
 
 
-def restore_backup(store, raw):
+def restore_backup(store, raw, merge_history=None):
     try:
         archive = zipfile.ZipFile(BytesIO(raw))
         members = archive.infolist()
         names = {item.filename for item in members}
-        if len(names) != len(members) or not {'manifest.json', 'previews.sqlite'} <= names or names - {'manifest.json', 'previews.sqlite', *SETTINGS}:
+        if len(names) != len(members) or not {'manifest.json', 'previews.sqlite'} <= names or names - {'manifest.json', 'previews.sqlite', 'eta-history.json', *SETTINGS}:
             raise ValueError('Unexpected backup contents.')
         if sum(item.file_size for item in members) > 256 * 1024 * 1024:
             raise ValueError('Expanded backup exceeds 256 MB.')
         manifest = json.loads(archive.read('manifest.json'))
-        if manifest.get('format') != 'datatrace-workspace' or manifest.get('version') != 1:
+        if manifest.get('format') != 'datatrace-workspace' or manifest.get('version') != (2 if 'eta-history.json' in names else 1):
             raise ValueError('Unsupported backup format.')
         for name in names & set(SETTINGS):
             parsed = json.loads(archive.read(name))
@@ -139,6 +147,12 @@ def restore_backup(store, raw):
                     temporary.replace(target)
                 elif target.exists():
                     target.unlink()
+            if 'eta-history.json' in names:
+                if merge_history is None:
+                    raise ValueError('Restore this backup in the desktop workspace.')
+                merge_history(json.loads(archive.read('eta-history.json')))
+            elif merge_history:
+                merge_history([])
         except Exception:
             if (store.root / 'previews.sqlite').exists():
                 (store.root / 'previews.sqlite').unlink()
