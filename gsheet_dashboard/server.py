@@ -1622,7 +1622,10 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
     @app.get('/')
     @app.get('/<path:path>')
     def frontend(path='index.html'):
-        return send_from_directory(ASSET_DIR / 'frontend' / 'dist', path)
+        # Windows MIME registry entries vary. Chromium requires a JavaScript
+        # MIME type for dynamic imports and workers, including SheetJS (.mjs).
+        mimetype = 'text/javascript' if path.endswith(('.js', '.mjs')) else None
+        return send_from_directory(ASSET_DIR / 'frontend' / 'dist', path, mimetype=mimetype)
 
     from monthly_api import register_monthly_routes
     auto_monthly_preview = register_monthly_routes(app, store, gate, maintenance, production_cache, production_snapshot, lambda: target_worksheet())

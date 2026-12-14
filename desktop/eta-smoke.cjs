@@ -54,6 +54,23 @@ async function run(){
     return s;
   },mode+' preview',60000);
   const open=()=>button('SLA/ETA Update').click();
+  const downloadWorkbook=async savePath=>{
+    await app.evaluate(({BrowserWindow},target)=>{
+      BrowserWindow.getAllWindows()[0].webContents.session.once('will-download',(_,item)=>item.setSavePath(target));
+    },savePath);
+    const mime = await frame.locator('body').evaluate(async()=>{
+      const response = await fetch('./vendor/xlsx.mjs',{method:'HEAD'});
+      return [response.status,response.headers.get('Content-Type')];
+    });
+    assert.equal(mime[0],200);
+    assert.match(mime[1],/^(text|application)\/javascript\b/i);
+    await frame.locator('#export-excel').click();
+    await until(async()=>{
+      const feedback = frame.locator('#excel-feedback');
+      if(await feedback.isVisible())throw Error(await feedback.innerText());
+      return fs.existsSync(savePath)&&fs.statSync(savePath).size>0;
+    },'Excel download',60000);
+  };
   const hide=async()=>{await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].close());
     await page.waitForFunction(()=>document.documentElement.hasAttribute('data-window-hidden'),undefined,{polling:100});};
   const show=async()=>{await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].show());
@@ -205,11 +222,7 @@ async function run(){
     console.log('PASS retimed automatic wording, preserved typed text, cancelled without a receipt');
     await frame.locator('#open-excel').click();
     const workbook=path.join(dir,'preview.xlsx');
-    await app.evaluate(({session},savePath)=>{
-      session.defaultSession.once('will-download',(_,item)=>item.setSavePath(savePath));
-    },workbook);
-    await frame.locator('#export-excel').click();
-    await until(()=>fs.existsSync(workbook)&&fs.statSync(workbook).size>0,'Excel download',15000);
+    await downloadWorkbook(workbook);
     const X=await import('../gsheet_dashboard/eta/vendor/xlsx.mjs');
     const book=X.read(fs.readFileSync(workbook),{type:'buffer'});
     const sheet=book.Sheets.Orders;
@@ -318,9 +331,7 @@ async function run(){
       }else{
         const savedFile=path.join(dir,'multi.xlsx');
         await frame.locator('#open-excel').click();
-        await app.evaluate(({session},savePath)=>session.defaultSession.once('will-download',(_,item)=>item.setSavePath(savePath))&&true,savedFile);
-        await frame.locator('#export-excel').click();
-        await until(()=>fs.existsSync(savedFile)&&fs.statSync(savedFile).size>0,'multi-row Excel download',15000);
+        await downloadWorkbook(savedFile);
         const edited=X.read(fs.readFileSync(savedFile),{type:'buffer'}),orders=edited.Sheets.Orders;
         const [headers,...data]=X.utils.sheet_to_json(orders,{header:1});
         assert.deepEqual(data.map(row=>row[0]).sort(),[prefix+1,prefix+3]);
