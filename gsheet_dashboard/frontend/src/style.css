@@ -5134,8 +5134,3 @@ tr:hover td {
 
 .duplicate-source-tabs { margin: 0 0 18px; gap: 6px; flex-wrap: wrap; }
 .duplicate-source-tabs strong { margin-left: 8px; font-variant-numeric: tabular-nums; }
-
-.sidebar .nav-item:has(.sf-count) {position:relative}
-.sidebar .nav-item .sf-count {margin-left:auto;display:inline-grid;place-items:center;min-width:21px;height:21px;border-radius:12px;padding:0 6px;background:var(--accent);color:var(--surface);font-size:12px;font-weight:700}
-.sidebar .nav-item .sf-count.compact {position:absolute;right:0;top:0;font-size:10px;min-width:17px;height:17px;padding:0 4px}
-.sidebar .nav-item .sf-count.attention {background:var(--warning)}
