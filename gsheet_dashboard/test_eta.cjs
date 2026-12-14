@@ -9,7 +9,8 @@ process.env.DATATRACE_DESKTOP = '1';
 process.env.DATATRACE_HEADLESS = 'true';
 process.env.DATATRACE_USERNAME = 'fixture';
 process.env.DATATRACE_PASSWORD = 'fixture';
-process.env.DATATRACE_TIMEOUT_MS = '8000';
+// Hosted Windows can take longer to start Edge while other fixtures launch.
+process.env.DATATRACE_TIMEOUT_MS = '45000';
 const url = process.env.DATATRACE_QUEUE_URL = 'https://tv.datatracetitle.com/Queues.aspx?qid=23656';
 
 test('compatible preview and capture share one fresh traversal, without sharing later verification', async t => {

@@ -47,7 +47,7 @@ jobs:
           npm --prefix desktop test
           if ($LASTEXITCODE -ne 0) { throw 'Desktop tests failed' }
           $env:NODE_PATH = "$pwd/desktop/extractor/node_modules"
-          node --test gsheet_dashboard/test_eta.cjs gsheet_dashboard/test_browser_options.cjs gsheet_dashboard/test_scraper.cjs gsheet_dashboard/test_refresh_queue.cjs
+          node --test --test-concurrency=1 gsheet_dashboard/test_eta.cjs gsheet_dashboard/test_browser_options.cjs gsheet_dashboard/test_scraper.cjs gsheet_dashboard/test_refresh_queue.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Extractor fixture tests failed' }
           $env:DATATRACE_DESKTOP = '1'
           node --test "gsheet_dashboard/eta_tests/*.test.mjs"
