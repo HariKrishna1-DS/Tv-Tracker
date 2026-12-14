@@ -1,5 +1,11 @@
 const {contextBridge, ipcRenderer} = require('electron');
 contextBridge.exposeInMainWorld('desktop', Object.freeze({
+  onSearchFix: callback => {
+    const listener = (_, badge) => callback(badge);
+    ipcRenderer.on('desktop:searchfix-update',listener);
+    return () => ipcRenderer.removeListener('desktop:searchfix-update',listener);
+  },
+  searchFix: (action,input) => ipcRenderer.invoke('desktop:searchfix', {action,input}),
   getSettings: () => ipcRenderer.invoke('desktop:settings'),
   getPreferences: () => ipcRenderer.invoke('desktop:preferences'),
   savePreferences: value => ipcRenderer.invoke('desktop:save-preferences', value),

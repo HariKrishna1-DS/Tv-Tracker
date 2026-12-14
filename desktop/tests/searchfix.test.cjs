@@ -1,0 +1,519 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const {EventEmitter}=require('node:events');
+const {createSearchFix}=require('../searchfix.cjs');
+const {store,defaults,usage}=require('../extractor/searchfix/storage.cjs');
+const workspace=t=>{
+  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'tv-searchfix-test-'));
+  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+  return folder;
+};
+const secret=Buffer.alloc(32,8).toString('base64');
+
+test('Gemini reservations survive restart, throttle RPM/TPM, respect daily budget and reuse identical input',async t=>{
+  const {client}=await import('../extractor/searchfix/services/gemini.service.js');
+  const folder=workspace(t);
+  const db=store(folder,secret);
+  let now=Date.parse('2026-12-14T07:30Z'),calls=0;
+  const config={key:'fake',order:'12',rpm:5,tpm:2000,rpd:4};
+  const send=async(url,options)=>{
+    calls++;
+    assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
+    assert.equal(options.headers['x-goog-api-key'],'fake');
+    assert.equal(usage(db.read('usage'),now).rpd,calls);
+    return Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:'{"ok":true}'}]}}],usageMetadata:{promptTokenCount:1200}});
+  };
+  const options={db,config,now:()=>now,send,progress(){},check(){},wait:async ms=>{now+=ms;}};
+  const api=client(options);
+  await api.generateJSON('system','prompt');
+  const start=now;
+  const restarted=client({...options,db:store(folder,secret)});
+  assert.deepEqual(await restarted.generateJSON('system','prompt'),{ok:true});
+  assert.equal(calls,1);
+  await restarted.generateJSON('system','next');
+  assert.ok(now-start>=61000);
+  config.order='13';
+  await restarted.generateJSON('system','next');
+  await assert.rejects(restarted.generateJSON('system','more'),/Daily/);
+  assert.equal(calls,3);
+  assert.equal(usage(db.read('usage'),Date.parse('2026-12-14T08:01Z')).rpd,0);
+  assert.equal(usage(db.read('usage'),Date.parse('2026-12-14T07:59Z')).rpd,3);
+});
+
+test('a 429 cools down, never changes models, and stops after bounded attempts',async t=>{
+  const {client}=await import('../extractor/searchfix/services/gemini.service.js');
+  const db=store(workspace(t),secret);
+  const at=[];let time=Date.now();
+  const api=client({db,config:defaults,now:()=>time,wait:async ms=>{time+=ms;},progress(){},check(){},
+    send:async()=>{at.push(time);return Response.json({error:{}},{status:429,headers:{'Retry-After':'90'}});}});
+  await assert.rejects(api.generateJSON('test','test'),e=>e.pause);
+  assert.equal(at.length,3);
+  assert.ok(at[1]-at[0]>=90000 && at[2]-at[1]>=130000);
+  assert.equal(db.read('usage').rpd,3);
+});
+
+test('SearchFix accepts standard and dotted Gemini keys, preserves saved keys and rejects unsafe pastes',t=>{
+  const folder=workspace(t);
+  const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+  const options={folder,settings:()=>({username:'tester'}),safeStorage,workerRoot:path.resolve(__dirname,'../extractor/searchfix')};
+  const app=createSearchFix(options);
+  const save=key=>app.handle('save',{...defaults,key});
+  assert.throws(()=>save(''),/complete Gemini API key/);
+  const dotted='AQ.TEST_ONLY.'+'aB0_-'.repeat(70);
+  for (const key of ['AIza'+'X'.repeat(35),'AQ.'+'a'.repeat(50),dotted]) {
+    const state=save(' \t'+key+'\n');
+    assert.equal(state.hasKey,true);
+    assert.equal(JSON.stringify(state).includes(key),false);
+  }
+  for (const invalid of [null,'short','x'.repeat(4097),dotted+' x',dotted+'\r\nInjected: bad',
+    '"'+dotted+'"','GEMINI_API_KEY='+dotted,dotted+'\u200b']) {
+    assert.throws(()=>save(invalid),err=>/key/.test(err.message) && !err.message.includes(dotted));
+  }
+  assert.equal(createSearchFix(options).handle('save',{...defaults,key:''}).hasKey,true);
+  assert.equal(app.handle('save',{...defaults,clear:true}).hasKey,false);
+});
+
+test('isolated desktop bridge encrypts the key and results, prevents overlapping runs and resumes pending orders',async t=>{
+  const folder=workspace(t);
+  const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+  let payload,child;
+  const options={folder,settings:()=>({username:'tester',password:'mock',browserPath:process.execPath}),
+    safeStorage,workerRoot:path.resolve(__dirname,'../extractor/searchfix'),
+    launch:()=>{child=new EventEmitter();child.send=data=>{payload=data;};return child;}};
+  const app=createSearchFix(options);
+  const key='AQ.TEST_ONLY.'+'aB0_-'.repeat(70);
+  const state=app.handle('save',{key:' '+key+' ',...defaults});
+  assert.equal(state.hasKey,true);
+  assert.ok(!JSON.stringify(state).includes(key));
+  assert.throws(()=>app.handle('save',{rpm:Infinity}),/RPM/);
+  const id=app.handle('start').active;
+  assert.equal(payload.config.key,undefined);
+  const scanPayload=payload;
+  child.emit('message',{type:'analysis-key'});
+  assert.equal(payload.key,key);
+  payload=scanPayload;
+  assert.throws(()=>app.handle('start'),/current SearchFix/);
+  const db=store(payload.folder,payload.secret);
+  const run=db.read('run-'+id);
+  run.orders=['a','b'].map(id=>({id,status:'QUEUED',url:'https://example.invalid/'+id}));
+  run.scanned=true;
+  const {processQueue}=await import('../extractor/searchfix/worker.js');
+  const processed=[];
+  const args={db,run,portal:{cleanup(){}},config:{},save:()=>db.write('run-'+id,run),progress(){},check(){},
+    analyzeOrder:async(_,task)=>{
+      if(task.id==='b' && processed.length===1) throw Object.assign(Error('pause'),{pause:true});
+      processed.push(task.id);
+      return {status:'DISPUTED',reason:'synthetic confidential text'};
+    }};
+  await assert.rejects(processQueue(args),/pause/);
+  child.emit('close',1);
+  const restarted=createSearchFix(options);
+  const restored=restarted.handle('state');
+  assert.equal(restored.current.state,'paused');
+  assert.ok(!JSON.stringify(restored).includes('example.invalid'));
+  restarted.handle('resume',{id});
+  await processQueue({...args,run:db.read('run-'+id),analyzeOrder:async(_,task)=>{processed.push(task.id);return {status:'ACCEPTED'};}});
+  assert.deepEqual(processed,['a','b']);
+  assert.equal(restarted.handle('details',{id,index:0}).status,'DISPUTED');
+  for(const file of fs.readdirSync(payload.folder)){
+    const bytes=fs.readFileSync(path.join(payload.folder,file));
+    assert.ok(!bytes.includes('synthetic'));
+  }
+});
+
+test('real PDF chunking and comment to evidence to decision preserve page references',async()=>{
+  const {analyze}=await import('../extractor/searchfix/analysis.js');
+  const {geminiService}=await import('../extractor/searchfix/services/gemini.service.js');
+  const {PDFDocument}=require('../extractor/node_modules/pdf-lib');
+  const doc=await PDFDocument.create();
+  doc.addPage();
+  const bytes=Buffer.from(await doc.save());
+  const comments=[{date:'2026-12-14',time:'08:30',text:'Check the tax amount',author:'Outsource'}];
+  const portal={open:async()=>({comments}),unchanged(){},files:[],manifestVerified:true,
+    documents:async()=>({uploaded:[{fileName:'tax.pdf',fileType:'TAX',bytes}],failed:[]})};
+  geminiService.generateJSON=async(_,prompt,stage)=>stage==='documents'?{decision:'DISPUTED',reason:'Tax matches'}:
+    {selectedRole:'CLIENT',selectedCommentId:'C1',roleReason:'Client',selectionReason:'Latest',contextCommentIds:[],disposition:'ANALYZE',
+      issues:[{issueType:'TAX_DISCREPANCY',claim:comments[0].text,requiredDocuments:['TAX']}]};
+  geminiService.generateContentWithFiles=async(_,prompt,parts)=>{
+    assert.equal(parts[1].inlineData.mimeType,'application/pdf');
+    return {evidence:[{document:'tax.pdf',page:1,quotedText:'20',finding:'Tax due is 20'}]};
+  };
+  const result=await analyze(portal,{},()=>{},()=>{});
+  assert.equal(result.status,'DISPUTED');
+  assert.equal(result.issues[0].evidence[0].page,1);
+  portal.documents=async()=>({uploaded:[],failed:['tax.pdf']});
+  assert.equal((await analyze(portal,{},()=>{},()=>{})).status,'REVIEW_REQUIRED');
+});
+
+test('count and generation share one rolling budget and the count survives a pause',async t=>{
+  const {client}=await import('../extractor/searchfix/services/gemini.service.js');
+  const db=store(workspace(t),secret);
+  const calls=[];
+  let time=Date.now();
+  const options={db,config:{...defaults,tpm:1000},now:()=>time,wait:async ms=>{time+=ms;},progress(){},check(){},
+    send:async url=>{
+      calls.push(url.split(':').at(-1));
+      return url.endsWith(':countTokens')?Response.json({totalTokens:10000}):
+        Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:'{"evidence":[]}'}]}}]});
+    }};
+  const request=()=>client(options).generateContentWithFiles('system','prompt',[{inlineData:{mimeType:'application/pdf',data:'Zg=='}}],1);
+  await assert.rejects(request(),/token budget/);
+  assert.deepEqual(calls,['countTokens']);
+  options.config.tpm=150000;
+  await request();
+  assert.deepEqual(calls,['countTokens','generateContent']);
+  assert.equal(db.read('usage').rpd,2);
+  assert.ok(usage(db.read('usage'),time).tpm>=11000);
+});
+
+test('auto trigger checks on launch, never overlaps, skips restored results and requests a saved key only for new work',async t=>{
+  const {planCheck,saveOrderComments}=await import('../extractor/searchfix/worker.js');
+  const folder=workspace(t);
+  const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+  const timers=new Set(),jobs=[],changes=[];
+  let now=Date.parse('2026-12-14T09:00Z');
+  const options={folder,settings:()=>({username:'tester',password:'mock',browserPath:process.execPath}),
+    safeStorage,workerRoot:path.resolve(__dirname,'../extractor/searchfix'),clock:()=>now,
+    after:(fn,wait)=>{const timer={fn,wait};timers.add(timer);return timer;},cancel:timer=>timers.delete(timer),
+    notify:badge=>changes.push(badge),
+    launch:()=>{const child=new EventEmitter();child.sent=[];child.send=value=>child.sent.push(value);jobs.push(child);return child;}};
+  function tick(delay) {
+    assert.equal(timers.size,1);
+    const [timer]=timers;
+    assert.equal(timer.wait,delay);
+    timers.delete(timer);
+    now+=delay;
+    timer.fn();
+    assert.equal(timers.size,0);
+    return jobs.at(-1);
+  }
+  function finish(child,tasks,key) {
+    const [input]=child.sent;
+    assert.equal(input.config.key,undefined);
+    const db=store(input.folder,input.secret);
+    const run=db.read('run-'+input.id);
+    const {orders,scan,commentOrders}=planCheck(tasks,input.known,input.canAnalyze,now);
+    Object.assign(run,{orders,scanned:true,scan,day:'2026-12-14'});
+    db.write('run-'+run.id,run);
+    child.emit('message',{type:'scan',scan});
+    const commentIndex=new Map(db.read('comment-index',[]));
+    for(const task of commentOrders) {
+      const snapshot={commentsVisible:true,comments:[
+        {author:'Service User',date:'2026-12-14',time:'11:00:00',text:'TV Auto Suspend'},
+        {author:'Client',date:'2026-12-14',time:'10:00:00',text:'Check '+task.orderNumber+' '+task.id}
+      ]};
+      if(saveOrderComments(db,commentIndex,task,snapshot)) child.emit('message','comments');
+    }
+    if(orders.length && key) {
+      child.emit('message',{type:'analysis-key'});
+      assert.equal(child.sent.at(-1).key,key);
+      for (const [index,row] of orders.entries()) {
+        row.status='ACCEPTED';
+        row.record='result-'+run.id+'-'+index;
+        db.write(row.record,{status:'ACCEPTED',reason:row.orderNumber});
+      }
+    } else assert.equal(child.sent.length,1);
+    run.state=orders.length&&!key?'paused':'complete';
+    run.message=run.state;
+    db.write('run-'+run.id,run);
+    child.emit('close',0);
+    return run;
+  }
+  const a={id:'abc',orderNumber:'ONE',arrivalTime:'8:42 am',url:'https://example.invalid/one'};
+  const b={id:'other',orderNumber:'TWO',url:'https://example.invalid/two'};
+  const key='AQ.TEST_ONLY.'+'x'.repeat(40);
+  const first=createSearchFix(options);
+  first.activate();
+  assert.equal(timers.size,0);
+  first.handle('save',{key,rpm:2});
+  first.handle('watch',{minutes:9,headless:true,enabled:true});
+  first.stop();
+  const app=createSearchFix(options);
+  app.activate();
+  const initial=tick(0);
+  assert.equal(initial.sent[0].settings.headless,true);
+  assert.equal(initial.sent[0].config.rpm,2);
+  assert.throws(()=>app.handle('start'),/Wait/);
+  const old=finish(initial,[a,a],key);
+  assert.equal(old.orders.length,1);
+  assert.equal(app.handle('badge').unread,1);
+  app.handle('seen');
+  assert.equal(changes.at(-1).unread,0);
+  app.stop();
+  const restart=createSearchFix(options);
+  restart.activate();
+  const restored=restart.handle('state');
+  assert.equal(restored.history[0].arrivalTime,'8:42 am');
+  assert.equal(restored.history[0].commentPreview,'Check ONE abc');
+  assert.equal(restored.history[0].commentCount,2);
+  assert.deepEqual(restart.handle('comments',{id:old.id,index:0}).comments.map(c=>c.text),['TV Auto Suspend','Check ONE abc']);
+  assert.equal(restart.handle('state',{since:restored.version}).history,undefined);
+  assert.ok(!JSON.stringify(restored).includes(key));
+  assert.equal(finish(tick(0),[{...a,id:'ABC'}],key).orders.length,0);
+  assert.equal(restart.handle('state').history[0].commentPreview,'Check ONE ABC');
+  assert.equal(restart.handle('comments',{id:old.id,index:0}).comments[1].text,'Check ONE ABC');
+  assert.equal(restart.handle('state').runs.length,1);
+  assert.equal(restart.handle('badge').unread,0);
+  const mixed=finish(tick(9*60000),[a,b],key);
+  assert.deepEqual(mixed.orders.map(row=>row.id),['other']);
+  assert.equal(restart.handle('state').lastCheck.skipped,1);
+  assert.equal(restart.handle('badge').unread,1);
+  assert.equal(restart.handle('state').history.length,2);
+  assert.equal(restart.handle('details',{id:old.id,index:0}).reason,'ONE');
+  const replacement=key+'2';
+  restart.handle('save',{key:replacement});
+  restart.handle('watch',{minutes:4,enabled:true,headless:false});
+  const visible=tick(4*60000);
+  assert.equal(visible.sent[0].settings.headless,false);
+  finish(visible,[{...a,id:'third'}],replacement);
+  restart.handle('watch',{minutes:10,enabled:false,headless:true});
+  restart.activate();
+  assert.equal(timers.size,0);
+  restart.handle('save',{clear:true});
+  restart.handle('watch',{minutes:10,enabled:true,headless:true});
+  const lookup=tick(0);
+  assert.equal(lookup.sent[0].canAnalyze,false);
+  const newTask={...b,id:'pending'};
+  const checkedWithoutKey=finish(lookup,[newTask],null);
+  assert.equal(checkedWithoutKey.orders.length,1);
+  assert.equal(restart.handle('comments',{id:checkedWithoutKey.id,index:0}).comments[1].text,'Check TWO pending');
+  assert.equal(finish(tick(600000),[newTask],null).orders.length,0);
+  restart.handle('save',{key});
+  const pending=finish(tick(600000),[newTask],key);
+  assert.equal(pending.orders.length,1);
+  assert.equal(pending.scan.added,0);
+  assert.equal(restart.handle('state').history.length,4);
+});
+
+test('Gemini key rejection gives actionable advice without exposing the key or retrying',async t=>{
+  const {client}=await import('../extractor/searchfix/services/gemini.service.js');
+  const db=store(workspace(t),secret);
+  const key='AQ.TEST_ONLY.'+'x'.repeat(40);
+  let calls=0;
+  const api=client({db,config:{...defaults,key},progress(){},check(){},send:async()=>{
+    calls++;
+    return Response.json({error:{message:'Invalid API key '+key}},{status:400});
+  }});
+  await assert.rejects(api.generateJSON('system','prompt'),e=>e.pause && e.keyRejected &&
+    e.message.includes('Gemini settings') && !e.message.includes(key));
+  assert.equal(calls,1);
+});
+
+test('a missing typed report is saved for review and the next order is still processed',async t=>{
+  const {processQueue}=await import('../extractor/searchfix/worker.js');
+  const {analyze}=await import('../extractor/searchfix/analysis.js');
+  const {geminiService}=await import('../extractor/searchfix/services/gemini.service.js');
+  const db=store(workspace(t),secret);
+  const run={id:'1234567890000',orders:['a','b'].map(id=>({id,status:'QUEUED',url:'https://example.invalid/'+id}))};
+  const comments=[{date:'2026-12-14',time:'08:30',text:'Check typed report vesting',author:'Client'}];
+  const portal={open:async()=>({comments}),unchanged(){},files:[],manifestVerified:true,cleanup(){},
+    documents:async()=>({uploaded:[],failed:['Typed Report unavailable in attachments and the Typing Module']})};
+  geminiService.generateJSON=async()=>({selectedRole:'CLIENT',selectedCommentId:'C1',roleReason:'Client',selectionReason:'Latest',
+    contextCommentIds:[],disposition:'ANALYZE',issues:[{issueType:'VESTING_DISCREPANCY',claim:comments[0].text,requiredDocuments:['TYPED_REPORT']}]});
+  await processQueue({run,portal,config:{},db,save(){},progress(){},check(){},
+    analyzeOrder:(p,task,...rest)=>task.id==='a'?analyze(p,task,...rest):{status:'ACCEPTED'}});
+  assert.deepEqual(run.orders.map(o=>o.status),['REVIEW_REQUIRED','ACCEPTED']);
+  assert.match(run.orders[0].reason,/Typed Report unavailable/);
+});
+
+test('manual recheck targets one verified Needs review row, retaining the first result and automatic deduplication',async t=>{
+  const folder=workspace(t);
+  const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+  let child,input;
+  const app=createSearchFix({folder,settings:()=>({username:'one',password:'mock',browserPath:process.execPath}),
+    safeStorage,workerRoot:path.resolve(__dirname,'../extractor/searchfix'),
+    launch(){child=new EventEmitter();child.send=data=>{input=data;};return child;}});
+  app.handle('save',{key:'synthetic-key-for-order-recheck'});
+  const id=app.handle('start').active;
+  const db=store(input.folder,input.secret);
+  const run=db.read('run-'+id);
+  run.scanned=true;
+  run.state='complete';
+  run.orders=['REVIEW_REQUIRED','IGNORED'].map((status,i)=>({
+    id:'item'+i,url:'https://tv.datatracetitle.com/OrderOverview.aspx?PublicOrderId=item'+i,
+    orderNumber:'NUMBER-'+i,status,record:'result-'+id+'-'+i,firstSeen:1234567890000
+  }));
+  db.write(run.orders[0].record,{status:'REVIEW_REQUIRED',reason:'Original assessment'});
+  db.write('run-'+id,run);
+  child.emit('close',0);
+  assert.throws(()=>app.handle('recheck',{id,index:1}),/Needs review/);
+  const next=app.handle('recheck',{id,index:0,url:'https://example.invalid/'});
+  const retry=db.read('run-'+next.active);
+  assert.equal(retry.scanned,true);
+  assert.equal(retry.orders.length,1);
+  assert.equal(retry.orders[0].url,run.orders[0].url);
+  assert.equal(retry.orders[0].status,'QUEUED');
+  assert.equal(retry.orders[0].record,undefined);
+  assert.deepEqual(input.known,[]);
+  retry.state='complete';
+  Object.assign(retry.orders[0],{record:'result-'+retry.id+'-0',status:'ACCEPTED'});
+  db.write('run-'+retry.id,retry);
+  child.emit('close',0);
+  assert.equal(app.handle('details',{id,index:0}).reason,'Original assessment');
+  assert.equal(app.handle('state').history.find(o=>o.id==='item0').status,'ACCEPTED');
+  assert.throws(()=>app.handle('recheck',{id,index:0}),/Needs review/);
+  app.handle('start');
+  assert.equal(new Map(input.known).get('item0').ready,true);
+});
+
+test('a blocked report skips Gemini for that claim while a separate supported issue still gets a decision',async()=>{
+  const {analyze}=await import('../extractor/searchfix/analysis.js');
+  const {geminiService}=await import('../extractor/searchfix/services/gemini.service.js');
+  const comments=[{date:'2026-12-14',time:'08:30',text:'Check vesting and a tax issue',author:'Client'}];
+  const {PDFDocument}=require('../extractor/node_modules/pdf-lib');
+  const doc=await PDFDocument.create();
+  doc.addPage();
+  const bytes=Buffer.from(await doc.save());
+  const calls=[];
+  const portal={open:async()=>({comments}),unchanged(){},files:[],manifestVerified:true,
+    documents:async()=>({uploaded:[{fileName:'tax.pdf',fileType:'TAX',bytes},{fileName:'Typing Assistant text',fileType:'TA',inlineText:'fixture notes'}],
+      failed:['Typed Report blocked (HTTP 403)']})};
+  geminiService.generateJSON=async(_,prompt,stage)=>{
+    if(stage==='documents'){calls.push('decide');return {decision:'ACCEPTED',reason:'Mismatch'};}
+    calls.push('claim');
+    return {selectedRole:'CLIENT',selectedCommentId:'C1',roleReason:'Client',selectionReason:'Latest',contextCommentIds:[],disposition:'ANALYZE',
+      issues:[{issueType:'VESTING_DISCREPANCY',claim:'Check vesting',requiredDocuments:['TYPED_REPORT']},
+        {issueType:'TAX_DISCREPANCY',claim:'Check tax',requiredDocuments:['TAX']}]};
+  };
+  geminiService.generateContentWithFiles=async(_,prompt,parts)=>{
+    calls.push('evidence');
+    assert.equal(parts[1].inlineData.mimeType,'application/pdf');
+    return {evidence:[{document:'tax.pdf',page:1,quotedText:'20',finding:'Tax due is 20'}]};
+  };
+  const result=await analyze(portal,{},()=>{},()=>{});
+  assert.deepEqual(calls,['claim','evidence','decide']);
+  assert.equal(result.status,'REVIEW_REQUIRED');
+  assert.equal(result.issues[1].decision,'ACCEPTED');
+  assert.match(result.issues[0].reason,/skipped/);
+});
+test('an approved local Typed Report is read only, used for its one issue and skips remote module retrieval',async()=>{
+  const {Portal,localTypedReport}=await import('../extractor/searchfix/portal.js');
+  const doc=path.join(__dirname,'fixtures','typed-report.docx');
+  const original=fs.readFileSync(doc);
+  const portal=new Portal({},()=>{},()=>{},doc);
+  portal.files=[];
+  portal.support=()=>assert.fail('Should not open the module');
+  const {uploaded,failed}=await portal.documents([{requiredDocuments:['TYPED_REPORT']}]);
+  assert.equal(failed.length,0);
+  assert.equal(uploaded[0].format,'docx');
+  assert.equal(uploaded[0].fileType,'TYPED_REPORT');
+  assert.ok(!JSON.stringify(uploaded).includes(doc));
+  assert.deepEqual(fs.readFileSync(doc),original);
+  await assert.rejects(localTypedReport(__filename),/Word or PDF/);
+});
+
+test('fresh Gemini answers are isolated per manual run and resume still respects shared limits',async t=>{
+  const {client}=await import('../extractor/searchfix/services/gemini.service.js');
+  const db=store(workspace(t),secret);
+  let calls=0,now=Date.parse('2026-12-14T11:00:00Z');
+  const send=async()=>Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify({answer:++calls})}]}}]});
+  const analyze=restartId=>client({db,send,config:{...defaults,rpd:4,key:'fixture',order:'test1',restartId},
+    now:()=>now,wait:async n=>{now+=n;},progress(){},check(){}}).generateJSON('system','unchanged input');
+  assert.deepEqual(await analyze(),{answer:1});
+  assert.deepEqual(await analyze('101'),{answer:2});
+  assert.deepEqual(await analyze('101'),{answer:2});
+  assert.deepEqual(await analyze('102'),{answer:3});
+  await assert.rejects(analyze('103'),/Daily/);
+  assert.equal(calls,3);
+  assert.equal(usage(db.read('usage'),now).rpd,3);
+});
+
+test('manual restart of saved orders checks only verified references, preserves history and resumes queued work',async t=>{
+  const {processQueue}=await import('../extractor/searchfix/worker.js');
+  const folder=workspace(t);
+  const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+  let child,input;
+  const app=createSearchFix({folder,settings:()=>({username:'one',password:'mock',browserPath:process.execPath}),
+    safeStorage,workerRoot:path.resolve(__dirname,'../extractor/searchfix'),
+    launch(){child=new EventEmitter();child.send=data=>{input=data;};return child;}});
+  t.after(()=>app.stop());
+  assert.throws(()=>app.handle('restart',{scope:'active'}),/Gemini settings/);
+  app.handle('save',{key:'synthetic-key-for-order-restart'});
+  const id=app.handle('start').active;
+  const db=store(input.folder,input.secret);
+  const run=db.read('run-'+id);
+  run.scanned=true;
+  run.state='complete';
+  run.orders=['REVIEW_REQUIRED','IGNORED','ACCEPTED','DISPUTED','ACCEPTED'].map((status,i)=>({
+    id:'item'+i,url:'https://tv.datatracetitle.com/OrderOverview.aspx?PublicOrderId=item'+i,
+    orderNumber:'NUMBER-'+i,status,record:'result-'+id+'-'+i,firstSeen:1234567890000,
+    finished:1234567891000,reason:'First run',categories:['OLD']
+  }));
+  run.orders[4].url+='&publicOrderId=other';
+  for(const row of run.orders) db.write(row.record,{status:row.status,reason:row.reason,
+    commentAnalysis:{selectedComment:{author:'Client',text:'Review vesting'}}});
+  db.write('run-'+id,run);
+  child.emit('close',0);
+  assert.deepEqual(app.handle('comments',{id,index:0}),{
+    comments:[{author:'Client',text:'Review vesting'}],previousAssessment:true});
+  const startSaved=(...indices)=>app.handle('restart',{scope:'saved',rows:indices.map(index=>({id,index,url:'https://invalid.test/'}))});
+  assert.throws(()=>app.handle('restart',{}),/Choose which/);
+  assert.throws(()=>startSaved(),/at least one/);
+  assert.throws(()=>startSaved(9),/saved assessments/);
+  assert.throws(()=>startSaved(1,4),/verify this saved/);
+  assert.equal(app.handle('state').runs.length,1);
+  const next=startSaved(3,1,3);
+  assert.throws(()=>startSaved(2),/Wait for/);
+  assert.equal(next.current.restart,'saved');
+  assert.equal(next.current.scanned,true);
+  assert.equal(next.current.orders.length,2);
+  assert.equal(next.current.orders[0].ready,false);
+  assert.equal(next.current.orders[0].finished,undefined);
+  assert.equal(next.current.orders[0].reason,undefined);
+  assert.equal(next.current.orders[0].url,undefined);
+  assert.equal(next.history.find(o=>o.id==='item3').status,'DISPUTED');
+  const retry=db.read('run-'+next.active);
+  assert.deepEqual(retry.orders.map(o=>o.url),[run.orders[3].url,run.orders[1].url]);
+  assert.equal(retry.orders[0].firstSeen,run.orders[3].firstSeen);
+  retry.state='paused';
+  Object.assign(retry.orders[0],{status:'ACCEPTED',record:'result-'+retry.id+'-0'});
+  db.write(retry.orders[0].record,{status:'ACCEPTED'});
+  db.write('run-'+retry.id,retry);
+  child.emit('close',0);
+  const resumed=app.handle('resume',{id:retry.id});
+  assert.equal(resumed.current.restart,'saved');
+  const pending=db.read('run-'+retry.id);
+  const checked=[];
+  await processQueue({run:pending,db,portal:{async cleanup(){}},config:{},progress(){},check(){},save(){},
+    async analyzeOrder(portal,task){checked.push(task.id);return {status:'DISPUTED'};}});
+  assert.deepEqual(checked,['item1']);
+  pending.state='complete';
+  db.write('run-'+retry.id,pending);
+  child.emit('close',0);
+  assert.deepEqual(db.read('run-'+id),run);
+  assert.equal(app.handle('details',{id,index:1}).status,'IGNORED');
+  assert.equal(app.handle('state').history.find(o=>o.id==='item1').status,'DISPUTED');
+  const single=startSaved(1);
+  assert.equal(single.current.orders.length,1);
+  assert.equal(single.current.orders[0].id,'item1');
+});
+
+test('a fresh active scan deduplicates within the queue, counts only new arrivals and keeps an empty restart',async t=>{
+  const {planCheck}=await import('../extractor/searchfix/worker.js');
+  const tasks=[{id:'ABC'},{id:'new'},{id:'abc'}];
+  const known=[['abc',{ready:true,firstSeen:100}]];
+  const fresh=planCheck(tasks,known,true,200,true);
+  assert.deepEqual(fresh.scan,{at:200,total:2,added:1,skipped:0});
+  assert.deepEqual(fresh.orders.map(row=>row.firstSeen),[100,200]);
+  assert.deepEqual(planCheck(tasks,known,true,200).orders.map(o=>o.id),['new']);
+  const folder=workspace(t);
+  let input;
+  const child=new EventEmitter();
+  child.send=data=>{input=data;};
+  const app=createSearchFix({folder,settings:()=>({username:'one',password:'mock',browserPath:process.execPath}),
+    safeStorage:{isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
+    workerRoot:path.resolve(__dirname,'../extractor/searchfix'),launch:()=>child});
+  t.after(()=>app.stop());
+  app.handle('save',{key:'synthetic-key-for-order-restart'});
+  const {active,current}=app.handle('restart',{scope:'active'});
+  assert.equal(current.scanned,false);
+  const db=store(input.folder,input.secret);
+  db.write('run-'+active,{...current,state:'complete',scanned:true});
+  child.emit('close',0);
+  assert.equal(app.handle('state',{id:active}).current.restart,'active');
+  store(folder,input.secret).write('usage',{...usage(),rpd:80});
+  assert.throws(()=>app.handle('restart',{scope:'active'}),/Daily/);
+});

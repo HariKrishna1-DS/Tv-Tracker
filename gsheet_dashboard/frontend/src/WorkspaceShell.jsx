@@ -1,5 +1,5 @@
-import React, {useDeferredValue, useMemo, useState} from 'react';
-import {Activity, ArrowLeftRight, CalendarDays, Check, Clock3, Database, ExternalLink, RefreshCw, FileSpreadsheet, HardDrive, Home, PanelLeftClose, PanelLeftOpen, Search, Settings2, Table2, Trash2, X} from 'lucide-react';
+import React, {useDeferredValue, useEffect, useMemo, useState} from 'react';
+import {FileSearch, Activity, ArrowLeftRight, CalendarDays, Check, Clock3, Database, ExternalLink, RefreshCw, FileSpreadsheet, HardDrive, Home, PanelLeftClose, PanelLeftOpen, Search, Settings2, Table2, Trash2, X} from 'lucide-react';
 
 import {IconButton} from './workspaceUtils';
 import {useWorkspacePreference} from './useWorkspacePreference';
@@ -8,11 +8,26 @@ const destinations=[['sla','SLA Status',Clock3],['slaCompare','SLA Compare',Arro
 const dateLabel=value=>value?new Date(value).toLocaleDateString(undefined,{day:'numeric',month:'short'}):'Date unavailable';
 
 export function WorkspaceSidebar({state,selected,view,onNavigate,onSelect,onDelete,onBatchDelete,busy,snapshot,collapsed,onToggle,onRefresh,refreshing}) {
-  const nav=(id,title,Icon)=><button key={id} title={collapsed?title:undefined} aria-label={title} aria-current={(view===id||id==='captures'&&view==='captureDetail')?'page':undefined} className={`nav-item ${(view===id||id==='captures'&&view==='captureDetail')?'selected':''}`} onClick={()=>onNavigate(id)}><Icon size={19}/><span>{title}</span></button>;
+  const [badge,setBadge]=useState({});
+  useEffect(()=>{
+    if(!window.desktop?.onSearchFix) return;
+    let alive=true;
+    const update=value=>{
+      if(!alive) return;
+      setBadge(value);
+      if(value.unread && view==='searchfix' && !document.hidden) window.desktop.searchFix('seen').catch(()=>{});
+    };
+    const refresh=()=>window.desktop.searchFix('badge').then(update).catch(()=>{});
+    const unsubscribe=window.desktop.onSearchFix(update);
+    refresh();
+    document.addEventListener('visibilitychange',refresh);
+    return ()=>{alive=false;unsubscribe();document.removeEventListener('visibilitychange',refresh);};
+  },[view]);
+  const nav=(id,title,Icon)=><button key={id} title={collapsed?title:undefined} aria-label={title} aria-current={(view===id||id==='captures'&&view==='captureDetail')?'page':undefined} className={`nav-item ${(view===id||id==='captures'&&view==='captureDetail')?'selected':''}`} onClick={()=>onNavigate(id)}><Icon size={19}/><span>{title}</span>{id==='searchfix'&&(badge.unread>0||badge.attention)&&<b className={'sf-count'+(collapsed?' compact':'')+(badge.attention?' attention':'')} title={badge.unread?badge.unread+' new SearchFix orders':'SearchFix needs attention'}>{badge.unread||'!'}</b>}</button>;
   return <aside className="sidebar" aria-label="Workspace sidebar">
     <div className="brand"><div className="brand-mark"><Activity size={25}/></div><div className="brand-copy">Tv Tracker<span>Production workspace</span></div><IconButton title="Refresh all workspaces from Google Sheets" className="icon-button brand-refresh" onClick={onRefresh} disabled={busy||refreshing}><RefreshCw size={17} className={refreshing?'spin':''}/></IconButton></div>
     <div className="sidebar-section-label"><span>WORKSPACE</span><IconButton title={collapsed?'Expand sidebar':'Collapse sidebar'} onClick={onToggle}>{collapsed?<PanelLeftOpen size={17}/>:<PanelLeftClose size={17}/>}</IconButton></div>
-    <nav aria-label="Workspace navigation">{destinations.map(([id,title,Icon])=>nav(id,title,Icon))}<div className="nav-subsection">{nav('captures','Captures',HardDrive)}</div></nav>
+    <nav aria-label="Workspace navigation">{destinations.map(([id,title,Icon])=>nav(id,title,Icon))}{window.desktop?.searchFix && nav('searchfix','SearchFix',FileSearch)}<div className="nav-subsection">{nav('captures','Captures',HardDrive)}</div></nav>
 
   </aside>;
 }

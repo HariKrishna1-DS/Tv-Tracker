@@ -2,5 +2,10 @@
   "name": "datatrace-desktop-extractor",
   "version": "2.0.0",
   "private": true,
-  "dependencies": {"puppeteer-core": "25.11.0", "dotenv": "16.6.1"}
+  "dependencies": {
+    "dotenv": "16.6.1",
+    "pdf-lib": "1.17.1",
+    "puppeteer-core": "25.11.0",
+    "word-extractor": "1.0.4"
+  }
 }

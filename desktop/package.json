@@ -21,6 +21,7 @@
     },
     "files": [
       "main.cjs",
+      "searchfix.cjs",
       "preload.cjs",
       "settings.cjs",
       "assets/**",
@@ -29,6 +30,10 @@
       "updater.cjs"
     ],
     "extraResources": [
+      {
+        "from": "extractor/searchfix",
+        "to": "extractor/searchfix"
+      },
       {
         "from": "../.desktop-build/backend/datatrace-engine",
         "to": "backend"
