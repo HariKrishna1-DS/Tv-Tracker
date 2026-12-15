@@ -7,7 +7,7 @@ import {api,str} from './workspaceUtils';
 
 export const reportDateLabel=value=>/^\d{4}-\d{2}-\d{2}$/.test(str(value))?`${value.slice(8,10)}-${value.slice(5,7)}-${value.slice(2,4)}`:str(value);
 
-export default function DateOrdersDialog({kind,date='',month='',year='',aggregate=false,initialGroup='received',target='',hideSummary=false,dateSecond=false,singleGroup,onClose,onUpdated}) {
+export default function DateOrdersDialog({kind,date='',month='',year='',aggregate=false,initialGroup='received',target='',hideSummary=false,dateSecond=false,singleGroup,workbookToken='',onClose,onUpdated}) {
   const [details,setDetails]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[reload,setReload]=useState(0);
   const [group,setGroup]=useState(initialGroup),[search,setSearch]=useState(''),[editing,setEditing]=useState(null),[draft,setDraft]=useState({});
   const [busy,setBusy]=useState(false),[editError,setEditError]=useState(''),[message,setMessage]=useState('');
@@ -17,12 +17,12 @@ export default function DateOrdersDialog({kind,date='',month='',year='',aggregat
   useEffect(()=>{
     const controller=new AbortController();
     setLoading(true);setError('');
-    api(`/api/${kind==='capacity'?'capacity-report':'daily-orders'}/details?${new URLSearchParams({date:selectedDate,...(month?{month}:{}),...(year?{year}:{}),...(aggregate&&!selectedDate?{aggregate:'true'}:{})})}`,{signal:controller.signal})
+    api(`/api/${kind==='capacity'?'capacity-report':'daily-orders'}/details?${new URLSearchParams({date:selectedDate,...(month?{month}:{}),...(year?{year}:{}),...(aggregate&&!selectedDate?{aggregate:'true'}:{}),...(workbookToken?{capacity_workbook:workbookToken}:{})})}`,{signal:controller.signal})
       .then(value=>{setDetails(value);setError('');})
       .catch(error=>{if(error.name!=='AbortError'){setDetails(null);setError(error.message);}})
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
-  },[kind,selectedDate,month,year,aggregate,reload]);
+  },[kind,selectedDate,month,year,aggregate,reload,workbookToken]);
   const selected=singleGroup||details?.groups.find(item=>item.key===group)||details?.groups[0];
   const columns=useMemo(()=>{
     const names=new Set(group==='changes'
@@ -85,7 +85,7 @@ export default function DateOrdersDialog({kind,date='',month='',year='',aggregat
         {!singleGroup&&<div className="date-detail-groups" role="group" aria-label="Order groups">{details.groups.map(item=><button type="button" className={item.key===selected?.key?'active':''} key={item.key} aria-pressed={item.key===selected?.key} onClick={()=>{setGroup(item.key);setSearch('');setEditError('');}}><span>{item.label}</span><strong>{item.rows.length.toLocaleString()}</strong></button>)}</div>}
         {selected?.description&&<p className="report-context">{selected.description}</p>}
         <div className="search-input"><Search size={16}/><input aria-label="Search detail records" placeholder="Search all details" value={search} onChange={event=>setSearch(event.target.value)}/></div>
-        <DataTable key={selected?.key} rows={rows} columns={columns} filters={{}} openFilter={()=>{}} filterable={false} name={selected?.label||'Orders'} onEdit={edit} editDisabled={busy}/>
+        <DataTable key={selected?.key} rows={rows} columns={columns} filters={{}} openFilter={()=>{}} filterable={false} name={selected?.label||'Orders'} onEdit={workbookToken?undefined:edit} editDisabled={busy}/>
       </>}
     </div>
   </Dialog>;

@@ -3734,7 +3734,7 @@ input[type=checkbox],input[type=range] {
   font-size: 12px;
   border-radius: 7px;
 }
-.sheet-segments button[aria-pressed=true] {
+.sheet-segments button:is([aria-pressed=true], [aria-selected=true]) {
   background: var(--surface);
   box-shadow: 0 1px 4px #1b302e12;
   color: var(--accent);

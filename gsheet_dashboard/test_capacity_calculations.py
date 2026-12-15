@@ -105,6 +105,48 @@ class CapacityCalculationTests(unittest.TestCase):
             self.assertEqual(result['monthly'],[])
             forbidden.assert_not_called()
 
+    def test_capacity_workbook_refresh_keeps_totals_search_details_and_export_on_the_same_file(self):
+        from report_workspace import read_report_files
+        from test_pdf_report_workspace import excel
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            file = root / 'TV Search Production Report.xlsx'
+            row = order('PATH-1', received='10/22/2026', status='Completed and Delivered', completed='10/23/2026')
+            file.write_bytes(excel([row]))
+            workspace = ReportWorkspace(PreviewStore(root / 'previews'))
+            imported = read_report_files([('import.xlsx', excel([order('IMPORT-1')]))])
+            workspace.save(mode='tracker', imported=imported)
+            forbidden = Mock(side_effect=AssertionError('The capacity workbook must not read queue or cloud data'))
+            app = Flask(__name__)
+            register_report_routes(app, workspace, threading.Lock(), forbidden, forbidden, lambda:None)
+            client = app.test_client()
+            def refresh():
+                response = client.post('/api/capacity-report/refresh', json={'report_path': str(file)})
+                self.assertEqual(response.status_code, 200, response.json)
+                return response.json
+            capacity = refresh()
+            self.assertEqual(capacity['source'], file.name)
+            self.assertEqual(capacity['monthly'][0]['Received'], 1)
+            query = {'capacity_workbook': capacity['workbook_token']}
+            search = client.get('/api/report-order-search', query_string={**query, 'scope':'capacity', 'search':'PATH-1'})
+            self.assertEqual(search.json['rows'][0]['Order Number'], 'PATH-1')
+            details = client.get('/api/capacity-report/details', query_string={**query, 'date':'2026-10-23'})
+            self.assertEqual(details.json['counts']['Completed'], 1)
+            exported = client.get('/api/export/report', query_string={**query, 'sheet':'PR Excel'})
+            self.assertEqual(exported.status_code, 200)
+            book = load_workbook(BytesIO(exported.data), data_only=True)
+            self.assertEqual(list(book['PR Excel'].values)[-1][1:3], (1, 1))
+            book.close()
+            file.write_bytes(excel([row, order('PATH-2', received='10/22/2026')]))
+            self.assertEqual(refresh()['monthly'][0]['Received'], 2)
+            self.assertEqual(client.get('/api/capacity-report', query_string=query).json['monthly'][0]['Received'], 1)
+            self.assertEqual(client.get('/api/capacity-report').json['source'], 'Imported Excel')
+            self.assertEqual(client.get('/api/capacity-report?capacity_workbook=invalid').status_code, 409)
+            self.assertEqual(client.post('/api/capacity-report/refresh', json={'report_path': str(file)},
+                                         environ_base={'REMOTE_ADDR': '192.0.2.4'}).status_code, 403)
+            self.assertEqual(workspace.read()['imported']['rows'][0]['Order Number'], 'IMPORT-1')
+            forbidden.assert_not_called()
+
     def test_previous_month_pending_orders_do_not_increase_current_receipts(self):
         reports=sheet_reports({FULL:[order('A','Awaiting for Clarification',received='09/30/2026 09:00 AM'),
                                    order('B','Assign to ABS',received='09/30/2026 09:00 AM'),

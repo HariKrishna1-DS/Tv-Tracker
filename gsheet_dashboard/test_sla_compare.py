@@ -2,6 +2,7 @@
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
+import os
 import tempfile
 import threading
 import unittest
@@ -16,6 +17,42 @@ from sla_compare import (compare_sla_with_production, export_comparison_excel,
 
 
 class SlaCompareTests(unittest.TestCase):
+    def test_refresh_local_production_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = PreviewStore(Path(folder) / 'previews')
+            row = {'Order Number': 'Q1', 'Status': 'Search In Progress', 'SLA Expiration': '1d'}
+            store.restore(1, list(row), [row], created='2026-10-14T12:00:00Z')
+            workspace = ReportWorkspace(store)
+            workspace.save(mode='tracker', sla_preview_id=1)
+            app = Flask(__name__)
+            register_report_routes(app, workspace, threading.Lock(), Mock(return_value={}),
+                                   Mock(side_effect=RuntimeError('offline')), lambda: None)
+            client = app.test_client()
+            url = '/api/sla-compare?preview_id=1'
+            def refresh(path):
+                return client.post(url, json={'report_path': str(path)})
+            self.assertEqual(refresh(folder).status_code, 400)
+            book = Workbook()
+            book.active.append(['Order Number', 'Product', 'Status'])
+            book.active.append(['Q1', 'Full Title', 'QC in Progress'])
+            older = Path(folder) / 'TV Search Production Report.xlsx'
+            book.save(older)
+            os.utime(older, (1000, 1000))
+            latest = Path(folder) / 'TV_Search_Production_Report (2).xlsx'
+            book.save(latest)
+            (Path(folder) / '~$TV Search Production Report.xlsx').write_bytes(b'locked')
+            result = refresh(folder).json
+            self.assertEqual(result['source_files'], latest.name)
+            self.assertEqual(result['metrics']['matched'], 1)
+            book.active['A2'] = 'Q2'
+            book.save(latest)
+            self.assertEqual(refresh(folder).json['metrics']['matched'], 0)
+            self.assertEqual(refresh(older).json['metrics']['matched'], 1)
+            self.assertEqual(refresh(Path(folder) / 'missing.xlsx').status_code, 400)
+            self.assertEqual(client.get(url).json['source_files'], older.name)
+            self.assertEqual(client.post(url, json={'report_path': folder},
+                                         environ_base={'REMOTE_ADDR': '192.0.2.4'}).status_code, 403)
+
     def test_custom_status_is_retained_with_zero_counts_in_summary_and_download(self):
         from sla_compare import recalculate_summary
         self.report['custom_statuses']=['Manual review']

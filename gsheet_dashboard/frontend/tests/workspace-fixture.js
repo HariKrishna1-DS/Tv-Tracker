@@ -24,3 +24,8 @@ export function workspaceFixture(count=240) {
   }
   return {rows,columns,previews,report,response};
 }
+
+export async function openProductionReport(page) {
+  await page.getByRole('navigation',{name:'Workspace navigation'}).getByRole('button',{name:'Capacity Report',exact:true}).click();
+  await page.getByRole('tab',{name:'Production Report',exact:true}).click();
+}

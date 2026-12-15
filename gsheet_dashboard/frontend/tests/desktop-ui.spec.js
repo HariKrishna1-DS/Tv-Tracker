@@ -1,21 +1,72 @@
 import {test, expect} from '@playwright/test';
 
 const empty={previews:[],job:{running:false,stage:'Ready'},schedule:{enabled:false,times:['09:00']},capabilities:{desktop:true,google_configured:false}};
-test('first run has a keyboard-accessible setup dialog and loads no charts',async({page})=>{
-  const scripts=[];
-  page.on('request',request=>{if(request.resourceType()==='script')scripts.push(request.url());});
+test('first run has a keyboard-accessible setup dialog',async({page})=>{
   await page.addInitScript(()=>{window.desktop={getSettings:async()=>({spreadsheetId:'',queueUrl:'https://tv.datatracetitle.com/Queues.aspx',fullTrackerTitle:'Full',remainingTrackerTitle:'Remaining',username:'',passwordSet:false,serviceAccountEmail:'',googleConfigured:false,browserPath:'',browserDetected:true,closeToTray:true,startAtLogin:false}),onCommand:()=>()=>{},discardSettings:async()=>{}};});
   await page.route('**/api/**',route=>route.fulfill({status:new URL(route.request().url()).pathname==='/api/state'?200:502,json:new URL(route.request().url()).pathname==='/api/state'?empty:{error:'Connect Sheets'}}));
   await page.goto('/');
-  await expect(page.getByRole('heading',{name:'Clear work. Confident decisions.'})).toBeVisible();
-  expect(scripts.some(url=>url.includes('/charts-'))).toBe(false);
+  await expect(page.getByRole('heading',{name:'SLA Status',level:1})).toBeVisible();
   await page.keyboard.press('Control+k');
   await page.getByLabel('Find an action').fill('connections');
   await page.getByLabel('Find an action').press('Enter');
   await expect(page.getByRole('heading',{name:'Connections & settings'})).toBeVisible();
-  await expect(page.getByLabel('Spreadsheet URL or ID')).toBeFocused();
+  await expect(page.getByLabel('Username')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading',{name:'Connections & settings'})).toHaveCount(0);
+});
+
+test('first-time users can save TitleVision credentials and extract a local queue',async({page})=>{
+  await page.addInitScript(()=>{
+    window.desktop={
+      getSettings:async()=>({spreadsheetId:'',queueUrl:'https://tv.datatracetitle.com/Queues.aspx?qid=23656',
+        fullTrackerTitle:'Full',remainingTrackerTitle:'Remaining',username:sessionStorage.getItem('fixtureUsername')||'',
+        passwordSet:sessionStorage.getItem('fixtureUsername')!==null,serviceAccountEmail:'',googleConfigured:false,
+        browserPath:'',browserDetected:true,closeToTray:true,startAtLogin:false}),
+      saveSettings:async({username,password,spreadsheetId,serviceAccountEmail})=>{
+        window.savedCaptureSettings={username,password,spreadsheetId,serviceAccountEmail};
+        sessionStorage.setItem('fixtureUsername',username);
+      },
+      onCommand:()=>()=>{},discardSettings:async()=>{},
+    };
+  });
+  const preview={id:1,name:'preview1',source:'TitleVision',created:'2026-12-15T06:00:00Z',row_count:1};
+  let connected=false, extractCalls=0;
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/state')return route.fulfill({json:{...empty,
+      capabilities:{...empty.capabilities,titlevision_configured:connected},
+      ...(extractCalls?{previews:[preview],pending_sync:1,job:{running:false,stage:'Finished',run_id:1,
+        result:{action:'extract',preview_name:'preview1',rows:1,saved_locally:true}}}:{})}});
+    if(path==='/api/extract'){
+      extractCalls++;
+      return route.fulfill({status:202,json:{accepted:true}});
+    }
+    if(path==='/api/sheet-sync')return route.fulfill({json:{enabled:false}});
+    if(path==='/api/previews/1')return route.fulfill({json:{...preview,columns:['Order Number'],rows:[{'Order Number':'TV-101'}]}});
+    return route.fulfill({status:502,json:{error:'Google Sheets is optional'}});
+  });
+  await page.goto('/');
+  await expect(page.getByRole('button',{name:'Set up TitleVision'})).toBeVisible();
+  await page.getByRole('button',{name:'Extract Queue',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Connections & settings'});
+  await expect(dialog.getByLabel('Username')).toBeFocused();
+  await expect(dialog.getByText('You can leave these fields blank for queue extraction.',{exact:false})).toBeVisible();
+  expect(extractCalls).toBe(0);
+  await dialog.getByLabel('Username').fill('fixture-user');
+  await dialog.getByLabel('Password').fill('fixture-password');
+  await dialog.getByRole('button',{name:'Save settings'}).click();
+  await expect(dialog.getByText('Settings saved. Reopening your workspace…')).toBeVisible();
+  expect(await page.evaluate(()=>window.savedCaptureSettings)).toEqual({username:'fixture-user',
+    password:'fixture-password',spreadsheetId:'',serviceAccountEmail:''});
+  connected=true;
+  await page.reload();
+  await page.getByRole('button',{name:'Extract Queue',exact:true}).click();
+  await expect(page.getByText('preview1 saved locally · 1 row',{exact:true})).toBeVisible();
+  await expect(page.getByRole('switch',{name:'Sheet_sync Off'})).toHaveAttribute('aria-checked','false');
+  await page.getByRole('button',{name:'Captures',exact:true}).click();
+  await page.getByRole('button',{name:'Open capture',exact:true}).click();
+  await expect(page.getByRole('cell',{name:'TV-101',exact:true})).toBeVisible();
+  expect(extractCalls).toBe(1);
 });
 
 test('cached production is explicitly marked offline',async({page})=>{

@@ -46,7 +46,7 @@ test('comparison status and order actions persist edits, copies and additions in
   });
   page.on('pageerror', err => errors.push(err.message));
   await page.goto('/');
-  await page.getByRole('button', {name: 'SLA Compare', exact: true}).click();
+  await page.getByRole('button', {name: 'Saved comparison', exact: true}).click();
   await page.getByRole('button', {name: 'Edit status QC in Progress', exact: true}).click();
   let dialog = page.getByRole('dialog', {name: 'Edit comparison status name', exact: true});
   await dialog.getByRole('button', {name: 'Choose SLA order status'}).click();
@@ -131,7 +131,7 @@ test('Negative SLA popup retains the SLA Status order set after production statu
     await route.fulfill({json: body});
   });
   await page.goto('/');
-  await page.getByRole('button', {name: 'SLA Compare', exact: true}).click();
+  await page.getByRole('button', {name: 'Saved comparison', exact: true}).click();
   const matrix=page.getByRole('table', {name:'SLA Status Summary Table'});
   const cancelled=matrix.getByRole('rowheader', {name:/Cancelled/});
   const removeCancelled=cancelled.getByRole('button',{name:'Remove Cancelled from summary'});
@@ -214,7 +214,7 @@ test('popup expiration edits save date and time, and Sheets updating opens a lar
     await route.fulfill({json: body});
   });
   await page.goto('/');
-  await page.getByRole('button', {name: 'SLA Compare', exact: true}).click();
+  await page.getByRole('button', {name: 'Saved comparison', exact: true}).click();
   await page.getByTitle('Click to open Pop Table for all Negative SLA orders', {exact: true}).click();
   const popup = page.getByRole('dialog');
   await popup.getByRole('button', {name: 'Edit SLA expiration for NEG-1', exact: true}).click();
@@ -266,7 +266,7 @@ test('New Orders shows SLA Status and copies the 25 production-report columns',a
     await route.fulfill({json:body});
   });
   await page.goto('/');
-  await page.getByRole('button',{name:'SLA Compare',exact:true}).click();
+  await page.getByRole('button',{name:'Saved comparison',exact:true}).click();
   await page.getByRole('button',{name:'✨ New Orders (1)',exact:true}).click();
   const table=page.getByRole('table',{name:'New Orders production report',exact:true});
   const headers=await table.locator('thead th span').allTextContents();
@@ -287,42 +287,49 @@ test('New Orders shows SLA Status and copies the 25 production-report columns',a
   await page.screenshot({path:'test-results/new-orders-production-columns.png',animations:'disabled'});
 });
 
-test('Clear Report confirms, reports failures and stays cleared after reload', async ({page}) => {
-  const fixture=workspaceFixture(1);
-  let cleared=false, attempts=0;
-  const errors=[];page.on('pageerror',error=>errors.push(error.message));
+test('the compact comparison header shows the selected queue totals and opens their orders', async ({page}) => {
+  const fixture=workspaceFixture(3);
+  const categories=['Future SLA','Negative SLA','Today SLA'];
+  const rows=fixture.rows.map((row,index)=>({...row,'SLA Category':categories[index]}));
   await page.route('**/api/**',async route=>{
-    const url=new URL(route.request().url());
-    let body=fixture.response(url.pathname);
-    if(url.pathname==='/api/sla-compare'){
-      if(url.searchParams.get('clear')==='1'){
-        expect(route.request().method()).toBe('POST');attempts++;
-        if(attempts===1)return route.fulfill({status:500,json:{error:'Unable to clear test report'}});
-        cleared=true;
-      }
-      body={has_production:!cleared,orders:[],preview_name:'preview1',selected_preview_id:1,
+    const path=new URL(route.request().url()).pathname;
+    let body=fixture.response(path);
+    if(path==='/api/sla-status'){
+      body={...body,preview_id:1,preview_name:'preview1',preview_row_count:3,report_scope:'preview',rows,
+        columns:[...fixture.columns,'SLA Category'],
+        totals:{'Future SLA':1,'Negative SLA':1,'Today SLA':1,'Grand Total':3}};
+    }
+    if(path==='/api/sla-compare'){
+      body={has_production:true,orders:[],preview_name:'preview1',selected_preview_id:1,
         previews:[{id:1,name:'preview1',row_count:1,created:'2026-11-10T10:00:00Z'}],
-        source_files:cleared?'':'production.xlsx',metrics:{total_sla:1,total_production:cleared?0:1},
+        source_files:'production.xlsx',metrics:{total_sla:1,total_production:1},
         transitions:[],sla_summary:{rows:[],totals:{}}};
     }
     await route.fulfill({json:body});
   });
   await page.goto('/');
-  await page.getByRole('button',{name:'SLA Compare',exact:true}).click();
-  await page.getByRole('button',{name:'Clear Report',exact:true}).click();
-  const dialog=page.getByRole('dialog',{name:'Clear comparison report'});
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
-  expect(attempts).toBe(0);
-  await page.getByRole('button',{name:'Clear Report',exact:true}).click();
-  await dialog.getByRole('button',{name:'Clear comparison',exact:true}).click();
-  await expect(dialog.getByRole('alert')).toHaveText('Unable to clear test report');
-  await dialog.getByRole('button',{name:'Clear comparison',exact:true}).click();
-  await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole('button',{name:'Clear Report',exact:true})).toHaveCount(0);
-  await expect(page.getByRole('button',{name:'Upload Production Report (Excel)',exact:true})).toBeVisible();
-  await page.reload();
-  await page.getByRole('button',{name:'SLA Compare',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Upload Production Report (Excel)',exact:true})).toBeVisible();
-  expect(attempts).toBe(2);expect(errors).toEqual([]);
+  await page.getByRole('button',{name:'Saved comparison',exact:true}).click();
+  const comparison=page.getByRole('region',{name:'Production comparison'});
+  const toolbar=comparison.locator('.compare-source-toolbar');
+  const heading=toolbar.getByRole('heading',{name:'Compare queue & production'});
+  const workbook=toolbar.getByText('production.xlsx',{exact:true});
+  const search=toolbar.getByRole('textbox',{name:'Search comparison orders'});
+  const queueTotals=toolbar.getByRole('group',{name:'SLA queue totals'});
+  for(const width of [1440, 430]){
+    await page.setViewportSize({width,height:900});
+    await expect(heading).toBeVisible();
+    await expect(workbook).toBeVisible();
+    await expect(search).toBeVisible();
+    expect((await heading.boundingBox()).y).toBeLessThan((await workbook.boundingBox()).y);
+    for(const category of categories){
+      await expect(queueTotals.getByRole('button',{name:`${category} 1`,exact:true})).toBeVisible();
+    }
+  }
+  await queueTotals.getByRole('button',{name:'Negative SLA 1',exact:true}).click();
+  const detail=page.getByRole('dialog',{name:'Negative SLA',exact:true});
+  await expect(detail.getByRole('cell',{name:rows[1]['Order Number'],exact:true})).toBeVisible();
+  await expect(detail.getByRole('cell',{name:rows[0]['Order Number'],exact:true})).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(comparison.getByRole('button',{name:'Clear Report',exact:true})).toHaveCount(0);
+  await expect(comparison.getByRole('link',{name:'Download Excel',exact:true})).toHaveCount(0);
 });

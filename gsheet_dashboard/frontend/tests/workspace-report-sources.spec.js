@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {workspaceFixture} from './workspace-fixture.js';
+import {openProductionReport, workspaceFixture} from './workspace-fixture.js';
 
 async function setup(page) {
   const fixture=workspaceFixture(3);
@@ -23,19 +23,20 @@ async function setup(page) {
 
 test('daily and monthly reports require imported report mode',async({page})=>{
   await setup(page);
-  for(const section of ['Daily Orders','Monthly Orders']){
-    await page.getByRole('button',{name:section,exact:true}).click();
-    await expect(page.getByText('Daily Orders and Monthly Orders are available in Import Excel report.',{exact:false})).toBeVisible();
-    await expect(page.locator('.daily-orders')).toHaveCount(0);
+  for(const section of ['Daily Orders','Monthly Orders','SLA Compare']){
+    await expect(page.getByRole('button',{name:section,exact:true})).toHaveCount(0);
   }
   await page.getByRole('button',{name:'Import Excel report',exact:true}).click();
-  await expect(page.getByText('Daily Orders and Monthly Orders are available in Import Excel report.',{exact:false})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Daily Orders',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Monthly Orders',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Monthly production orders',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Tracker report',exact:true}).click();
+  await expect(page.locator('.workspace')).toHaveAttribute('data-view','sla');
 });
 
 test('every sidebar workspace has a link to the configured Google Sheet',async({page})=>{
   await setup(page);
-  for(const section of ['Daily Orders','Monthly Orders','SLA Status','SLA Compare','Capacity Report','Changes','Captures']){
+  for(const section of ['SLA Status','Capacity Report','Changes','Captures']){
     await page.getByRole('button',{name:section,exact:true}).click();
     const link=page.locator('.workspace-context').getByRole('link',{name:'Google Sheet'});
     await expect(link).toHaveAttribute('href','https://docs.google.com/spreadsheets/d/test-workbook/edit');
@@ -45,9 +46,9 @@ test('every sidebar workspace has a link to the configured Google Sheet',async({
 
 test('SLA Compare accepts dropped report files and rejects other extensions',async({page})=>{
   const uploads=await setup(page);
-  await page.getByRole('button',{name:'SLA Compare',exact:true}).click();
+  await page.getByRole('button',{name:'Saved comparison',exact:true}).click();
   await expect(page.getByText('No Production Report Uploaded')).toBeVisible();
-  const workspace=page.getByRole('region',{name:'SLA Compare Workspace'});
+  const workspace=page.getByRole('region',{name:'Production comparison'});
   const transfer=await page.evaluateHandle(()=>{
     const value=new DataTransfer();
     value.items.add(new File(['Order Number,Status\n1,Cancelled'],'production.csv',{type:'text/csv'}));
@@ -74,7 +75,7 @@ test('activity panel stays minimized across pages and shows report loading',asyn
   await expect(toggle).toHaveAttribute('aria-expanded','false');
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-expanded','true');
-  await page.getByRole('button',{name:'Monthly Orders',exact:true}).click();
+  await page.getByRole('button',{name:'Captures',exact:true}).click();
   await expect(toggle).toHaveAttribute('aria-expanded','true');
   await toggle.click();
   let release;
@@ -114,4 +115,77 @@ test('modern navigation provides settings, theme switch and a capture card archi
   await expect(page.getByRole('heading',{name:'Saved capture',exact:true}).first()).toBeVisible();
   await page.getByRole('button',{name:'Settings',exact:true}).click();
   await expect(page.getByRole('dialog',{name:'Connections & settings'})).toBeVisible();
+});
+
+test('Refresh reads the workbook path against the selected queue each time',async({page})=>{
+  const fixture=workspaceFixture(4), requests=[], productionChecks=[];
+  await page.route('**/api/**',async route=>{
+    const request=route.request(), url=new URL(request.url());
+    let body=fixture.response(url.pathname);
+    if(url.pathname==='/api/sla-status')body={...body,preview_id:31,preview_name:'preview31',previews:fixture.previews};
+    if(url.pathname==='/api/production-report')body={folder:'C:\\Previous',previews:fixture.previews,selected_preview_id:31};
+    if(url.pathname==='/api/production-report/check'){
+      const payload=request.postDataJSON();
+      productionChecks.push(payload);
+      if(productionChecks.length===1){
+        return route.fulfill({status:400,json:{error:'Enter an existing absolute folder path on the computer running Tv Tracker.'}});
+      }
+      body={export_options_version:1,export_options:payload.export_options,unresolved:[],columns:fixture.columns,
+        workbook_columns:['Order Number','Status','SLA Category','Workbook Status'],
+        rows:[{'Order Number':'TV-55',Status:'SearchFix','SLA Category':'Today SLA','Workbook Status':'QC in Progress'}],
+        reports:[{kind:'report',name:'TV Search Production Report.xlsx',missing:0,orders:[],status_changed:0}]};
+    }
+    if(url.pathname==='/api/sla-compare'){
+      requests.push([url.searchParams.get('preview_id'),request.postDataJSON().report_path]);
+      body={has_production:true,selected_preview_id:31,source_files:'TV Search Production Report '+requests.length+'.xlsx',
+        orders:[],metrics:{matched:0},transitions:[],sla_summary:{rows:[],totals:{}}};
+    }
+    await route.fulfill({json:body});
+  });
+  await page.goto('/');
+  const path='\\\\report-share\\Production\\TV Search Production Report.xlsx';
+  await page.getByLabel('TV Search Production Report',{exact:true}).fill('"' + path + '"');
+  for(const n of [1,2]){
+    await page.getByRole('button',{name:'Refresh',exact:true}).click();
+    await expect(page.getByText('TV Search Production Report '+n+'.xlsx',{exact:true})).toBeVisible();
+  }
+  expect(requests).toEqual([['31',path],['31',path]]);
+  await page.getByRole('button',{name:'Back to queue'}).click();
+  await expect(page.getByRole('table',{name:'SLA status summary',exact:true})).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel('TV Search Production Report',{exact:true})).toHaveValue(path);
+  await openProductionReport(page);
+  await expect(page.getByLabel('Production report path',{exact:true})).toHaveValue(path);
+  await page.getByRole('button',{name:'Check folder & orders',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('older folder-only Production Report');
+  await page.getByRole('button',{name:'Check folder & orders',exact:true}).click();
+  await expect(page.getByText('TV Search Production Report.xlsx',{exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Workbook orders with SLA Status'})).toHaveCount(0);
+  await expect(page.locator('.production-report').getByRole('table')).toHaveCount(0);
+  const orderSearch=page.getByRole('textbox',{name:'Search Production Report orders'});
+  await orderSearch.fill('TV-55');
+  const order=page.getByRole('row').filter({has:page.getByRole('cell',{name:'TV-55',exact:true})});
+  await expect(order.getByRole('cell',{name:'SearchFix',exact:true})).toBeVisible();
+  await expect(order.getByRole('cell',{name:'QC in Progress',exact:true})).toBeVisible();
+  await orderSearch.clear();
+  const summary=page.locator('.production-report-files > article');
+  for (const [width,columns] of [[1440,4],[1024,2],[430,1]]) {
+    await page.setViewportSize({width,height:1000});
+    await expect.poll(async () => {
+      const report=await page.locator('.production-report').boundingBox();
+      const panel=await summary.boundingBox();
+      return Math.abs(report.width-panel.width);
+    }).toBeLessThan(1);
+    await expect.poll(() => summary.locator('.production-order-actions').evaluate(grid =>
+      getComputedStyle(grid).gridTemplateColumns.split(' ').length
+    )).toBe(columns);
+  }
+  await page.setViewportSize({width:1440,height:1000});
+  expect(productionChecks[1]).toMatchObject({folder:path,shared_report_path:true,preview_id:31});
+  await page.getByRole('button',{name:'SLA Status',exact:true}).click();
+  await page.getByRole('button',{name:'Remove saved report path'}).click();
+  await page.reload();
+  await expect(page.getByLabel('TV Search Production Report',{exact:true})).toHaveValue('');
+  await openProductionReport(page);
+  await expect(page.getByLabel('Production report path',{exact:true})).toHaveValue('C:\\Previous');
 });

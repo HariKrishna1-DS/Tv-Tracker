@@ -66,7 +66,7 @@ for(const theme of ['light','dark'])test(`workspace appearance is consistent in 
   });
   await page.goto('/');
   await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
-  for(const [title,view] of [['Daily Orders','daily'],['Monthly Orders','monthly'],['SLA Status','sla'],['SLA Compare','slaCompare'],['Capacity Report','capacity'],['Changes','changes'],['Captures','captures']]){
+  for(const [title,view] of [['Daily Orders','daily'],['Monthly Orders','monthly'],['SLA Status','sla'],['Capacity Report','capacity'],['Changes','changes'],['Captures','captures']]){
     await page.getByRole('button',{name:title,exact:true}).click();
     await expect(page.locator('.workspace')).toHaveAttribute('data-view',view);
     await expect(page.locator('.workspace-loading')).toHaveCount(0);

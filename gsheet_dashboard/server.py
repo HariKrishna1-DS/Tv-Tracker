@@ -140,12 +140,21 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
     cancel_capture = threading.Event()
     sheet_sync_enabled = False
 
+    def google_configured():
+        return bool(SPREADSHEET_ID and os.environ.get('GOOGLE_SERVICE_ACCOUNT_JSON'))
+
+    def titlevision_configured():
+        return bool(os.environ.get('DATATRACE_USERNAME') and os.environ.get('DATATRACE_PASSWORD'))
+
     @app.route('/api/sheet-sync', methods=['GET', 'POST'])
     def sheet_sync_setting():
         nonlocal sheet_sync_enabled
         from flask import request, jsonify
         if request.method == 'POST':
-            sheet_sync_enabled = (request.get_json(silent=True) or {}).get('enabled') is True
+            enabled = (request.get_json(silent=True) or {}).get('enabled') is True
+            if enabled and desktop_mode and not google_configured():
+                return jsonify(error='Save a spreadsheet URL and service-account JSON key to turn on Sheet Sync.'), 409
+            sheet_sync_enabled = enabled
         return jsonify(enabled=sheet_sync_enabled)
 
     @app.before_request
@@ -490,12 +499,14 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
             except Exception as exc:
                 app.logger.exception('Could not recover latest preview from Google Sheets')
                 if required:
-                    if desktop_mode and not (SPREADSHEET_ID and os.environ.get('GOOGLE_SERVICE_ACCOUNT_JSON')):
-                        raise RuntimeError('Open Connections & settings, enter your spreadsheet URL, import the service-account JSON key, and Save settings. Sharing the Sheet alone does not configure this app.') from exc
                     detail = (str(exc) if isinstance(exc, RuntimeError) else
                               f'Cloud preview history could not be read ({type(exc).__name__}).')
                     raise RuntimeError(f'Could not recover existing preview numbers from Google Sheets. {detail} '
                                        'No new capture was created.') from exc
+
+    def recover_capture_history():
+        if not desktop_mode or google_configured():
+            recover_latest_preview(required=True)
 
     def load_schedule():
         nonlocal cloud_schedule_loaded
@@ -718,7 +729,7 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
             operation_id = None
             try:
                 operation_id = journal.begin('scheduled_capture')
-                recover_latest_preview(required=True)
+                recover_capture_history()
                 prior_ids = {item['id'] for item in store.list()}
                 def progress(result):
                     with state_lock:
@@ -835,7 +846,8 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
                        daily_completed_ids=daily_completed_ids,
                        pending_sync=store.pending_count(), **store.reset_status(),
                        capabilities={'status_rules': True, 'automatic_statuses': True, 'desktop': desktop_mode,
-                                     'google_configured': bool(SPREADSHEET_ID and os.environ.get('GOOGLE_SERVICE_ACCOUNT_JSON'))})
+                                     'google_configured': google_configured(),
+                                     'titlevision_configured': titlevision_configured()})
 
     @app.get('/api/remaining-products')
     def get_remaining_products():
@@ -1074,7 +1086,7 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
 
     def production_snapshot(force=False, known_revision=None, tracker_only=False):
         from report_workspace import imported_snapshot
-        can_reconcile = not desktop_mode or bool(SPREADSHEET_ID and os.environ.get('GOOGLE_SERVICE_ACCOUNT_JSON'))
+        can_reconcile = not desktop_mode or google_configured()
         if not tracker_only and can_reconcile and app.extensions.get('refresh_imported_reports'):
             app.extensions['refresh_imported_reports']()
         settings = report_workspace.read()
@@ -1162,6 +1174,8 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
         if not gate.acquire(blocking=False):
             return jsonify(error='Wait for the current capture or sync to finish before testing the connection.'), 409
         try:
+            if not google_configured():
+                return jsonify(error='Open Connections & settings, enter your spreadsheet URL, import the service-account JSON key, and save settings.'), 502
             recover_latest_preview(required=True)
             result = production_snapshot(force=True)
             if result.get('offline'):
@@ -1203,7 +1217,7 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
                 if not owns_gate:
                     raise RuntimeError('Application stopped before extraction could start.')
                 operation_id = journal.begin('capture')
-                recover_latest_preview(required=True)
+                recover_capture_history()
                 prior_ids = {item['id'] for item in store.list()}
                 with import_lock:
                     result = runner(on_progress=progress)
@@ -1505,7 +1519,7 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
                     raise ValueError('Only CSV and XLSX files are supported.')
             except Exception as exc:
                 raise ValueError('Cannot read this file. Use a valid UTF-8 CSV or XLSX workbook with headers.') from exc
-            can_sync = not desktop_mode or bool(SPREADSHEET_ID and os.environ.get('GOOGLE_SERVICE_ACCOUNT_JSON'))
+            can_sync = not desktop_mode or google_configured()
             if can_sync:
                 recover_latest_preview(required=True)
             saved = store.save(frame, source=Path(upload.filename).name)
@@ -1681,7 +1695,9 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
         def schedule_loop():
             while not scheduler_stop.wait(15):
                 try:
-                    if desktop_mode and not (SPREADSHEET_ID and os.environ.get('GOOGLE_SERVICE_ACCOUNT_JSON')):
+                    if desktop_mode and not google_configured():
+                        if titlevision_configured():
+                            schedule_tick()
                         continue
                     recover_latest_preview()
                     app.extensions['refresh_imported_reports']()

@@ -11,11 +11,11 @@ Tv Tracker runs the existing production workspace as a Windows desktop applicati
 
 ## First connection
 
-1. Select **Connect your workspace**, the settings icon, or press **Ctrl+,**.
-2. Enter the Google spreadsheet URL or ID and the exact names of the two production tracker tabs. Defaults use stable tracker names without a month suffix. The exact shipped September aliases are migrated during sync; custom tab names remain unchanged.
-3. Import a Google service-account JSON key. Enable the Google Sheets API in that Google Cloud project and share the spreadsheet with the displayed account email as **Editor**.
-4. Enter your TitleVision username, password, and queue URL. The queue must use `https://tv.datatracetitle.com`.
-5. Save settings. The local engine restarts automatically. Reopen settings and use **Test saved Google Sheets connection**.
+1. Select **Set up TitleVision**, the settings icon, or press **Ctrl+,**.
+2. Enter your TitleVision username and password. Use the prefilled queue URL or set your own on `https://tv.datatracetitle.com`.
+3. Save settings. When the workspace reopens, select **Extract Queue** and find the result under **Captures**.
+
+For optional Google Sheets sync, enter the spreadsheet URL or ID and the production tracker tab names. Enable the Google Sheets API in the service account's Google Cloud project, upload its JSON key, and share the spreadsheet with the displayed account email as **Editor**. Save settings, reopen the dialog, and select **Test saved Google Sheets connection**.
 
 The password and service-account JSON are encrypted with Windows DPAPI through Electron safeStorage. Settings reads expose credential-presence indicators and the service-account email, never the saved password or private key. These files belong to the Windows account that created them; do not copy the encrypted vault to another computer as a credential migration method. DPAPI protects against other Windows accounts; other software running as the same user remains within the local trust boundary.
 
@@ -32,7 +32,7 @@ The password and service-account JSON are encrypted with Windows DPAPI through E
 
 Internet is required for extraction and Google Sheets operations. Previously saved captures and production copies remain readable without it. The application does not solve portal CAPTCHA or MFA automatically; normal portal access is still required.
 
-Each Windows user has a separate Tv Tracker profile and must save that user's spreadsheet URL and service-account JSON key in Connections & settings. Share that exact spreadsheet with the `client_email` from the imported key as Editor, and enable the Google Sheets API in the key's Google Cloud project. An enabled key alone does not grant spreadsheet access. After saving, use **Test saved Google Sheets connection**; the app reports Google's 403 reason when access is denied. Imported Excel rows remain local until the report publication status says Google Sheets updated.
+Each Windows user has a separate Tv Tracker profile. Users who sync to Google Sheets save the spreadsheet URL and service-account JSON key in their own profile. The connection test reports Google's 403 reason when access is denied. Imported Excel rows remain local until the report publication status says Google Sheets updated.
 
 ## Scheduling and closing
 
