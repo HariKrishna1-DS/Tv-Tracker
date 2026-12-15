@@ -1,7 +1,7 @@
 import {exportHistory} from './lib/history-csv.js';
 import { etaFields, resolveETA, traceETA } from './lib/eta.js';
 import { readExcelFile } from './lib/excel-client.js';
-import { queueEtaTime, REASONS, COMMENT as GROUND_COMMENT, COMMENT_NOTE_LIMIT, dateText, commentFor, commentSelection, reviewComment, savedUpdate, groundTarget, csv, currentPlan } from './lib/rules.js';
+import { queueEtaTime, REASONS, COMMENT as GROUND_COMMENT, COMMENT_NOTE_LIMIT, dateText, commentFor, commentSelection, reviewComment, reviewETA, savedUpdate, groundTarget, csv, currentPlan } from './lib/rules.js';
 import { classifyTaskStatus } from './lib/status.js';
 import { BUILD, UPDATE_REQUIRED, createRuntimeClient } from './lib/runtime-client.js';
 import { createPreviewWorkbook, encodeWorkbook, setWorkbookValues, validateWorkbook, validateExcelComment } from './lib/excel.js';
@@ -11,6 +11,7 @@ import { updateOrigin } from './lib/updates.js';
 import { updateNotice } from './lib/update-presentation.js';
 import { panelContext, restorePanelContext } from './lib/panel-context.js';
 import { validETAObservation } from './lib/eta-result.js';
+import { needsVerification, productOutcome, OUTCOME_LABELS, scanReportRows, retryableRunRecords } from './lib/workspace-results.js';
 const $ = id => document.getElementById(id);
 const runtime = {
   getManifest: () => ({version: BUILD}),
@@ -41,14 +42,16 @@ const commentDrafts = new Map();
 const savedHistoryLookups = new Map();
 let detailRequest = 0;
 let discardResolve = null, discardSnapshot = null, resetApprovalRevision = null, resetApproved = false, updateComposer = null, workspacePending = false;
-let excelPending = false, excelReview = null, demoExcelModel = null, excelImportBlocked = false, batchReport = false, excelSessionSnapshot = '';
+let excelPending = false, excelReview = null, demoExcelModel = null, excelImportBlocked = false, excelSessionSnapshot = '';
+let draftOnly = false, reportPage = 0, reportExpanded = '', downloadingReport = false;
+let confirmRetry = null;
 let inlineDraft = null, manualPreparing = '';
 let renderedExpirySnapshot = '';
 let savedPanelContext = null, panelContextLoaded = false, panelContextSignature = '', panelContextWrites = Promise.resolve();
 function rememberPanelContext() {
   if (!panelContextLoaded || !runtime || upgradeInfo) return;
   const context = panelContext(state, { selected, filter: $('filter').value, search: $('search').value,
-    view, review: $('batch-dialog').open, batch: batchIds() }, BUILD);
+    view, review: $('batch-dialog').open && !draftOnly, batch: batchIds() }, BUILD);
   if (!context) return;
   const signature = JSON.stringify(context);
   if (signature === panelContextSignature) return;
@@ -179,6 +182,9 @@ function accept(next) {
     pageIndex = 0;
     $('search').value = '';
     $('filter').value = 'Proposed';
+    $('report-search').value = '';
+    $('report-filter').value = 'all';
+    reportPage = 0; reportExpanded = '';
     if (inlineDraft) { inlineDraft = null; toast('The preview changed. Your unfinished inline edit was not submitted.'); }
     if (!switching && previousPreview && !resetApproved && [...commentDrafts.values()].some(d => d.dirty)) toast('The preview changed. Earlier comment drafts were not submitted.');
     commentDrafts.clear(); savedHistoryLookups.clear(); resetApproved = false; resetApprovalRevision = null; selected.clear(); previousPreview = state.previewId; if ($('batch-dialog').open) $('batch-dialog').close(); if ($('detail-dialog').open) $('detail-dialog').close();
@@ -216,6 +222,7 @@ function accept(next) {
     $('search').value = returning.search;
   }
   previousRevision = state.revision; render();
+  if (finished && view === 'history') void action(loadHistory);
   // Refresh the existing local status feed immediately on a cached switch.
   // This never starts another TitleVision scan.
   if (switching || finished) void parent.desktop?.refreshEtaProgress?.().catch(() => {});
@@ -224,10 +231,17 @@ function accept(next) {
   if ($('detail-dialog').open && !commentDrafts.get(draftKey(detailId))?.dirty && (finished || state.rows.find(r => r.id === detailId)?.status !== 'Proposed')) showDetail(detailId);
   if (finished && view === 'history') action(loadHistory);
 }
-const pendingVerification = update => !!(update?.queuePending || update?.verificationPending);
+const pendingVerification = needsVerification;
 function savedLabel(update) { return update?.eta_state === 'deadline_mismatch' ? 'Review TitleVision date/time' : update?.verificationPending ? 'Saved · needs verification' : update?.eta_state === 'manager_review_required' ? 'Manager approval required' : update?.eta_state === 'queue_date_missing' ? 'Queue ETA date missing' : update?.queuePending ? 'Saved · queue pending' : 'Saved and verified'; }
 function productLabel(row) { return `${row.order.number}, ${row.plan?.workflow?.product || row.order.product}${row.order.arrival ? ', arrival ' + row.order.arrival : ''}`; }
-function badge(status, update) { return el('span', { class: 'status ' + (['Saved', 'saved'].includes(status) && pendingVerification(update) ? 'needs-review' : status.toLowerCase().replaceAll(' ', '-')), text: ['Saved', 'saved'].includes(status) && pendingVerification(update) ? savedLabel(update) : status === 'not_submitted' ? 'No save sent' : status === 'Needs review' ? 'Needs attention' : status }); }
+function badge(status, update) {
+  const saved = ['Saved', 'saved'].includes(status);
+  const label = saved ? pendingVerification(update) ? savedLabel(update)
+    : update?.eta_state === 'queue_confirmed' ? 'Verified in TitleVision' : 'Saved in History'
+    : ({'Already updated': 'ETA on file', Proposed: 'Ready', uncertain: 'Needs verification',
+      submitting: 'Needs verification', not_submitted: 'No save sent'})[status] || status;
+  return el('span', {class:'status '+(saved && pendingVerification(update) ? 'needs-review' : status.toLowerCase().replaceAll(' ', '-')), text:label});
+}
 function resultBadge(row) {
   const group = resultGroup(row);
   if (group === 'uncertain' && row.saved_update && pendingVerification(row.saved_update)) return badge('Saved', row.saved_update);
@@ -246,7 +260,8 @@ function rowSummary(row) {
 function empty(title, description) { return el('div', { class: 'empty-state' }, el('strong', { text: title }), description); }
 function emptyOrders() {
   if ($('filter').value === 'Saved' && !rowsForFilter('Saved').length) return empty('No verified updates in this preview', state.runLog ? 'Read Product outcomes & run report for the retained run, or open History. Unconfirmed saves have their own filter.' : 'Verified products appear here after approval and site confirmation. Unconfirmed saves have their own filter.');
-  if ($('search').value.trim() || $('filter').value !== 'actionable' || state.busy || !state.stats) return empty('Nothing in this view', 'Choose All checked orders to see the scan results.');
+  if ($('filter').value === 'Needs review' && !rowsForFilter('Needs review').length) return empty('No products need review', 'Choose Ready to see drafts or All scanned products to see the full queue.');
+  if ($('search').value.trim() || $('filter').value !== 'actionable' || state.busy || !state.stats) return empty('No matching products', 'Clear the search or choose another filter.');
   const checked = candidates(), covered = checked.filter(row => row.status === 'Already updated'), updated = rowsForFilter('Saved').length;
   if (updated && !rowsForFilter('actionable').length) {
     return el('div', { class: 'empty-state' }, el('strong', { text: 'All prepared updates are complete' }), el('p', { text: `${updated} ${updated === 1 ? 'product was' : 'products were'} saved and verified. View Updated for the confirmed deadlines and comments.` }), el('button', { class: 'text-button', text: 'View updated products →', onclick: () => chooseResult('Saved') }));
@@ -266,20 +281,12 @@ function candidates() { return state.rows.filter(r => r.candidate !== false || r
 function expiredPlan(row) { return row?.status === 'Proposed' && !!row.plan && !currentPlan(row.plan); }
 function expirySnapshot() { return state.rows.filter(expiredPlan).map(row => row.id).sort().join('|'); }
 function readyRow(row) { return row?.status === 'Proposed' && !!row.plan && currentPlan(row.plan) && !row.pending_key && !row.status_count_only; }
-function resultGroup(row) {
-  const outcome = row.run_result && classifyRunOutcome(row.run_result);
-  if (outcome === 'uncertain' || row.pending_key || row.status === 'Saved' && pendingVerification(row.saved_update)) return 'uncertain';
-  if (outcome === 'failed') return 'failed';
-  if (row.status === 'Saved') return 'Saved';
-  if (needsAttention(row)) return 'Needs review';
-  if (readyRow(row)) return 'Proposed';
-  return 'skipped';
-}
+const resultGroup = row => productOutcome(row);
 function rowsForFilter(filter) {
   const statusKey = row => row.task_status_group || classifyTaskStatus(row.order.task_status).key;
   // Every counter uses this same predicate as its destination list. Trigger and
   // task-status groups are breakdowns; the result groups are disjoint.
-  return state.rows.filter(row => filter === 'all' ||
+  return state.rows.filter(row => filter === 'all' || filter === 'selected' && selected.has(row.id) ||
     filter === 'blank' && !String(row.order.eta_comment || '').trim() ||
     filter === 'overdue' && row.trigger === 'overdue' ||
     filter === 'soon' && row.trigger === 'soon' ||
@@ -330,8 +337,9 @@ function renderStatusBreakdown() {
   const readyRows = rowsForFilter('Proposed');
   const timing = key => readyRows.filter(row => row.trigger === key).length;
   const metrics = [
-    ['all', 'Scanned', 'count-all'], ['Proposed', 'Ready to update', 'count-proposed'],
-    ['Needs review', 'Needs review', 'count-review'], ['skipped', 'Excluded', 'count-skipped']
+    ['Proposed', 'Ready', 'count-proposed'], ['Needs review', 'Needs review', 'count-review'],
+    ['current', 'ETA on file', 'count-current'], ['Saved', 'Verified', 'count-verified'],
+    ['skipped', 'Excluded', 'count-skipped'],
   ];
   const strip = el('div', {class:'metrics'}, metrics.map(([key,label,id]) => {
     const count = rowsForFilter(key).length;
@@ -342,9 +350,9 @@ function renderStatusBreakdown() {
       key === 'Proposed' && timingText ? el('small',{text:timingText}) : null));
   }));
   $('status-breakdown').replaceChildren(strip);
-  const more = ['Saved','failed','uncertain'].filter(key => rowsForFilter(key).length);
+  const more = ['failed','uncertain'].filter(key => rowsForFilter(key).length);
   if (more.length) $('status-breakdown').append(el('div',{class:'outcomes'}, more.map(key =>
-    choose(key, {Saved:'Verified',failed:'Failed',uncertain:'Unconfirmed'}[key]))));
+    choose(key, OUTCOME_LABELS[key]))));
   $('status-details').replaceChildren(details, el('p',{class:'micro',text:
     (state.stats.opened || 0) + ' product pages opened · ' + suspended + ' Workflow Suspended · duplicates counted once'}));
   restoreFocus();
@@ -386,8 +394,8 @@ function renderRun() {
     if (currentRun && rowsForFilter('Saved').length) primaryControls.append(button('View updated products', async () => chooseResult('Saved')));
     if (currentRun && rowsForFilter('failed').length) primaryControls.append(button('View failed products', async () => chooseResult('failed')));
     if (currentRun && rowsForFilter('uncertain').length) primaryControls.append(button('View unconfirmed saves', async () => chooseResult('uncertain')));
-    if (failed && state.writesEnabled && state.previewId) controls.append(button('Retry after checking results', async () => accept(await api('retry-run', {runId:run.id,confirmed:true}))));
-    if (remaining && state.writesEnabled && state.previewId) primaryControls.append(button('Continue pending', async () => accept(await api('retry-run', {runId:run.id,confirmed:true,pending:true}))));
+    if (currentRun && state.writesEnabled && retryableRunRecords(run, false).length) controls.append(button('Review failed sends', () => showRetry(run, false)));
+    if (currentRun && state.writesEnabled && retryableRunRecords(run, true).length) primaryControls.append(button('Review remaining products', () => showRetry(run, true)));
     if (attention) controls.append(button('Copy orders needing attention', async () => { await navigator.clipboard.writeText([...new Set(rows.filter(r=>['failed','uncertain'].includes(classifyRunOutcome(r))).map(r=>r.orderNo))].join('\n')); toast('Order numbers needing attention copied.'); }));
     controls.append(button('Download run report', async () => download(`Pace_Run_${new Date(run.started).toISOString().slice(0,10)}.csv`, csv([['Order No','Product Type','Status','Reason','Attempts','Step'], ...rows.map(r=>[r.orderNo,r.product,runOutcome(r),r.reason,r.attempts,r.step])]), 'text/csv')));
   }
@@ -396,7 +404,8 @@ function renderRun() {
     r.saved_update?.eta_observation ? el('details', {}, el('summary', { text: 'Review date & time' }), siteETAComparison(r.saved_update.eta_observation, r.saved_update.eta)) : null,
     runNeedsCheck(r) && r.pendingKey ? recheckButton(r.pendingKey) : null));
   const priorDetails = root.querySelector('.run-details'), sameRun = root.dataset.runId === run.id;
-  const open = sameRun && priorDetails ? priorDetails.open || !state.busy && root.dataset.busy === 'true' : !state.busy;
+  const open = sameRun && priorDetails ? priorDetails.open : false;
+  root.classList.toggle('has-active-run', state.busy || !!attention);
   const details = el('details', { class:'run-details', open }, el('summary', { text:'Product outcomes & run report' }), !state.busy && !currentRun ? el('p', { class: 'micro', text: 'These retained run results belong to an earlier review. Read each product below or open History. The dropdown filters apply to the current preview.' }) : null, el('p',{class:'micro run-timing',text:`Elapsed ${duration(elapsed)}${estimate!==null?' · About '+duration(estimate)+' remaining':''}`}),el('label',{class:'run-filter'},el('input',{type:'checkbox',checked:failedRunOnly,onchange:e=>{failedRunOnly=e.target.checked;renderRun();}}),'Show needs attention only'),list,controls);
   root.dataset.runId = run.id;
   root.dataset.busy = String(!!state.busy);
@@ -405,8 +414,7 @@ function renderRun() {
 }
 function excelReady() { return checkComplete(); }
 function checkComplete() { return !!state.stats && !!state.previewId && state.phase === 'ready' && !state.busy; }
-function reportRows() { return state.rows.filter(row => row.candidate || row.plan?.action === 'correction' || row.red_timer || row.status_count_only || needsAttention(row) || ['Saved', 'Skipped'].includes(row.status) || mode === 'ground' && row.trigger === 'initial'); }
-function reportCurrent() { return batchReport && checkComplete() && batchPreview === state.previewId && batchRevision === state.revision; }
+function reportRows() { return scanReportRows(state.rows); }
 function batchIds() { return batchApproved.map(row => row.id).sort(); }
 function pendingExcel() { return !!excelReview || excelImportBlocked; }
 function sameScope(left, right) { return Array.isArray(left) && Array.isArray(right) && JSON.stringify([...left].sort()) === JSON.stringify([...right].sort()); }
@@ -427,7 +435,7 @@ function restoreExcelSession(next, force = false) {
   if (session.previewId !== next.previewId || session.revision !== next.revision || !Array.isArray(session.scopeIds) || !session.scopeIds.every(id => next.rows.some(row => row.id === id && readyRow(row)))) return false;
   if (session.previewId === batchPreview && session.revision === batchRevision && sameScope(session.scopeIds, batchIds()) && !!session.blocked === excelImportBlocked && (session.review?.reviewId || '') === (excelReview?.reviewId || '')) return false;
   excelReview = session.review || null; excelImportBlocked = !!session.blocked;
-  batchPreview = session.previewId; batchRevision = session.revision; batchApproved = session.scopeIds.map(id => ({ id })); batchReport = false;
+  batchPreview = session.previewId; batchRevision = session.revision; batchApproved = session.scopeIds.map(id => ({ id }));
   selected = new Set(session.scopeIds); $('approval').checked = false;
   if (excelImportBlocked) showExcelErrors(['The previous upload was not approved. Upload a corrected file, or explicitly choose Use original drafts.']);
   else $('excel-feedback').hidden = true;
@@ -444,33 +452,41 @@ function batchCurrent() {
   return ['ready', 'stopped'].includes(state.phase) && batchPreview === state.previewId && batchRevision === state.revision && batchApproved.length > 0 && batchApproved.every(item => state.rows.some(row => row.id === item.id && readyRow(row)));
 }
 function renderExcel() {
-  const current = batchCurrent(), report = reportCurrent(), available = (excelReady() && current || report) && $('batch-dialog').open;
+  const current = batchCurrent(), available = !draftOnly && excelReady() && current && $('batch-dialog').open;
   $('excel-toolbar').hidden = !available;
-  $('batch-time-controls').hidden = !available || batchReport;
+  $('batch-time-controls').hidden = !available;
   $('batch-time-controls').querySelectorAll('input,button').forEach(c => { c.disabled = excelPending || !!inlineDraft || excelImportBlocked || !current; });
   for (const id of ['export-excel', 'upload-excel', 'excel-reset']) $(id).disabled = !available || excelPending || workspacePending || !!upgradeInfo || !!inlineDraft;
-  $('upload-excel').disabled ||= batchReport;
-  $('upload-excel').title = batchReport ? 'No selected ready updates. This download is a read-only scan report.' : '';
-  $('excel-toolbar').querySelector('p').textContent = batchReport ? 'Download the checked orders and reasons. Use the pencil to prepare a correction to a current comment.' : 'Edit a comment with the pencil, or download Excel, edit ETA Date, ETA Time and Comment, and upload. Nothing is submitted until you approve.';
-  $('approval').closest('label').hidden = batchReport;
-  $('apply').hidden = batchReport;
+  $('workbook-scope').textContent = batchIds().length + ' selected products. Edit ETA Date, ETA Time and Comment, then upload the same workbook.';
+  $('bulk-scope').textContent = 'Change the date or time for ' + batchIds().length + ' selected products.';
   $('export-excel').setAttribute('aria-busy', String(excelPending)); $('upload-excel').setAttribute('aria-busy', String(excelPending));
   // A local edit advances the worker revision before settleExcelAction
   // restores the corresponding review. Validate after the two agree.
-  if (!excelPending && $('batch-dialog').open && !current && !report) {
+  if (!excelPending && $('batch-dialog').open && !current) {
     const expired = batchApproved.some(item => state.rows.some(row => row.id === item.id && row.plan && !currentPlan(row.plan)));
     $('batch-error').textContent = expired ? 'These draft deadlines expired. Return to the workspace and run Preview orders again before reviewing or uploading comments.' : 'This preview changed. Return to the workspace and review the current orders. Download and upload a new file if you want to use Excel.';
     $('batch-error').hidden = false;
   }
   const reviewed = !excelReview || excelReview.previewId === batchPreview && excelReview.revision === batchRevision && sameScope(excelReview.scopeIds, batchIds());
-  const needsCorrection = batchApproved.some(item => state.rows.some(row => row.id === item.id && row.plan?.action === 'correction' && !excelReview?.entries.some(entry => entry.id === row.id && entry.changed)));
-  const blocked = state.demo || !state.writesEnabled || !current || !reviewed || excelImportBlocked || state.busy || excelPending || workspacePending || !!upgradeInfo || !!inlineDraft || needsCorrection;
+  const needsCorrection = batchApproved.some(item => state.rows.some(row => row.id === item.id && row.plan?.action === 'correction' &&
+    !row.plan.comment_review && !excelReview?.entries.some(entry => entry.id === row.id && entry.changed)));
+  const liveUpdatesOff = !state.demo && state.writesEnabled === false;
+  $('approval-note').textContent = state.demo ? 'Demo · No live changes' :
+    liveUpdatesOff ? 'Live updates are off. Run a fresh preview after saving.' :
+    !current ? 'Review the current preview before sending.' :
+    excelImportBlocked || !reviewed ? 'Resolve the Excel review before sending.' :
+    needsCorrection ? 'Change the current ETA or comment and save the draft before sending.' :
+    state.busy || excelPending || workspacePending ? 'Wait for the current operation to finish.' :
+    'Approval sends updates to TitleVision.';
+  $('review-live-settings').hidden = !liveUpdatesOff || !parent.desktop;
+  $('review-live-settings').disabled = state.busy || excelPending || workspacePending || !!inlineDraft;
+  const blocked = draftOnly || state.demo || !state.writesEnabled || !current || !reviewed || excelImportBlocked || state.busy || excelPending || workspacePending || !!upgradeInfo || !!inlineDraft || needsCorrection;
   $('approval').disabled = blocked;
   $('batch-dialog').classList.toggle('is-editing', !!inlineDraft);
   $('apply').disabled = blocked || !$('approval').checked;
-  $('excel-reset').hidden = batchReport || !excelReview && !excelImportBlocked;
+  $('excel-reset').hidden = draftOnly || !excelReview && !excelImportBlocked;
   $('batch-dialog').querySelectorAll('.close-dialog').forEach(button => { button.disabled = excelPending || !!inlineDraft; });
-  $('batch-dialog').querySelectorAll('.review-edit-button').forEach(button => { button.disabled = !!inlineDraft || excelPending || state.busy || workspacePending || !!upgradeInfo || (button.dataset.manual === 'true' ? state.demo || !reportCurrent() || pendingExcel() : !current || excelImportBlocked); });
+  $('batch-dialog').querySelectorAll('.review-edit-button').forEach(button => { button.disabled = !!inlineDraft || excelPending || state.busy || workspacePending || !!upgradeInfo || !current || excelImportBlocked; });
   syncInlineEditor();
 }
 function showExcelErrors(errors, title = 'The spreadsheet needs attention') {
@@ -499,15 +515,6 @@ async function excelAction(fn) {
   finally { settleExcelAction(); $('excel-progress').hidden = true; render(); }
 }
 async function exportExcel() {
-  if (batchReport) {
-    if (!reportCurrent()) throw new Error('This scan changed. Reopen Review & download to download the current results.');
-    const previewId = batchPreview, revision = batchRevision;
-    const model = state.demo ? createPreviewWorkbook({ ...state, readOnly: true }) : (await api('excel-export', { readOnly: true, previewId, revision })).model;
-    const bytes = await encodeWorkbook(model);
-    if (!reportCurrent() || state.previewId !== previewId || state.revision !== revision) throw new Error('The scan changed while downloading. Review the current results again.');
-    download(model.filename, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return;
-  }
   requireKeptCommentDrafts(); const previewId = batchPreview, revision = batchRevision, ids = batchIds(); assertExcelPreview(previewId, revision, ids);
   const model = state.demo ? demoReviewModel(ids) : (await api('excel-export', { ids, previewId, revision })).model;
   if (!sameScope(model.scopeIds, ids)) throw new Error('This download does not match the orders in your review. Close the review and try again.');
@@ -517,7 +524,6 @@ async function exportExcel() {
 }
 async function uploadExcel(file) {
   if (!file) return;
-  if (batchReport) throw new Error('This is a read-only scan report. Preview and select ready updates to download an editable workbook.');
   // An attempted upload replaces the previous approval, even when parsing fails locally.
   excelReview = null; excelImportBlocked = true; $('approval').checked = false; renderBatchRows(); renderExcel();
   const previewId = batchPreview, revision = batchRevision, ids = batchIds(); assertExcelPreview(previewId, revision, ids);
@@ -538,20 +544,26 @@ async function uploadExcel(file) {
   if (review.partial) showExcelErrors(review.errors, `${review.entries.length} valid updates ready; the rows below will not be submitted`);
 }
 function deadlineLabel(plan) { const eta = etaFields(plan.target); return `${eta.displayDate} · ${eta.label} Eastern`; }
+const productCount = count => count + (count === 1 ? ' product' : ' products');
 
+function openProductDraft(row) {
+  const kept = currentKeptSession(state);
+  if (pendingExcel() && !kept?.scopeIds.includes(row.id)) {
+    toast('Finish the open batch review before editing a separate product.');
+    return;
+  }
+  if ($('detail-dialog').open) $('detail-dialog').close();
+  if (kept?.scopeIds.includes(row.id)) showBatch(kept.scopeIds);
+  else showBatch([row.id], {singleDraft:true});
+  if ($('batch-dialog').open) beginInline(row.id);
+}
 function editButton(row, manual = false, fromGrid = false) {
-  const button = el('button', { type: 'button', class: 'icon-button review-edit-button', 'data-manual': String(manual), 'data-focus-key': 'review-edit:' + row.id, title: manual ? 'Edit the current ETA and comment' : 'Edit ETA date, time and comment', 'aria-label': `${manual ? 'Correct current ETA and comment for' : 'Edit ETA date, time and comment for'} ${productLabel(row)}`, onclick: () => {
+  const label = manual ? 'Prepare correction' : 'Edit draft';
+  return el('button', { type: 'button', class: 'text-button review-edit-button', 'data-manual': String(manual), 'data-focus-key': 'review-edit:' + row.id, text: label, 'aria-label': label + ' for ' + productLabel(row), onclick: () => {
     if (manual) return prepareManual(row);
-    if (fromGrid) {
-      selectionTouched = true;
-      if (!selected.has(row.id) && pendingExcel()) return toast('Finish the current selection before editing another product.');
-      selected.add(row.id); renderList(); renderFooter(); showBatch();
-      if (!$('batch-dialog').open) return;
-    }
+    if (fromGrid) return openProductDraft(row);
     beginInline(row.id);
   } });
-  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  icon.setAttribute('viewBox', '0 0 24 24'); icon.setAttribute('aria-hidden', 'true'); path.setAttribute('d', 'm16 3 5 5M4 15 16 3a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L9 20l-6 1z'); icon.append(path); button.append(icon); return button;
 }
 function beginInline(id) {
   if (inlineDraft || !batchCurrent() || excelPending || excelImportBlocked || workspacePending || upgradeInfo) return;
@@ -562,39 +574,40 @@ function beginInline(id) {
   inlineDraft.entry = value;
   inlineDraft.lastGenerated = comment;
   $('approval').checked = false; renderBatchRows(); renderExcel(); $('review-edit-comment')?.focus();
-  const editor = document.querySelector('.review-grid .editing');
-  editor?.previousElementSibling?.scrollIntoView({block:'nearest'});
-  editor?.scrollIntoView({block:'nearest'});
 }
 async function cancelInline() {
   if (!inlineDraft || inlineDraft.saving) return;
   const draft = inlineDraft, row = state.rows.find(row => row.id === draft.id);
-  if (row?.plan?.action === 'correction' && !excelReview && !draft.stale && state.previewId === draft.previewId && state.revision === draft.revision) {
+  if (row?.plan?.action === 'correction' && !row.plan.comment_review && !excelReview && !draft.stale && state.previewId === draft.previewId && state.revision === draft.revision) {
     draft.saving = true; excelPending = true; renderExcel();
     try {
       const next = await api('cancel-manual', { id: draft.id, previewId: draft.previewId, revision: draft.revision });
-      inlineDraft = null; excelPending = false; accept(next); selected.delete(draft.id); showBatch([]);
-      [...$('batch-list').querySelectorAll('.review-edit-button')].find(button => button.dataset.focusKey === 'review-edit:' + draft.id)?.focus({ preventScroll: true }); return;
+      inlineDraft = null; excelPending = false; accept(next); selected.delete(draft.id); $('batch-dialog').close();
+      renderFooter(); return;
     } catch (error) { draft.saving = false; draft.error = error.message || 'The correction could not be cancelled. Nothing was submitted.'; }
     finally { excelPending = false; renderExcel(); }
     return;
   }
-  const id = inlineDraft.id; inlineDraft = null; restoreExcelSession(state); renderBatchRows(); renderExcel();
+  const id = inlineDraft.id; inlineDraft = null;
+  if (draftOnly) { $('batch-dialog').close(); return; }
+  restoreExcelSession(state); renderBatchRows(); renderExcel();
   [...$('batch-list').querySelectorAll('.review-edit-button')].find(button => button.dataset.focusKey === 'review-edit:' + id)?.focus({ preventScroll: true });
 }
 function inlineEditor() {
   const textarea = el('textarea', { id: 'review-edit-comment', class: 'comment-note review-edit-text', rows: 3, maxLength: 1000, value: inlineDraft.text, 'aria-describedby': 'review-edit-help review-edit-count review-edit-error', oninput: event => { inlineDraft.text = event.target.value; inlineDraft.lastGenerated = null; inlineDraft.error = ''; syncInlineEditor(); } });
   const row = state.rows.find(row => row.id === inlineDraft.id), system = systemSLAChoice(row);
-  return el('div', { class: 'review-inline-editor' }, el('div', { class: 'eta-fields' }, ...['date', 'time'].map(type => el('label', { class: 'field-label', text: type === 'date' ? 'ETA date' : 'ETA time (ET)' }, el('input', { id: 'review-edit-' + type, type, value: inlineDraft[type], step: type === 'time' ? 60 : undefined, oninput: event => { inlineDraft[type] = event.target.value; inlineDraft.error = ''; syncInlineEditor(); } })))), row?.plan?.mode === 'ground' ? el('button', { id: 'review-use-system-sla', type: 'button', class: 'secondary compact', text: 'Use system SLA date · 5 PM', disabled: !system.fields, title: system.error || `Keep the system SLA date ${system.fields.displayDate} and use 5 PM Eastern. Review and Save edit before approval.`, onclick: () => {
+  return el('div', { class: 'review-inline-editor' }, el('div', {class:'draft-fields'},
+    el('h3',{text:'Edit ETA draft'}), el('p',{class:'muted',text:productLabel(row)}),
+    el('div', { class: 'eta-fields' }, ...['date', 'time'].map(type => el('label', { class: 'field-label', text: type === 'date' ? 'ETA date' : 'ETA time (ET)' }, el('input', { id: 'review-edit-' + type, type, value: inlineDraft[type], step: type === 'time' ? 60 : undefined, oninput: event => { inlineDraft[type] = event.target.value; inlineDraft.error = ''; syncInlineEditor(); } })))), row?.plan?.mode === 'ground' ? el('button', { id: 'review-use-system-sla', type: 'button', class: 'secondary compact', text: 'Use SLA date at 5 PM ET', disabled: !system.fields, title: system.error || `Use ${system.fields.displayDate} at 5 PM Eastern.`, onclick: () => {
     const choice = systemSLAChoice(state.rows.find(row => row.id === inlineDraft?.id));
     if (!inlineDraft || $('review-use-system-sla').disabled || !choice.fields) return;
     inlineDraft.date = choice.fields.date; inlineDraft.time = choice.fields.time; inlineDraft.error = '';
     $('review-edit-date').value = inlineDraft.date; $('review-edit-time').value = inlineDraft.time;
     syncInlineEditor(); $('review-edit-date').focus();
-  } }) : null, el('label', { class: 'field-label', htmlFor: 'review-edit-comment', text: 'ETA comment' }), textarea,
+  } }) : null, el('p', {id:'draft-sla-warning', class:'eta-warning', hidden:true}), el('label', { class: 'field-label', htmlFor: 'review-edit-comment', text: 'ETA comment' }), textarea,
     el('div', { class: 'review-edit-meta' }, el('span', { id: 'review-edit-help', class: 'micro', 'aria-live': 'polite', text: 'Saves to this review only.' }), el('span', { id: 'review-edit-count', class: 'micro', 'aria-live': 'polite' })),
-    el('p', { id: 'review-edit-error', class: 'composer-error', role: 'alert', hidden: true }),
-    el('div', { class: 'review-edit-actions' }, el('button', { type: 'button', id: 'review-edit-cancel', class: 'secondary compact', text: 'Cancel', onclick: cancelInline }), el('button', { type: 'button', id: 'review-edit-keep', class: 'primary compact', text: 'Save edit', onclick: keepInline })));
+    el('p', { id: 'review-edit-error', class: 'composer-error', role: 'alert', hidden: true })),
+    el('div', { class: 'review-edit-actions' }, el('button', { type: 'button', id: 'review-edit-cancel', class: 'secondary', text: 'Back to review', onclick: cancelInline }), el('button', { type: 'button', id: 'review-edit-keep', class: 'primary', text: 'Save draft', onclick: keepInline })));
 }
 function systemSLAChoice(row) {
   if (row?.plan?.mode !== 'ground') return {};
@@ -604,7 +617,7 @@ function systemSLAChoice(row) {
 function syncInlineEditor() {
   if (!inlineDraft || !$('review-edit-comment')) return;
   const stale = inlineDraft.stale || state.previewId !== inlineDraft.previewId || state.revision !== inlineDraft.revision || !sameScope(batchIds(), inlineDraft.ids) || (excelReview?.reviewId || null) !== inlineDraft.reviewId || !batchCurrent();
-  let validation = '', help = 'Saves to this review only.';
+  let validation = '', help = 'Saving keeps the draft for review.', warning = '';
   try {
     const { target } = resolveETA(inlineDraft.date, inlineDraft.time);
     if (target <= Date.now()) validation = 'Choose a future ETA.';
@@ -622,17 +635,22 @@ function syncInlineEditor() {
           ? 'Updated the date and time in the draft comment.' : 'Check any dates and times in your comment.';
       }
       const sla = exceededSLA(plan, target);
-      if (sla !== null) help = 'After SLA/NB (' + displayETA(sla) + ' ET). ' + help;
+      if (sla !== null) warning = 'Proposed ETA is after SLA/NB (' + displayETA(sla) + ' ET).'
+        + (withinSLAPromise(inlineDraft.text) ? ' The comment says “within SLA”. Check the promise before sending.' : '');
     }
   } catch (e) { validation = e.message; }
   validation ||= validateExcelComment(inlineDraft.text);
+  const changed = inlineDraft.text !== inlineDraft.original || inlineDraft.date !== inlineDraft.originalDate || inlineDraft.time !== inlineDraft.originalTime;
   $('review-edit-help').textContent = help;
+  $('draft-sla-warning').textContent = warning;
+  $('draft-sla-warning').hidden = !warning;
   const message = stale ? 'This review changed. Copy your text if needed, then cancel this edit and reopen the current review.' : inlineDraft.error || validation || '';
   $('review-edit-count').textContent = `${inlineDraft.text.length}/1,000`;
   $('review-edit-error').textContent = message; $('review-edit-error').hidden = !message;
   $('review-edit-comment').setAttribute('aria-invalid', String(!!validation)); $('review-edit-comment').readOnly = inlineDraft.saving || !!upgradeInfo;
-  $('review-edit-keep').disabled = stale || !!validation || (inlineDraft.text === inlineDraft.original && inlineDraft.date === inlineDraft.originalDate && inlineDraft.time === inlineDraft.originalTime) || inlineDraft.saving || state.busy || !!upgradeInfo;
-  $('review-edit-keep').textContent = inlineDraft.saving ? 'Saving…' : 'Save edit';
+  $('review-edit-keep').disabled = stale || !!validation || !changed || inlineDraft.saving || state.busy || !!upgradeInfo;
+  $('review-edit-keep').textContent = inlineDraft.saving ? 'Saving…' : 'Save draft';
+  $('review-edit-cancel').textContent = changed ? 'Discard edit' : draftOnly ? 'Back to ' + (view === 'report' ? 'report' : 'queue') : 'Back to review';
   $('review-edit-cancel').disabled = inlineDraft.saving;
   const systemButton = $('review-use-system-sla');
   if (systemButton) systemButton.disabled = stale || !systemSLAChoice(state.rows.find(row => row.id === inlineDraft.id)).fields || inlineDraft.saving || state.busy || !!upgradeInfo;
@@ -648,6 +666,19 @@ async function keepInline() {
   const draft = inlineDraft; draft.saving = true; excelPending = true; renderExcel();
   try {
     let next;
+    if (draftOnly) {
+      const { id, date, time, text, previewId, revision } = draft;
+      if (state.demo) {
+        const rows = state.rows.map(row => row.id === id ? { ...row,
+          plan: reviewETA(row.plan, {date,time,comment:text}, {reviewer:state.account, source:'manual'}) } : row);
+        next = { ...state, rows, revision: revision + 1 };
+      } else next = await api('draft-eta', {id, date, time, comment:text, previewId, revision});
+      inlineDraft = null; excelPending = false;
+      $('batch-dialog').close();
+      accept(next);
+      toast('Draft saved. Select the product when you’re ready to review it.');
+      return;
+    }
     if (state.demo) {
       const revision = state.revision, model = demoReviewModel(draft.ids, revision);
       setWorkbookValues(model, [{ id: draft.id, date: draft.date, time: draft.time, comment: draft.text }]);
@@ -665,53 +696,69 @@ async function keepInline() {
   finally { settleExcelAction(); renderExcel(); }
 }
 async function prepareManual(row) {
-  if (manualPreparing || inlineDraft || excelPending || !reportCurrent() || pendingExcel() || state.demo) return;
+  if (manualPreparing || inlineDraft || excelPending || !checkComplete() || state.demo) return;
+  if (pendingExcel()) return toast('Finish the open batch review before preparing a correction.');
   manualPreparing = row.id; excelPending = true; renderBatchRows(); renderExcel();
   try {
-    const next = await api('prepare-manual', { id: row.id, previewId: batchPreview, revision: batchRevision });
+    const next = await api('prepare-manual', { id: row.id, previewId: state.previewId, revision: state.revision });
     excelPending = false; accept(next);
     const prepared = state.rows.find(candidate => candidate.id === row.id);
     if (prepared?.status !== 'Proposed' || prepared.plan?.action !== 'correction') throw new Error(prepared?.detail || 'The current ETA could not be prepared. Run a fresh preview.');
-    showBatch([row.id]); beginInline(row.id);
-  } catch (error) { showExcelErrors([error.message], 'The current ETA needs another check'); }
-  finally { manualPreparing = ''; settleExcelAction(); if (batchReport) renderBatchRows(); renderExcel(); }
+    if ($('detail-dialog').open) $('detail-dialog').close();
+    showBatch([row.id], {singleDraft:true}); beginInline(row.id);
+  } catch (error) { toast(error.message); }
+  finally { manualPreparing = ''; settleExcelAction(); renderExcel(); }
+}
+function withinSLAPromise(comment) {
+  return /\b(?:within|before|by)\s+(?:the\s+)?(?:client\s+)?SLA\b/i.test(comment);
 }
 function renderBatchRows() {
-  $('batch-caption').textContent = '';
-  $('approval-note').textContent = state.demo ? 'Demo · No live changes' : !state.writesEnabled ? 'Live updates off' : batchReport ? 'Report only' : 'Approval sends updates to TitleVision.';
-  if (batchReport) {
-    const rows = reportRows(), ready = state.rows.filter(readyRow).length;
-    $('batch-title').textContent = 'Review scan results'; $('excel-review-counts').hidden = true;
-    $('batch-explainer').textContent = ready ? 'Select products in the queue to review changes.' : 'Download this report or edit a current ETA using the pencil.';
-    $('batch-list').replaceChildren(...(rows.length ? rows.map(row => {
-      const saved = row.status === 'Saved', update = row.saved_update;
-      const verifiedDate = saved && Number.isFinite(update?.eta), verifiedComment = saved && typeof update?.comment === 'string';
-      const due = verifiedDate ? easternDate(update.eta, true) : row.order.eta_due || 'Blank';
-      const comment = verifiedComment ? update.comment : row.order.eta_comment;
-      const correctable = row.status === 'Already updated' && !row.pending_key && !classifyTaskStatus(row.order.task_status).countOnly;
-      return el('article', { class: 'batch-item' }, el('h3', { text: row.order.number + ' · ' + row.order.product }), el('p', { class: 'micro', text: [row.order.task_status, row.order.state, row.order.county].filter(Boolean).join(' · ') }), badge(row.status, update), el('p', { text: row.detail || 'This order is outside the current update window.' }), el('p', { class: 'micro', text: (saved ? verifiedDate ? 'Saved ETA: ' : 'ETA before update: ' : 'Current ETA: ') + due }), comment || correctable ? el('div', {}, el('div', { class: 'review-comment-heading' }, el('h3', { text: saved ? verifiedComment ? 'Saved ETA comment' : 'ETA comment before update' : 'Current ETA comment' }), correctable ? editButton(row, true) : null), comment ? el('div', { class: 'quote', text: comment }) : el('p', { class: 'micro', text: 'Open the editor to check the full current comment.' }), correctable ? el('p', { class: 'micro manual-correction-help', text: manualPreparing === row.id ? 'Checking the current ETA…' : 'Edit the ETA or comment, then review before approval.' }) : null) : null, pendingVerification(update) && update.key && !state.demo ? recheckButton(update.key) : null);
-    }) : [empty('No qualifying orders', 'The queue contains no overdue or due-window orders for this workflow.')]));
-    return;
-  }
-  const wanted = new Set(excelReview ? excelReview.entries.map(entry => entry.id) : batchIds()), rows = state.rows.filter(row => wanted.has(row.id)), reviewed = new Map(excelReview?.entries.map(entry => [entry.id, entry]) || []);
-  $('batch-title').textContent = inlineDraft ? 'Edit ' + inlineDraft.number : 'Review updates';
-  $('batch-caption').textContent = rows.length+' '+(mode==='sla'?'online':'ground')+(rows.length===1?' product':' products')+' · Eastern time (ET)';
-  $('apply').textContent = 'Approve & update '+rows.length;
-  $('batch-explainer').textContent = excelImportBlocked ? 'Upload needs attention. Correct the file, or use original drafts.' : '';
+  const restoreFocus = preserveRenderedFocus($('batch-list'));
+  const wanted = new Set(excelReview ? excelReview.entries.map(entry => entry.id) : batchIds());
+  const rows = state.rows.filter(row => wanted.has(row.id) && row.plan);
+  const reviewed = new Map(excelReview?.entries.map(entry => [entry.id, entry]) || []);
+  $('batch-title').textContent = draftOnly ? 'Product draft' : 'Review ' + rows.length + (rows.length === 1 ? ' update' : ' updates');
+  $('batch-caption').textContent = (mode === 'sla' ? 'Online' : 'Ground') + ' · Eastern time';
+  $('apply').textContent = 'Send ' + rows.length + (rows.length === 1 ? ' update' : ' updates') + ' to TitleVision';
+  $('batch-explainer').textContent = excelImportBlocked ? 'Correct the workbook or use the original drafts.' : '';
   $('excel-review-counts').hidden = !excelReview;
-  $('excel-review-counts').textContent = excelReview ? excelReview.entries.filter(e=>e.changed).length+' edited · '+(excelReview.filename || 'Inline review') : '';
+  if (excelReview) {
+    const edited = excelReview.entries.filter(entry => entry.changed).length;
+    const skipped = Math.max(0, batchIds().length - excelReview.entries.length);
+    $('excel-review-counts').textContent = rows.length + ' ready · ' + edited + ' edited · ' +
+      (rows.length - edited) + ' unchanged' + (skipped ? ' · ' + skipped + ' won’t be sent' : '');
+  }
   const body = el('tbody');
   for (const row of rows) {
     const entry = reviewed.get(row.id), target = entry?.target ?? row.plan.target, diff = entry?.diff || {};
     const comment = entry?.comment ?? row.plan.comment;
+    const warning = exceededSLA(row.plan, target) !== null && withinSLAPromise(comment);
     body.append(el('tr',{'data-order':row.id},productCell(row,false),currentCell(row),
       proposalCell(row.plan, target, diff.date || diff.time),
-      el('td',{class:diff.comment?'edited':'',text:comment},staleDeadlineText(row.plan, target, comment) ? el('small',{class:'eta-caution',text:'Comment still shows the original ETA.'}) : null),el('td',{},editButton(row))));
-    if (inlineDraft?.id === row.id) body.append(el('tr',{class:'editing'},el('td',{colSpan:5},inlineEditor())));
+      el('td',{class:diff.comment?'edited':'',text:comment},
+        warning ? el('small',{class:'eta-warning',text:'After SLA/NB. The comment promises completion within SLA.'}) : null,
+        staleDeadlineText(row.plan, target, comment) ? el('small',{class:'eta-warning',text:'Comment still shows the original ETA.'}) : null),
+      el('td',{},editButton(row))));
   }
-  const table = el('table',{class:'review-grid'},el('thead',{},el('tr',{},
-    ...['Order / Product','Current ETA','Proposed ETA','ETA comment',''].map(text=>el('th',{scope:'col',text})))),body);
-  $('batch-list').replaceChildren(table);
+  $('batch-list').replaceChildren(el('table',{class:'review-grid'},el('thead',{},el('tr',{},
+    ...['Order / Product','Current ETA (ET)','Proposed ETA (ET)','Comment to send',''].map(text=>el('th',{scope:'col',text})))),body));
+  const edited = inlineDraft && rows.find(row => row.id === inlineDraft.id);
+  $('draft-context').hidden = !edited;
+  $('draft-context').replaceChildren(...(edited ? [
+    el('h3',{text:'Product before editing'}),
+    el('strong',{text:edited.order.number}),
+    el('p',{class:'muted',text:edited.order.product}),
+    el('dl',{class:'draft-context-times'},...[
+      ['Current ETA',displayETA(edited.order.eta_due)],
+      ['Draft ETA',displayETA(edited.plan.target)],
+      ['Product SLA/NB',edited.plan.workflow?.sla || '—'],
+    ].map(([label,value])=>el('div',{},el('dt',{text:label}),el('dd',{text:value})))),
+    el('h4',{text:'Comment before editing'}),
+    el('p',{text:inlineDraft.original}),
+  ] : []));
+  $('draft-pane').hidden = !inlineDraft;
+  $('draft-pane').replaceChildren(...(inlineDraft ? [inlineEditor()] : []));
+  restoreFocus();
 }
 function uploadProgress(phase, percent) {
   $('excel-progress').hidden = false; $('excel-progress-label').textContent = phase;
@@ -752,9 +799,10 @@ function render() {
   $('live-mode').hidden = state.demo || state.writesEnabled !== true;
   $('demo-banner').hidden = !state.demo; $('exit-demo').disabled = controlsBusy;
   $('preview-only').hidden = state.busy || !state.stats;
+  $('open-report').hidden = !checkComplete() && view !== 'report';
   $('preview-only').disabled = $('first-preview').disabled = controlsBusy || !!upgradeInfo;
   const updated = state.scannedAt && state.stats ? new Date(state.scannedAt).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}) : '';
-  $('freshness').textContent = updated ? 'Updated ' + updated : '';
+  $('freshness').textContent = updated ? 'Both queues scanned ' + updated + ' (local) · ' + productCount(state.rows.length) + ' in this queue' : '';
   $('freshness').title = state.account || '';
   $('ground-intro').hidden = mode !== 'ground'; $('ground-comment').textContent = GROUND_COMMENT;
   $('force').closest('label').hidden = mode !== 'sla' || state.busy;
@@ -762,8 +810,8 @@ function render() {
   document.querySelectorAll('[data-mode]').forEach(b => { b.setAttribute('aria-pressed', b.dataset.mode === mode); b.disabled = controlsBusy; });
   $('welcome').hidden = hasResults || state.busy; $('results').hidden = (!hasResults && !state.runLog) || scanning;
   $('scan-results').hidden = !state.stats || state.busy && state.phase === 'applying';
-  $('welcome-title').textContent = mode === 'ground' ? 'Review Ground orders' : 'Review Online orders';
-  $('welcome-copy').textContent = 'One preview checks Online and Ground orders. Switch tabs to review each queue.';
+  $('welcome-title').textContent = 'Scan Online and Ground orders';
+  $('welcome-copy').textContent = 'See which products need an ETA, then choose the drafts to review.';
   const checking = state.busy && state.phase === 'checking';
   $('progress').hidden = !checking && (!state.progress || !state.busy || state.phase === 'applying' && !!state.runLog);
   if (checking) {
@@ -774,7 +822,8 @@ function render() {
   } else if (state.progress) {
     const done = state.progress.done || 0, total = state.progress.total || 0;
     const queueLabel = state.scanMode === 'ground' ? 'Ground · 1 of 2' : state.scanMode === 'sla' ? 'Online · 2 of 2' : '';
-    $('progress-kicker').textContent = scanning ? [queueLabel, total ? 'Checking qualifying products' : 'Reading queue timers'].filter(Boolean).join(' · ') : 'Updating approved products';
+    $('progress-kicker').textContent = scanning ? [queueLabel, total ? 'Checking qualifying products' : 'Reading queue timers'].filter(Boolean).join(' · ')
+      : state.phase === 'refreshing-order' ? 'Refreshing one product' : 'Updating approved products';
     $('progress-label').textContent = state.progress.label;
     $('progress-count').textContent = total ? `${done} of ${total} products` : '';
     $('progress-scope').textContent = state.phase === 'scanning' ? total ? 'Healthy orders stay closed. No updates are submitted during preview.' : 'Finding candidates from queue cells. Order details open only when needed.' : '';
@@ -783,17 +832,18 @@ function render() {
   }
   const needsLogin = state.error?.startsWith('Sign in to TitleVision in the browser');
   $('error').classList.toggle('login-guidance', !!needsLogin);
-  $('first-preview').textContent = needsLogin ? 'Resume preview' : 'Preview orders';
+  $('first-preview').textContent = needsLogin ? 'Resume preview' : 'Scan both queues';
+  $('stop').textContent = state.phase === 'applying' ? 'Stop after current product' : 'Stop scan';
   error(upgradeInfo ? '' : needsLogin ? 'Sign in to TitleVision in the browser that opened. When the queue loads, return here and select Resume preview.' : state.error || '');
   for (const id of ['settings-import', 'import-history', 'demo', 'settings-demo']) $(id).disabled = controlsBusy;
-  renderGroundCompleteness(); renderStatusBreakdown(); renderList(); renderCoverage(); renderFooter(); renderExcel();
+  renderGroundCompleteness(); renderStatusBreakdown(); renderList(); renderCoverage(); renderReport(); renderFooter(); renderExcel();
   if (view === 'history') renderHistory();
   renderCompatibility();
   if ($('detail-dialog').open) updateComposer?.();
   document.querySelectorAll('.comment-composer button, .comment-composer select, .comment-composer textarea').forEach(control => { if (state.busy || upgradeInfo) control.disabled = true; });
   document.querySelectorAll('.refresh-order, .recheck-button').forEach(control => { control.disabled = state.busy || workspacePending || excelPending || !!upgradeInfo || pendingExcel(); });
 }
-let pageIndex = 0;
+let pageIndex = 0, pageProducts = [];
 const dateFormat = new Intl.DateTimeFormat('en-US', {timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 function displayETA(value) {
   const parsed = typeof value === 'number' ? value : queueEtaTime(value);
@@ -828,12 +878,16 @@ function renderList() {
   $('previous-page').disabled = pageIndex === 0;
   $('next-page').disabled = start + size >= rows.length;
   document.querySelectorAll('.metrics button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.resultFilter === $('filter').value));
-  const selectable = rows.filter(readyRow);
+  pageProducts = rows.slice(start,start+size);
+  const selectable = pageProducts.filter(readyRow);
   $('select-all').checked = selectable.length > 0 && selectable.every(r => selected.has(r.id));
   $('select-all').indeterminate = selectable.some(r => selected.has(r.id)) && !$('select-all').checked;
   $('select-all').disabled = state.busy || !selectable.length;
+  $('select-all').title = 'Select ready products on this page';
+  $('select-matching').hidden = rows.filter(readyRow).length <= selectable.length || state.busy;
+  $('select-matching').textContent = 'Select all ' + rows.filter(readyRow).length + ' matching';
   const edits = new Map(excelReview?.entries.map(entry => [entry.id,entry]) || []);
-  const items = rows.slice(start,start+size).map(row => {
+  const items = pageProducts.map(row => {
     const entry = edits.get(row.id), ready = readyRow(row), active = selected.has(row.id);
     const checkbox = el('input',{type:'checkbox','data-focus-key':'order-select:'+row.id,checked:active,disabled:!ready || state.busy,
       'aria-label':'Include '+productLabel(row),onchange:event=>{
@@ -845,6 +899,7 @@ function renderList() {
     const target = entry?.target ?? row.saved_update?.eta ?? row.plan?.target;
     const review = ready ? editButton(row,false,true) : el('button',{class:'resolve',text:'›',title:row.detail,
       'aria-label':'Details for '+productLabel(row),onclick:()=>showDetail(row.id)});
+    if (ready) review.disabled = state.busy || workspacePending || excelPending || !!upgradeInfo;
     const explanation = expiredPlan(row) ? 'Preview expired' : row.detail || comment;
     return el('tr',{class:active?'selected':''},
       el('td',{},checkbox),productCell(row,true),el('td',{},row.order.task_status || '—',ready?null:resultBadge(row)),currentCell(row),
@@ -859,13 +914,18 @@ function renderFooter() {
   rememberPanelContext();
   const complete = checkComplete();
   $('batch-footer').hidden = view !== 'work' || !state.stats || state.busy && state.phase === 'applying';
-  $('selection-count').textContent = selected.size+' selected';
-  $('review-batch').disabled = !selected.size && !complete || state.busy || workspacePending || excelPending || !!upgradeInfo;
-  $('review-batch').textContent = selected.size ? 'Review '+selected.size+(selected.size===1?' update':' updates')+' →' : 'Review & download →';
+  const onPage = pageProducts.filter(row => selected.has(row.id)).length;
+  const offPage = Math.max(0,selected.size-onPage);
+  $('selection-count').textContent = selected.size ? selected.size+' selected'+(offPage?' · '+offPage+' off this page':'') : 'Select ready products to review';
+  $('view-selected').hidden = !selected.size || $('filter').value === 'selected';
+  $('clear-selection').hidden = !selected.size;
+  $('review-batch').disabled = !selected.size || !complete || state.busy || workspacePending || excelPending || !!upgradeInfo;
+  $('review-batch').textContent = selected.size ? 'Review '+selected.size+(selected.size===1?' update':' updates') : 'Review selected updates';
+  $('open-excel').hidden = !selected.size || !complete;
   $('bulk-edit').hidden = !selected.size || !complete;
   $('open-excel').disabled = $('bulk-edit').disabled = !complete || $('review-batch').disabled;
 }
-function recheckButton(key) { return el('button', { class: 'secondary recheck-button', 'data-history-key': key, text: 'Check saved result', disabled: state.busy || pendingExcel(), title: pendingExcel() ? 'Finish the comment review or choose Use original drafts before rechecking an order.' : '', onclick: () => action(async () => { if ($('detail-dialog').open) $('detail-dialog').close(); if (batchReport && $('batch-dialog').open) $('batch-dialog').close(); accept(await api('recheck', { key })); if (view === 'history') await loadHistory(); }) }); }
+function recheckButton(key) { return el('button', { class: 'secondary recheck-button', 'data-history-key': key, text: 'Check saved result', disabled: state.busy || pendingExcel(), title: pendingExcel() ? 'Finish the draft review or choose Use original drafts first.' : 'Read TitleVision to verify the save', onclick: () => action(async () => { if ($('detail-dialog').open) $('detail-dialog').close(); accept(await api('recheck', { key })); if (view === 'history') await loadHistory(); }) }); }
 function detailBlock(title, content, cls = '') { return el('section', { class: 'detail-block' }, el('h3', { text: title }), el('div', { class: 'quote ' + cls, text: content })); }
 function easternDate(value, includeTime = false) {
   const time = typeof value === 'number' ? value : Date.parse(value);
@@ -1021,6 +1081,16 @@ function showDetail(id) {
   const editable = plan?.action === 'revision' && readyRow(row);
   const context = [el('dl', { class: 'detail-grid' }, info.map(([a, b]) => el('div', {}, el('dt', { text: a }), el('dd', { text: b || '—' })))), detailBlock(row.status === 'Saved' ? 'ETA comment before update' : 'Current ETA comment', row.order.eta_comment || 'Blank')];
   const nodes = [badge(row.status, row.saved_update), el('p', { class: 'muted detail-explanation', text: row.detail })];
+  if (readyRow(row)) {
+    const sla = exceededSLA(plan, plan.target);
+    nodes.push(el('section',{class:'order-draft-summary'},
+      el('strong',{text:'Proposed ETA · '+deadlineLabel(plan)}),
+      sla!==null?el('p',{class:'eta-warning',text:'After SLA/NB · '+displayETA(sla)+' ET'}):null,
+      detailBlock('Client comment preview',plan.comment || 'Refresh to prepare this comment.', 'comment-preview'),
+      editButton(row,false,true)));
+  } else if (!state.demo && row.status==='Already updated' && !row.pending_key && !classifyTaskStatus(row.order.task_status).countOnly) {
+    nodes.push(editButton(row,true));
+  }
   if (pendingExcel()) nodes.push(el('section', { class: 'resolution-block' }, el('p', { class: 'micro', text: 'A comment review is pending. Finish it or choose Use original drafts before changing order details.' }), el('button', { class: 'secondary', text: 'Open comment review', onclick: () => { $('detail-dialog').close(); showBatch(batchIds()); } })));
   if (plan?.action === 'revision') {
     context.push(detailBlock('Evidence from order comments', plan.evidence_text || 'No supported delay cause is available. A neutral ETA update can be used.'));
@@ -1032,25 +1102,24 @@ function showDetail(id) {
     else { savedHost = el('section', { class: 'saved-result', 'aria-live': 'polite' }, el('p', { class: 'micro', text: 'Loading the verified save from History…' })); nodes.push(savedHost); }
     nodes.push(el('details', { class: 'order-context before-update' }, el('summary', { text: 'Before update' }), ...context));
   }
-  else if (editable) nodes.push(commentComposer(row), el('details', { class: 'order-context' }, el('summary', { text: 'Order details' }), ...context));
-  else { nodes.push(...context); if (plan) nodes.push(detailBlock('Client comment preview', plan.comment || 'Refresh the preview to prepare this comment.', 'comment-preview')); }
+  else {
+    if (editable) nodes.push(el('details',{class:'order-context'},el('summary',{text:'Comment templates and evidence'}),commentComposer(row)));
+    nodes.push(el('details',{class:'order-context',open:!readyRow(row)},el('summary',{text:'Order details'}),...context));
+  }
   if (!row.pending_key && (row.status === 'Needs review' || row.status === 'Not scanned' || plan && (!currentPlan(plan) || plan.notes_issue))) nodes.push(el('section', { class: 'resolution-block' }, el('h3', { text: 'Resolve the order check' }), el('p', { class: 'micro', text: plan?.notes_issue ? 'The order notes need another check. A neutral update remains available. Refresh this order before adding a specific explanation.' : 'A comment cannot resolve this order check. Inspect the issue in TitleVision, then refresh only this order. Nothing is submitted by a refresh.' }), el('p', { class: 'composer-error resolution-error', role: 'alert', hidden: true }), refreshOrderButton(row)));
   if (row.pending_key && !state.demo) nodes.push(recheckButton(row.pending_key));
   if (!state.demo && runtime) nodes.push(el('button', { class: 'secondary', text: 'Open order in TitleVision ↗', onclick: () => action(() => api('open-order', { url: row.order.url })) }));
   $('detail-body').replaceChildren(...nodes); if (!$('detail-dialog').open) $('detail-dialog').showModal();
   if (savedHost) void loadSavedResult(row, savedHost, request, state.previewId, state.revision, state.account);
 }
-function showBatch(ids) {
+function showBatch(ids, {singleDraft = false} = {}) {
   $('excel-toolbar').open = $('batch-time-controls').open = false;
   const included = ids ? new Set(ids) : selected;
   const rows = state.rows.filter(r => included.has(r.id) && readyRow(r));
   if (!rows.length) {
-    if (!checkComplete()) return;
-    batchReport = true; batchApproved = []; batchPreview = state.previewId; batchRevision = state.revision;
-    $('approval').checked = false; $('batch-error').hidden = true; $('excel-feedback').hidden = true;
-    renderBatchRows(); if (!$('batch-dialog').open) $('batch-dialog').showModal(); renderExcel(); return;
+    if (checkComplete()) switchView('report');
+    return;
   }
-  batchReport = false;
   const unfinished = rows.find(row => commentDrafts.get(draftKey(row.id))?.dirty);
   if (unfinished) { showDetail(unfinished.id); const feedback = $('detail-body').querySelector('.composer-error'); feedback.textContent = 'Keep or reset this comment draft before reviewing the batch.'; feedback.hidden = false; return; }
   const sameBatch = batchPreview === state.previewId && batchRevision === state.revision && sameScope(batchIds(), rows.map(row => row.id));
@@ -1065,49 +1134,188 @@ function showBatch(ids) {
       if (kept) $('excel-feedback').append(el('button', { id: 'resume-kept-review', type: 'button', class: 'secondary compact', text: 'Resume kept review', onclick: () => excelAction(resumeKeptReview) }));
     }
   }
+  draftOnly = singleDraft;
   batchPreview = state.previewId; batchRevision = state.revision; batchApproved = rows.map(r => ({ id: r.id })); $('approval').checked = false; $('batch-error').hidden = true;
-  renderBatchRows(); if (!$('batch-dialog').open) $('batch-dialog').showModal(); renderExcel();
+  renderBatchRows();
+  if (!$('batch-dialog').open) { $('batch-dialog').querySelector('.dialog-body').scrollTop=0; $('batch-dialog').showModal(); }
+  renderExcel();
 }
 
+function reportMatches(row, filter, search) {
+  return (filter === 'all' || resultGroup(row) === filter) &&
+    (!search || [row.order.number, row.order.product, row.detail].join(' ').toLowerCase().includes(search));
+}
+
+function renderReport() {
+  if (view !== 'report') return;
+  const complete = checkComplete(), all = complete ? reportRows() : [];
+  const filter = $('report-filter').value, search = $('report-search').value.trim().toLowerCase();
+  const rows = all.filter(row => reportMatches(row, filter, search));
+  const size = 12;
+  reportPage = Math.min(reportPage, Math.max(0, Math.ceil(rows.length / size) - 1));
+  const start = reportPage * size;
+  $('report-title').textContent = (mode === 'sla' ? 'Online' : 'Ground') + ' scan report';
+  $('report-scope').textContent = complete
+    ? productCount(state.rows.length) + ' scanned · ' + all.length + ' in report · Read-only Excel'
+    : 'Run a preview to prepare the scan report.';
+  $('report-download-count').textContent = all.length
+    ? productCount(all.length) + ' in the Excel export'
+    : '';
+  $('download-report').disabled = !all.length || downloadingReport || !!upgradeInfo;
+  $('report-range').textContent = rows.length ? (start + 1) + '–' + Math.min(start + size, rows.length) + ' of ' + rows.length : '0 products';
+  $('report-prev').disabled = start === 0;
+  $('report-next').disabled = start + size >= rows.length;
+  const restoreFocus = preserveRenderedFocus($('report-list'));
+  const items = rows.slice(start, start + size).flatMap(row => {
+    const expanded = reportExpanded === row.id;
+    const group = resultGroup(row), update = row.saved_update;
+    const open = el('button',{class:'order-link','aria-expanded':expanded,'data-focus-key':'report:'+row.id,
+      text:row.order.number,onclick:()=>{reportExpanded=expanded?'':row.id;renderReport();}});
+    const line = el('tr',{},el('td',{},open,el('small',{class:'product-label',text:row.order.product})),
+      el('td',{text:displayETA(group === 'Saved' ? update?.eta ?? row.order.eta_due : row.order.eta_due)}),
+      el('td',{},badge(group === 'current' ? 'Already updated' : group === 'uncertain' ? 'uncertain' : row.status, update)),
+      el('td',{text:row.detail || '—'}));
+    if (!expanded) return [line];
+    const detail = el('div',{class:'report-product-detail'},el('div',{},el('strong',{text:group==='Saved'?'Verified comment':'Current comment'}),el('p',{text:update?.comment || row.order.eta_comment || 'No comment on file.'})));
+    const correction = !state.demo && row.status === 'Already updated' && !row.pending_key && !classifyTaskStatus(row.order.task_status).countOnly;
+    if (correction) {
+      const control = editButton(row, true);
+      control.disabled = !!manualPreparing || state.busy || pendingExcel();
+      detail.append(control);
+    }
+    const key = row.pending_key || update?.key;
+    if (!state.demo && group === 'uncertain' && key) detail.append(recheckButton(key));
+    return [line, el('tr',{class:'result-detail'},el('td',{colSpan:4},detail))];
+  });
+  $('report-list').replaceChildren(...(items.length ? items : [el('tr',{},el('td',{colSpan:4},empty(
+    !complete ? 'No completed preview' : !all.length ? 'Nothing to export' : 'No products match',
+    !complete ? 'Return to orders and scan both queues.' : !all.length ? 'See Coverage for the full source queue.' : 'Try another outcome or clear the search.')))]));
+  restoreFocus();
+}
+
+async function downloadReport() {
+  if (downloadingReport || !checkComplete() || !reportRows().length) return;
+  downloadingReport = true;
+  $('report-message').textContent = 'Preparing report…';
+  renderReport();
+  const {previewId, revision} = state;
+  try {
+    const model = state.demo ? createPreviewWorkbook({...state,readOnly:true}) :
+      (await api('excel-export', {readOnly:true, previewId, revision})).model;
+    const bytes = await encodeWorkbook(model);
+    if (state.previewId !== previewId || state.revision !== revision) throw Error('The scan changed. Download the current report.');
+    download(model.filename, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    $('report-message').textContent = '';
+  } catch (error) { $('report-message').textContent = error.message; }
+  finally { downloadingReport = false; renderReport(); }
+}
+
+function showRetry(run, pending) {
+  const records = retryableRunRecords(run, pending);
+  if (!records.length || state.busy || !state.writesEnabled) return;
+  confirmRetry = {runId:run.id, pending, ids:records.map(record=>record.id), revision:state.revision};
+  $('retry-title').textContent = pending ? 'Review remaining products' : 'Review failed sends';
+  $('retry-note').textContent = 'These products were not sent. Confirm the dates and comments below before sending.';
+  $('retry-list').replaceChildren(...records.map(record=>el('article',{class:'retry-product'},
+    el('h3',{text:record.orderNo+' · '+record.product}),
+    el('strong',{text:easternDate(record.plan.target,true)}),
+    el('p',{text:record.plan.comment}))));
+  $('retry-confirm').textContent = 'Send '+records.length+' to TitleVision';
+  $('retry-dialog').showModal();
+}
+
+function outcomeOptions(filter, first) {
+  const selectedOutcome = filter.value || 'all';
+  filter.replaceChildren(el('option',{value:'all',text:first}),
+    ...Object.entries(OUTCOME_LABELS).map(([value,text])=>el('option',{value,text})));
+  filter.value = [...filter.options].some(option=>option.value===selectedOutcome) ? selectedOutcome : 'all';
+}
+function outcomeTable(headings, rows) {
+  return el('table',{class:'result-table'},el('thead',{},el('tr',{},
+    ...headings.map(text=>el('th',{scope:'col',text})))),el('tbody',{},rows));
+}
+function pagination(page, total, size, move, prefix) {
+  if (total <= size) return null;
+  return el('footer',{class:'result-pagination'},
+    el('span',{'aria-live':'polite',text:(page*size+1)+'–'+Math.min((page+1)*size,total)+' of '+total}),
+    el('button',{type:'button','data-focus-key':prefix+'-prev','aria-label':'Previous '+prefix+' page',text:'‹',disabled:page===0,onclick:()=>move(-1)}),
+    el('button',{type:'button','data-focus-key':prefix+'-next','aria-label':'Next '+prefix+' page',text:'›',disabled:(page+1)*size>=total,onclick:()=>move(1)}));
+}
+let coveragePage=0, historyPage=0;
 function renderCoverage() {
   if (view !== 'coverage') return;
   const stats = state.stats; $('export-coverage').disabled = !stats;
-  if (!stats) { $('coverage-summary').replaceChildren(empty('Your coverage starts with a preview', 'Scan a queue to account for every product.')); $('coverage-list').replaceChildren(); return; }
-  const filter = $('coverage-filter').value;
-  const totals = [[Number.isFinite(stats.scopeTotal) ? mode === 'ground' ? 'Ground queue rows' : 'Online queue rows' : 'Queue rows', stats.scopeTotal ?? stats.rawTotal], ['Overdue candidates', stats.overdue], [mode === 'sla' ? 'Due within 2 hours' : 'Blank comments', mode === 'sla' ? stats.soon : stats.initial], ['Outside scope', stats.untouched]];
-  $('coverage-summary').replaceChildren(el('div', { class: 'coverage-totals' }, totals.map(([label, count]) => el('div', { class: 'coverage-total' }, el('b', { text: String(count) }), label))), el('p', { class: 'micro', text: `${stats.otherModeTotal ? `${stats.rawTotal} source queue rows read; ${stats.otherModeTotal} from other modes are outside this workspace. ` : ''}Queue cells identify candidates. Only qualifying orders receive detail checks. Healthy orders in this workflow are kept here for coverage.` }));
-  const counted = state.rows;
-  $('coverage-summary').append(el('p', { class: 'micro', text: 'Product outcomes · duplicate queue rows counted once' }), el('div', { class: 'coverage-outcomes' }, ['Proposed', 'Already updated', 'Needs review', 'Excluded', 'Skipped', 'Not scanned', 'Saved'].map(status => el('span', { class: 'small-pill', text: `${status}: ${counted.filter(r => r.status === status).length}` }))));
-  const rows = state.rows.filter(r => filter === 'all' || r.status === filter);
-  $('coverage-list').replaceChildren(...rows.map(r => el('article', { class: 'order-card' }, el('div', { class: 'order-card-top' }, el('span', { class: 'order-id', text: r.order.number }), badge(r.status, r.saved_update)), el('p', { class: 'product-name', text: r.order.product }), el('p', { class: 'micro', text: `${r.count} source ${r.count === 1 ? 'row' : 'rows'} · ${triggerLabel(r.trigger)}` }), el('p', { class: 'card-note', text: r.detail }), pendingVerification(r.saved_update) && r.saved_update.key && !state.demo ? recheckButton(r.saved_update.key) : null)));
+  if (!stats) {
+    $('coverage-summary').replaceChildren(empty('No scan yet','Return to orders and scan both queues.'));
+    $('coverage-list').replaceChildren();
+    $('coverage-scope').textContent='';
+    return;
+  }
+  const raw = stats.scopeTotal ?? stats.rawTotal;
+  $('coverage-summary').replaceChildren(el('div',{class:'coverage-totals'},...[
+    [raw,'Source queue rows'],[state.rows.length,'Unique products'],[stats.opened||0,'Product pages inspected'],
+  ].map(([count,label])=>el('div',{class:'coverage-total'},el('b',{text:String(count)}),label))));
+  const select=$('coverage-filter');
+  outcomeOptions(select,'All outcomes');
+  const rows = state.rows.filter(row=>select.value==='all' || resultGroup(row)===select.value);
+  const size=15;
+  coveragePage=Math.min(coveragePage,Math.max(0,Math.ceil(rows.length/size)-1));
+  $('coverage-scope').textContent=rows.length+' matching products · CSV contains all '+raw+' source rows.';
+  const root=$('coverage-list'), restoreFocus=preserveRenderedFocus(root);
+  const detailRows=rows.slice(coveragePage*size,(coveragePage+1)*size).map(row=>el('tr',{},
+    productCell(row,true),el('td',{text:OUTCOME_LABELS[resultGroup(row)]}),el('td',{text:triggerLabel(row.trigger)}),
+    el('td',{text:String(row.count||1)}),el('td',{text:row.detail||'—'})));
+  root.replaceChildren(...(rows.length?[outcomeTable(['Order / Product','Outcome','Trigger','Source rows','Reason'],detailRows),
+    pagination(coveragePage,rows.length,size,step=>{coveragePage+=step;renderCoverage();},'coverage')].filter(Boolean):
+    [empty('No matching products','Choose a different outcome.')]));
+  restoreFocus();
 }
-async function loadHistory() { history = (await api('history')).sort((a, b) => b.updated.localeCompare(a.updated)); renderHistory(); }
+async function loadHistory() {
+  history = (await api('history')).sort((a,b)=>b.updated.localeCompare(a.updated));
+  renderHistory();
+}
 function renderHistory() {
-  const search = $('history-search').value.trim().toLowerCase(), rows = history.filter(r => [r.number, r.product, r.account, r.status, r.reason].join(' ').toLowerCase().includes(search));
-  $('history-list').replaceChildren(...(rows.length ? rows.map(r => el('article', { class: 'order-card' },
-    el('div', { class: 'order-card-top' }, el('span', { class: 'order-id', text: r.number }), badge(r.status, r)),
-    el('p', { class: 'product-name', text: r.product }), el('p', { class: 'micro', text: `${r.account || 'Desktop import'} · ${dateText(r.eta)} · ${etaTime(r.eta)} ET` }),
-    el('p', { class: 'card-note', text: r.detail }),
-    r.eta_observation ? siteETAComparison(r.eta_observation, r.eta) : null,
-    (['uncertain', 'submitting'].includes(r.status) && r.before?.order || r.status === 'saved' && pendingVerification(r)) ? recheckButton(r.key) : null,
-    el('details', {}, el('summary', { text: 'Audit details' }), el('p', { class: 'micro', text: 'Recorded: ' + new Date(r.updated).toLocaleString() }),
-      r.firstIssue && r.firstIssue !== r.detail ? detailBlock('First save check', r.firstIssue) : null,
-      el('div', { class: 'quote', text: r.comment || 'No saved comment in this legacy record.' }),
-      r.observed_comment && r.observed_comment !== r.comment ? detailBlock('Observed reminder comment', r.observed_comment) : null,
-      commentAudit(r.before?.comment_review, true),
-      r.order_url ? el('button', { class: 'text-button', text: 'Inspect order ↗', onclick: () => action(() => api('open-order', { url: r.order_url })) }) : null))) : [empty(history.length ? 'No matching history' : 'A fresh audit trail', 'Verified saves appear here. Import previous history before updating older orders.')]));
+  const search=$('history-search').value.trim().toLowerCase();
+  const rows=history.filter(row=>[row.number,row.product,row.account,row.status,row.reason].join(' ').toLowerCase().includes(search));
+  const size=12;
+  historyPage=Math.min(historyPage,Math.max(0,Math.ceil(rows.length/size)-1));
+  const root=$('history-list'), restoreFocus=preserveRenderedFocus(root);
+  const unconfirmed=history.filter(row=>['uncertain','submitting'].includes(row.status)||pendingVerification(row)).length;
+  $('history-summary').textContent=history.length+' saved attempts · '+unconfirmed+' need verification';
+  const details = rows.slice(historyPage*size,(historyPage+1)*size).map(row=>{
+    const needsCheck=(['uncertain','submitting'].includes(row.status)&&row.before?.order || row.status==='saved'&&pendingVerification(row));
+    const audit=el('details',{},el('summary',{'data-focus-key':'history:'+row.key,text:'Audit details'}),
+      el('p',{class:'micro',text:'Recorded '+new Date(row.updated).toLocaleString()}),
+      row.firstIssue && row.firstIssue!==row.detail?detailBlock('First save check',row.firstIssue):null,
+      row.observed_comment && row.observed_comment!==row.comment?detailBlock('Observed reminder comment',row.observed_comment):null,
+      row.eta_observation?siteETAComparison(row.eta_observation,row.eta):null,
+      commentAudit(row.before?.comment_review,true),
+      row.order_url?el('button',{class:'text-button',text:'Inspect order in TitleVision',onclick:()=>action(()=>api('open-order',{url:row.order_url}))}):null);
+    return el('tr',{},
+      el('td',{},el('strong',{text:row.number}),el('small',{class:'product-label',text:row.product}),el('small',{class:'product-label',text:row.account||'Imported record'})),
+      el('td',{text:easternDate(row.eta,true)}),
+      el('td',{},badge(row.status,row),el('p',{class:'micro',text:row.detail})),
+      el('td',{},el('p',{class:'history-comment',text:row.comment||'No saved comment in this record.'}),audit),
+      el('td',{},needsCheck?recheckButton(row.key):null));
+  });
+  root.replaceChildren(...(rows.length?[outcomeTable(['Order / Product','ETA (ET)','Result','Comment and audit',''],details),
+    pagination(historyPage,rows.length,size,step=>{historyPage+=step;renderHistory();},'history')].filter(Boolean):
+    [empty(history.length?'No matching history':'No updates recorded',history.length?'Try a different search.':'Verified and unconfirmed attempts appear here.')]));
   $('export-history').disabled = !history.length; $('backup').disabled = !history.length;
+  restoreFocus();
 }
 function switchView(next) {
-  view = ['work', 'coverage', 'history', 'settings'].includes(next) ? next : 'work'; location.hash = view;
+  view = ['work', 'coverage', 'history', 'settings', 'report'].includes(next) ? next : 'work'; location.hash = view;
   document.querySelectorAll('.view').forEach(s => s.hidden = s.id !== view + '-view');
   document.querySelectorAll('[data-view]').forEach(b => { if (b.dataset.view === view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   $('work-tabs').hidden = view !== 'work';
   $('back-to-orders').hidden = view === 'work';
   $('more-actions').open = false;
   if (view === 'settings') action(() => scheduleSettings());
+  $('main').scrollTop = 0;
   if (view === 'work') renderList();
   renderFooter(); if (view === 'coverage') renderCoverage(); if (view === 'history') action(loadHistory);
+  if (view === 'report') renderReport();
 }
 function download(name, data, mime) {
   const url = URL.createObjectURL(new Blob([data], { type: mime })), a = el('a', { href: url, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000); toast('Download ready.');
@@ -1133,9 +1341,32 @@ document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click'
   accept(await api('switch-mode', { mode:target, hold }));
 })));
 document.querySelectorAll('.close-dialog').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
+for (const control of document.querySelectorAll('.eta-settings-link')) {
+  if (control.id !== 'review-live-settings') control.hidden = !parent.desktop;
+  control.addEventListener('click', () => {
+    parent.dispatchEvent(new parent.CustomEvent('datatrace:settings', {detail: {etaSetup: true}}));
+  });
+}
 $('detail-dialog').addEventListener('close', () => { detailRequest++; renderList(); });
-$('search').addEventListener('input', () => { pageIndex = 0; renderList(); rememberPanelContext(); }); $('filter').addEventListener('change', () => { pageIndex = 0; renderList(); rememberPanelContext(); }); $('history-search').addEventListener('input', renderHistory); $('coverage-filter').addEventListener('change', renderCoverage);
-$('select-all').addEventListener('change', () => { selectionTouched = true; for (const row of filtered().filter(readyRow)) { if ($('select-all').checked) selected.add(row.id); else selected.delete(row.id); } renderList(); renderFooter(); });
+$('search').addEventListener('input', () => { pageIndex = 0; renderList(); renderFooter(); }); $('filter').addEventListener('change', () => { pageIndex = 0; renderList(); renderFooter(); }); $('history-search').addEventListener('input', () => {historyPage=0;renderHistory();}); $('coverage-filter').addEventListener('change',()=>{coveragePage=0;renderCoverage();});
+$('select-all').addEventListener('change', () => { selectionTouched = true; for (const row of pageProducts.filter(readyRow)) { if ($('select-all').checked) selected.add(row.id); else selected.delete(row.id); } renderList(); renderFooter(); });
+$('select-matching').onclick = () => { selectionTouched = true; for (const row of filtered().filter(readyRow)) selected.add(row.id); renderList(); renderFooter(); };
+$('view-selected').onclick = () => { $('filter').value = 'selected'; $('search').value = ''; pageIndex = 0; renderList(); renderFooter(); };
+$('clear-selection').onclick = () => { selectionTouched = true; selected.clear(); if ($('filter').value === 'selected') $('filter').value = 'Proposed'; renderList(); renderFooter(); };
+for (const id of ['report-filter','report-search']) $(id).addEventListener('input', () => { reportPage=0; reportExpanded=''; renderReport(); });
+$('report-prev').onclick = () => { reportPage--; renderReport(); };
+$('report-next').onclick = () => { reportPage++; renderReport(); };
+$('download-report').onclick = () => void downloadReport();
+$('retry-confirm').onclick = () => workspaceAction(async () => {
+  if (!confirmRetry || state.busy || state.runLog?.id !== confirmRetry.runId || state.revision !== confirmRetry.revision) {
+    $('retry-dialog').close(); throw Error('The results changed. Reopen the retry review.');
+  }
+  const {runId, pending, ids} = confirmRetry;
+  $('retry-confirm').disabled = true;
+  try { accept(await api('retry-run', {runId,pending,ids,confirmed:true})); $('retry-dialog').close(); }
+  finally { $('retry-confirm').disabled = false; }
+});
+$('retry-dialog').addEventListener('close', () => { confirmRetry = null; });
 $('connect').addEventListener('click', () => workspaceAction(async () => { if (!await confirmDiscardDrafts()) return; accept(await api('connect', { mode, ...resetConsent() })); toast('TitleVision session connected.'); }));
 $('preview-only').addEventListener('click', () => workspaceAction(async () => { if (!await confirmDiscardDrafts()) return; accept(await api(state.demo ? 'demo' : 'preview', { mode, force: $('force').checked, ...resetConsent() })); }));
 $('stop').addEventListener('click', () => action(async () => accept(await api('stop'))));
@@ -1188,6 +1419,7 @@ $('excel-reset').addEventListener('click', () => excelAction(async () => {
   excelReview = null; excelImportBlocked = false; $('approval').checked = false; $('excel-feedback').hidden = true; $('batch-error').hidden = true; renderBatchRows(); renderExcel();
 }));
 $('batch-dialog').addEventListener('cancel', event => { if (excelPending || inlineDraft) { event.preventDefault(); if (inlineDraft && !inlineDraft.saving) cancelInline(); } });
+$('batch-dialog').addEventListener('close', () => { draftOnly = false; });
 $('refresh-history').addEventListener('click', () => action(loadHistory));
 $('backup').addEventListener('click', () => action(async () => { await loadHistory(); download('TitleVision-history-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify({ format: 'titlevision-history', version: 1, exported: new Date().toISOString(), records: history }, null, 2), 'application/json'); }));
 $('export-history').addEventListener('click', () => action(async () => { await loadHistory(); download('TitleVision-history.csv', exportHistory(history), 'text/csv;charset=utf-8'); }));
@@ -1233,6 +1465,28 @@ $('restart-extension').addEventListener('click', () => action(async () => {
   try { await client.restart(); } finally { renderCompatibility(); }
 }));
 $('build-version').textContent = 'v' + BUILD;
+function scheduleMessage(info) {
+  if (!info.schedule?.minutes) return 'Background refresh off';
+  if (!info.available) return 'Background refresh needs TitleVision credentials and Headless';
+  if (info.held) return 'Background refresh on hold · Finish or release this preview';
+  if (info.busy) return 'Background refresh waits until the current job finishes';
+  if (!Number.isFinite(info.next_scan_at)) return 'Background refresh on';
+  const next = new Date(info.next_scan_at).toLocaleString([], { weekday:'short',hour:'numeric',minute:'2-digit' });
+  return 'Next scan ' + next + ' (local)';
+}
+function showScheduleStatus(info) {
+  $('schedule-status').textContent = scheduleMessage(info);
+  $('schedule-status').hidden = false;
+}
+let lastSchedulePoll = 0;
+async function pollSchedule() {
+  if (Date.now() - lastSchedulePoll < 15000) return;
+  lastSchedulePoll = Date.now();
+  try {
+    const response = await fetch('/api/desktop/eta/status');
+    if (response.ok) showScheduleStatus(await response.json());
+  } catch { /* The next poll can restore the status after the engine reconnects. */ }
+}
 async function scheduleSettings(save = false) {
   const mode = $('auto-mode').value, minutes = Number($('auto-minutes').value);
   const response = await fetch('/api/desktop/eta/status',save ? {
@@ -1240,13 +1494,12 @@ async function scheduleSettings(save = false) {
   } : {});
   const info = await response.json();
   if (!response.ok) { $('auto-note').textContent = info.error; return; }
+  showScheduleStatus(info);
   $('auto-mode').value = info.schedule.mode;
   $('auto-minutes').value = String(info.schedule.minutes);
   const enabled = !!info.schedule.minutes;
-  $('auto-note').textContent = (save ? 'Schedule saved. ' : '') + (!info.available ?
-    'For silent refresh, save TitleVision credentials and enable Headless in TV Tracker settings.' :
-    !enabled ? 'Automatic preview is off.' :
-    'Refresh runs outside this section. It pauses for demos, manual previews, open reviews and unsaved changes.');
+  $('auto-note').textContent = (save ? 'Schedule saved. ' : '') + (!enabled ? 'Automatic preview is off.' :
+    scheduleMessage(info) + '. Refreshes both queues while TV Tracker runs in the tray.');
   $('resume-auto').hidden = !enabled || state.demo || state.busy || !state.previewId || !!state.runLog || pendingExcel();
 }
 $('save-auto').onclick = () => action(() => scheduleSettings(true));
@@ -1279,6 +1532,7 @@ if (window.frameElement) {
 async function poll() {
   if (expirySnapshot() !== renderedExpirySnapshot) { render(); if ($('detail-dialog').open) showDetail(detailId); }
   if (polling || !runtime) return; polling = true;
+  if (!state.demo) void pollSchedule();
   try { accept(await api('state', { visible:panelVisible(), ifWorkerContext: state.workerContext, ifRevision: previousRevision, ifObserverVersion: state.observerVersion })); }
   catch (e) { error(e.message); } finally { polling = false; }
 }

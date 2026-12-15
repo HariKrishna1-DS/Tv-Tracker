@@ -40,9 +40,9 @@ export function Dialog({title, children, onClose, className='', initialFocus=''}
 export function LocalWelcome({onImport}) {
   const desktop=!!window.desktop;
   return <section className="welcome-workspace">
-    <div className="welcome-intro"><span className="welcome-tag"><span/>YOUR LOCAL WORKSPACE</span><h2>Clear work.<br/><span>Confident decisions.</span></h2><p>Keep your title production, daily performance, and saved captures in one focused workspace.</p><div className="welcome-actions"><button className="primary" onClick={()=>window.dispatchEvent(new Event('datatrace:settings'))}><Plug size={17}/>{desktop?'Connect your workspace':'Connection setup'}<ArrowRight size={16}/></button><button className="secondary" onClick={onImport}><Upload size={16}/>Import Excel or CSV</button></div><div className="local-assurance"><ShieldCheck size={16}/>Saved on this computer. Google Sheets when connected.</div></div>
+    <div className="welcome-intro"><span className="welcome-tag"><span/>YOUR LOCAL WORKSPACE</span><h2>Clear work.<br/><span>Confident decisions.</span></h2><p>Keep your title production, daily performance, and saved captures in one focused workspace.</p><div className="welcome-actions"><button className="primary" onClick={()=>window.dispatchEvent(new Event('datatrace:settings'))}><Plug size={17}/>{desktop?'Set up TitleVision':'Connection setup'}<ArrowRight size={16}/></button><button className="secondary" onClick={onImport}><Upload size={16}/>Import Excel or CSV</button></div><div className="local-assurance"><ShieldCheck size={16}/>Captures are saved on this computer. Google Sheets sync is optional.</div></div>
     <div className="welcome-steps"><div className="welcome-steps-title"><Monitor size={20}/><strong>A workspace that works your way</strong></div>{[
-      ['01','Connect once','Add your Google Sheet and TitleVision credentials in Connections.'],
+      ['01','Connect to TitleVision','Save your TitleVision username and password to extract the queue.'],
       ['02','Capture with confidence','Run a fresh extraction or import an existing queue file.'],
       ['03','Keep everything in view','Review production, compare captures, and export your reports.'],
     ].map(([number,title,text])=><div className="welcome-step" key={number}><span>{number}</span><div><h3>{title}</h3><p>{text}</p></div></div>)}<div className="welcome-footnote"><HardDrive size={15}/>No hosting required <span>·</span> Google Sheets sync when online</div></div>
@@ -70,9 +70,9 @@ function DesktopUpdates({running}) {
   </section>;
 }
 
-function Connections({onClose,running,initialTab='connections',sheetSyncSetup=false}) {
+function Connections({onClose,running,initialTab='connections',sheetSyncSetup=false,etaSetup=false}) {
   const [form,setForm]=useState(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[tab,setTab]=useState(initialTab);
-  const keyInput=useRef(), saved=useRef(false);
+  const keyInput=useRef(), etaPreference=useRef(), saved=useRef(false);
   const desktop=!!window.desktop;
   async function localRequest(path,body) {
     const response=await fetch(`/api/local/${path}`,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Settings-Token':form.csrfToken},body:JSON.stringify(body),signal:AbortSignal.timeout(120000)});
@@ -82,6 +82,13 @@ function Connections({onClose,running,initialTab='connections',sheetSyncSetup=fa
   }
   useEffect(()=>setTab(initialTab),[initialTab]);
   useEffect(()=>{let active=true;(desktop?window.desktop.getSettings():localRequest('settings')).then(value=>{if(active)setForm({...value,password:''});}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;window.desktop?.discardSettings().catch(()=>{});};},[]);
+  const settingsLoaded = !!form;
+  useLayoutEffect(()=>{
+    const control=etaPreference.current;
+    if (!etaSetup || tab!=='connections' || !control) return;
+    control.scrollIntoView({block:'center'});
+    control.focus({preventScroll:true});
+  },[etaSetup,tab,settingsLoaded]);
   const update=(key,value)=>setForm(current=>({...current,[key]:value}));
   async function action(fn) {setBusy(true);setError('');setMessage('');try{await fn();}catch(e){setError(e.message.replace(/^Error invoking remote method '[^']+': Error: /,''));}finally{setBusy(false);}}
   function close(){if(busy)return;if(!desktop&&saved.current)location.reload();else onClose();}
@@ -113,10 +120,18 @@ function Connections({onClose,running,initialTab='connections',sheetSyncSetup=fa
       <div className="settings-body" role="tabpanel">
       {form.connectionRecovery&&<div className="notice warning" role="alert">{form.connectionRecovery.message}</div>}
       {tab==='connections'?<>
+        <div className="settings-section"><div className="settings-section-heading titlevision-settings-heading"><div className="settings-section-icon"><Plug size={20}/></div><div><h3>TitleVision</h3><p>Queue extraction</p></div><button type="button" role="switch" aria-label="Headless extraction" aria-checked={form.headless===true} aria-describedby="titlevision-headless-help" className={form.headless?'primary':'secondary'} disabled={busy||running} onClick={()=>update('headless',!form.headless)}>Headless {form.headless?'On':'Off'}</button><span className={`connection-pill ${form.username&&form.passwordSet?'ready':''}`}>{form.username&&form.passwordSet?'Credentials saved':'Setup needed'}</span></div>
+          {desktop&&!form.passwordSet&&<p className="field-help">Save your TitleVision username and password, then select Extract Queue. A default queue URL is already set.</p>}
+          <div className="form-grid"><label>Username<input autoFocus={!sheetSyncSetup&&!etaSetup} value={form.username} onChange={e=>update('username',e.target.value)} autoComplete="username"/></label><label>Password<input type="password" value={form.password} onChange={e=>update('password',e.target.value)} placeholder={form.passwordSet?'Saved securely · leave blank to keep':'Enter your password'} autoComplete="new-password"/></label></div>
+          <label>Queue URL<input type="url" value={form.queueUrl} onChange={e=>update('queueUrl',e.target.value)} required/></label>
+          <p id="titlevision-headless-help" className="field-help">Headless On hides the TitleVision browser during captures and background ETA previews. Off opens a visible browser window. Save settings to apply.</p>
+          {desktop&&<><label className="check-row"><input ref={etaPreference} type="checkbox" checked={form.etaWrites===true} disabled={busy||running||form.etaWritesForced} onChange={e=>update('etaWrites',e.target.checked)}/> Allow reviewed SLA/ETA updates</label>
+          <p className="field-help">{form.etaWritesForced?'The launcher controls this setting. ':''}Each batch requires approval. Background scans only read orders.</p></>}
+        </div>
         <div className="settings-section"><div className="settings-section-heading google-sheets-heading"><div className="settings-section-icon"><Database size={20}/></div><div><h3>Google Sheets</h3><p>Optional for local use</p></div><div className="google-sheets-resource-links" aria-label="Google Sheets setup links"><a className="secondary" href="https://console.cloud.google.com/welcome" target="_blank" rel="noopener noreferrer" title="Open Google Cloud to manage service-account keys">SA Key</a><a className="secondary" href="https://console.cloud.google.com/apis/api/sheets.googleapis.com" target="_blank" rel="noopener noreferrer" title="Open the Google Sheets API page">Google Sheets Enable</a><a className="secondary" href="https://docs.google.com/spreadsheets/" target="_blank" rel="noopener noreferrer" title="Open Google Spreadsheets">Spreadsheet</a></div><span className={`connection-pill ${form.googleConfigured?'ready':''}`}>{form.googleConfigured?'Details saved':'Optional'}</span></div>
-          {!form.googleConfigured&&<p className="field-help" role={sheetSyncSetup?'status':undefined}>{sheetSyncSetup?'Set up Google Sheets to turn on Sheet Sync. ':''}Create or open a spreadsheet, enable the Google Sheets API, and upload a service-account JSON key. Share the spreadsheet with the service account as Editor, then save settings.</p>}
+          {!form.googleConfigured&&<p className="field-help" role={sheetSyncSetup?'status':undefined}>{sheetSyncSetup?'Set up Google Sheets to turn on Sheet Sync. ':'You can leave these fields blank for queue extraction. '}To sync, enable the Google Sheets API, enter your spreadsheet URL and upload a service-account JSON key. Share the spreadsheet with the service account as Editor, then save settings.</p>}
           {sheetSyncSetup&&form.googleConfigured&&<p className="field-help" role="status">Google Sheets details are saved. Close settings and turn on Sheet Sync.</p>}
-          <label>Spreadsheet URL or ID<input autoFocus value={form.spreadsheetId} onChange={e=>update('spreadsheetId',e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/…" autoComplete="off"/></label>
+          <label>Spreadsheet URL or ID<input autoFocus={sheetSyncSetup&&!etaSetup} value={form.spreadsheetId} onChange={e=>update('spreadsheetId',e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/…" autoComplete="off"/></label>
           <div className="form-grid"><label>Full Title tracker tab<input value={form.fullTrackerTitle} onChange={e=>update('fullTrackerTitle',e.target.value)} required maxLength={100}/></label><label>Remaining Products tracker tab<input value={form.remainingTrackerTitle} onChange={e=>update('remainingTrackerTitle',e.target.value)} required maxLength={100}/></label></div>
           {!desktop&&<input ref={keyInput} type="file" accept=".json,application/json" hidden aria-label="Service-account JSON key" onChange={importKey}/>}
           <div className="credential-row">
@@ -128,13 +143,6 @@ function Connections({onClose,running,initialTab='connections',sheetSyncSetup=fa
           </div>
           {form.serviceAccountEmail&&!form.clearServiceAccount&&<p className="field-help">Share the spreadsheet with this service-account email as Editor. Save settings, then test the saved connection to verify access.</p>}
           <button type="button" className="text-button" disabled={busy||running||!form.googleConfigured||form.clearServiceAccount} onClick={checkConnection}>Test saved Google Sheets connection</button>
-        </div>
-        <div className="settings-section"><div className="settings-section-heading titlevision-settings-heading"><div className="settings-section-icon"><Plug size={20}/></div><div><h3>TitleVision</h3><p>Secure queue extraction</p></div><button type="button" role="switch" aria-label="Headless extraction" aria-checked={form.headless===true} aria-describedby="titlevision-headless-help" className={form.headless?'primary':'secondary'} disabled={busy||running} onClick={()=>update('headless',!form.headless)}>Headless {form.headless?'On':'Off'}</button><span className={`connection-pill ${form.passwordSet?'ready':''}`}>{form.passwordSet?'Credentials saved':'Setup needed'}</span></div>
-          <div className="form-grid"><label>Username<input value={form.username} onChange={e=>update('username',e.target.value)} autoComplete="username"/></label><label>Password<input type="password" value={form.password} onChange={e=>update('password',e.target.value)} placeholder={form.passwordSet?'Saved securely · leave blank to keep':'Enter your password'} autoComplete="new-password"/></label></div>
-          <label>Queue URL<input type="url" value={form.queueUrl} onChange={e=>update('queueUrl',e.target.value)} required/></label>
-          <p id="titlevision-headless-help" className="field-help">Headless hides the TitleVision browser for captures and background ETA previews. Save settings to apply.</p>
-          {desktop&&<><label className="check-row"><input type="checkbox" checked={form.etaWrites===true} disabled={busy||running||form.etaWritesForced} onChange={e=>update('etaWrites',e.target.checked)}/> Allow reviewed SLA/ETA updates</label>
-          <p className="field-help">{form.etaWritesForced?'The launcher controls this setting. ':''}Each batch requires approval. Background scans only read orders.</p></>}
         </div>
       </>:tab==='updates'?<Updates running={running}/>:<>
         <div className="settings-section"><h3>Local data & recovery</h3><p className="field-help">Captures, pending syncs, and saved reports stay in your Windows profile. Backups exclude passwords and private keys.</p><code className="data-path">{form.dataPath}</code><div className="settings-actions"><button type="button" className="secondary" onClick={()=>action(()=>window.desktop.openDataFolder())}><FolderOpen size={16}/>Open data folder</button><button type="button" className="secondary" disabled={busy||running} onClick={()=>action(async()=>{const value=await window.desktop.backup();if(value.saved)setMessage(`Backup saved: ${value.path}`);})}><Download size={16}/>Create backup</button><button type="button" className="secondary" disabled={busy||running} onClick={()=>action(async()=>{const value=await window.desktop.restoreBackup();if(value.restored)setMessage('Workspace restored. Reopening…');})}><Upload size={16}/>Restore backup</button></div></div>
@@ -148,10 +156,10 @@ function Connections({onClose,running,initialTab='connections',sheetSyncSetup=fa
   </Dialog>;
 }
 
-const PAGES=[['captures','Saved captures'],['daily','Daily Orders'],['monthly','Monthly Orders'],['sla','SLA Status'],['eta','SLA/ETA Update'],['slaCompare','SLA Compare'],['capacity','Capacity Report'],['changes','Changes between captures']];
-export function DesktopTools({onNavigate,onImport,running}) {
+const PAGES=[['captures','Saved captures'],['daily','Daily Orders'],['monthly','Monthly Orders'],['sla','SLA Status'],['eta','SLA/ETA Update'],['capacity','Capacity Report'],['changes','Changes between captures']];
+export function DesktopTools({reportMode,onNavigate,onImport,running}) {
   const [settings,setSettings]=useState(false),[commands,setCommands]=useState(false),[query,setQuery]=useState(''),[settingsTab,setSettingsTab]=useState('connections');
-  const [sheetSyncSetup,setSheetSyncSetup]=useState(false);
+  const [sheetSyncSetup,setSheetSyncSetup]=useState(false),[etaSetup,setEtaSetup]=useState(false);
   const [updateState,setUpdateState]=useState(null),[connectionRecovery,setConnectionRecovery]=useState(null);
   useEffect(()=>{
     let active=true;
@@ -162,15 +170,15 @@ export function DesktopTools({onNavigate,onImport,running}) {
     return()=>{active=false;unsubscribe?.();};
   },[]);
   useEffect(()=>{
-    const open=event=>{setSheetSyncSetup(event?.detail?.sheetSyncSetup===true);setSettingsTab('connections');setSettings(true);};
+    const open=event=>{setSheetSyncSetup(event?.detail?.sheetSyncSetup===true);setEtaSetup(event?.detail?.etaSetup===true);setSettingsTab('connections');setSettings(true);};
     const keyboard=e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setQuery('');setCommands(value=>!value);}if((e.ctrlKey||e.metaKey)&&e.key===','){e.preventDefault();setSettings(true);}};
     const unsubscribe=window.desktop?.onCommand(command=>{if(command==='settings')open();if(command==='updates'){setSettingsTab('updates');setSettings(true);}if(command==='commands'){setQuery('');setCommands(true);}});
     window.addEventListener('datatrace:settings',open);window.addEventListener('keydown',keyboard);
     return()=>{unsubscribe?.();window.removeEventListener('datatrace:settings',open);window.removeEventListener('keydown',keyboard);};
   },[]);
-  const options=[...PAGES.map(([id,label])=>({label,action:()=>onNavigate(id)})),{label:'Import Excel or CSV',action:onImport},{label:'Connections & settings',action:()=>setSettings(true)}].filter(item=>item.label.toLowerCase().includes(query.toLowerCase()));
+  const options=[...PAGES.filter(([id])=>reportMode==='excel'||!['daily','monthly'].includes(id)).map(([id,label])=>({label,action:()=>onNavigate(id)})),{label:'Import Excel or CSV',action:onImport},{label:'Connections & settings',action:()=>setSettings(true)}].filter(item=>item.label.toLowerCase().includes(query.toLowerCase()));
   return <>{connectionRecovery&&<button className="secondary" onClick={()=>{setSettingsTab('connections');setSettings(true);}}>Review connections</button>}{updateState?.status==='available'&&<button className="secondary" title={`Download version ${updateState.version}`} onClick={()=>{setSettingsTab('updates');setSettings(true);}}><Download size={15}/>Version {updateState.version} available</button>}<button className="quick-command" aria-label="Quick actions" onClick={()=>{setQuery('');setCommands(true);}}><Command size={15}/><span>Quick actions</span><kbd>Ctrl K</kbd></button>
-    {settings&&<Connections onClose={()=>{setSettings(false);setSheetSyncSetup(false);}} running={running} initialTab={settingsTab} sheetSyncSetup={sheetSyncSetup}/>}
+    {settings&&<Connections onClose={()=>{setSettings(false);setSheetSyncSetup(false);setEtaSetup(false);}} running={running} initialTab={settingsTab} sheetSyncSetup={sheetSyncSetup} etaSetup={etaSetup}/>}
     {commands&&<Dialog title="Quick actions" onClose={()=>setCommands(false)} className="command-dialog" initialFocus=".command-search input"><div className="command-search"><Command size={19}/><input aria-label="Find an action" autoFocus placeholder="Where would you like to go?" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&options[0]){e.preventDefault();setCommands(false);options[0].action();}}}/></div><div className="command-results">{options.map(item=><button key={item.label} onClick={()=>{setCommands(false);item.action();}}>{item.label}<ArrowRight size={15}/></button>)}{!options.length&&<p className="muted">No matching actions</p>}</div><div className="command-hint">Tab to move · Enter to open · Esc to close</div></Dialog>}
   </>;
 }

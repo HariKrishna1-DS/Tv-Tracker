@@ -20,7 +20,7 @@ export function restorePanelContext(saved, state, readyIds, build) {
     selected: [...new Set(saved.selected.filter(id => ready.has(id)))],
     filter: typeof saved.filter === 'string' ? saved.filter : 'actionable',
     search: typeof saved.search === 'string' ? saved.search.slice(0, 500) : '',
-    view: ['work', 'coverage', 'history', 'settings'].includes(saved.view) ? saved.view : 'work',
+    view: ['work', 'coverage', 'history', 'settings', 'report'].includes(saved.view) ? saved.view : 'work',
     review: saved.review === true,
     batch: [...new Set(saved.batch.filter(id => ready.has(id)))]
   };

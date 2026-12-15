@@ -1,7 +1,7 @@
 """Previewed production workbook additions, status and completion-date updates."""
 from collections import Counter
 from copy import copy
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -11,8 +11,10 @@ import re
 import shutil
 import threading
 from uuid import uuid4
+from zipfile import BadZipFile
 
 from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.formula.translate import Translator
 from openpyxl.utils import get_column_letter
 from openpyxl.styles.numbers import is_date_format
@@ -112,26 +114,44 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def discover(folder):
+def discover(folder, *, single_report=False):
     path = Path(str(folder).strip().strip('"')).expanduser()
-    if not path.is_absolute() or not path.is_dir():
-        raise ValueError('Enter an existing absolute folder path on the computer running Tv Tracker.')
-    found = {'full': [], 'co': []}
-    for file in path.glob('*.xlsx'):
-        if file.name.startswith('~$'):
-            continue
-        name = norm(file.stem)
-        if name.startswith('tvsearchproductionreportfullsearch'):
-            found['full'].append(file)
-        elif name.startswith('tvsearchproductionreportcoandupdate'):
-            found['co'].append(file)
-    if any(len(files) != 1 for files in found.values()):
-        raise ValueError('The folder must contain exactly one Full Search report and one C-O and Update report. Use a separate folder for each month.')
-    return {kind: files[0] for kind, files in found.items()}
+    if not path.is_absolute():
+        raise ValueError('Enter an existing folder or Excel file path that Tv Tracker can access.')
+
+    def is_workbook(file):
+        return (file.suffix.lower() in ('.xlsx', '.xlsm')
+                and not file.name.startswith(('~$', '.tv-tracker-')) and file.is_file())
+
+    if path.suffix.lower() in ('.xlsx', '.xlsm') and not path.is_dir():
+        if is_workbook(path):
+            return {'report': path}
+        raise ValueError(f'Cannot open the Excel report "{path.name}". Check the file name and access to its folder or network share.')
+    if not path.is_dir():
+        raise ValueError('Enter an existing folder or Excel file path that Tv Tracker can access.')
+
+    workbooks = [file for file in path.iterdir() if is_workbook(file)]
+    if len(workbooks) == 1:
+        return {'report': workbooks[0]}
+    reports = [file for file in workbooks if norm(file.stem).startswith('tvsearchproductionreport')]
+    split_prefixes = {'full': 'tvsearchproductionreportfullsearch', 'co': 'tvsearchproductionreportcoandupdate'}
+    consolidated = [file for file in reports if not norm(file.stem).startswith(tuple(split_prefixes.values()))]
+    if not single_report and not consolidated and len(reports) == 2:
+        legacy = {kind: file for kind, prefix in split_prefixes.items()
+                  for file in reports if norm(file.stem).startswith(prefix)}
+        if len(legacy) == 2:
+            return legacy
+    if reports:
+        candidates = reports if single_report else consolidated or reports
+        selected = max(candidates, key=lambda file: (file.stat().st_mtime_ns, file.name))
+        return {'report': selected}
+    if workbooks:
+        raise ValueError('Multiple Excel workbooks found. Enter the full path to the production report.')
+    raise ValueError('No Excel report (.xlsx or .xlsm) found in this folder.')
 
 
 def template(path, *, data_only=False):
-    book = load_workbook(path, data_only=data_only)
+    book = load_workbook(path, data_only=data_only, keep_vba=not data_only and path.suffix.lower() == '.xlsm')
     matches = []
     for sheet in book:
         for r in range(1, min(sheet.max_row, 15) + 1):
@@ -152,10 +172,44 @@ def template(path, *, data_only=False):
     return book, sheet, header_row, headers, existing, products
 
 
-def production_serial_numbers(folder, order_numbers):
+def workbook_orders(rows, headers, order_index, status_index, queue):
+    """Show the worksheet's orders and values with SLA Status alongside them."""
+    columns = ['Order Number', 'Status', 'SLA Category', 'Workbook Status']
+    headings = {}
+    for index, header in enumerate(headers):
+        if not header or index in (order_index, status_index):
+            continue
+        name = header
+        suffix = 2
+        while name in columns:
+            name = f'{header} ({suffix})'
+            suffix += 1
+        headings[index] = name
+        columns.append(name)
+
+    orders = []
+    for cells in rows:
+        identity = cells[order_index]
+        if not number(identity):
+            continue
+        sla = queue.get(number(identity), {})
+        order = {'Order Number': str(identity), 'Status': sla.get('Status', ''),
+                 'SLA Category': sla.get('SLA Category', ''), 'Workbook Status': out_time_text(cells[status_index])}
+        for index, heading in headings.items():
+            value = cells[index]
+            if isinstance(value, (date, time)):
+                value = value.isoformat()
+            elif isinstance(value, timedelta):
+                value = str(value)
+            order[heading] = value
+        orders.append(order)
+    return columns, orders
+
+
+def production_serial_numbers(folder, order_numbers, *, single_report=False):
     order_keys = {completion_order_number(order) for order in order_numbers}
     serials = {}
-    for path in discover(folder).values():
+    for path in discover(folder, single_report=single_report).values():
         book, sheet, header_row, headers, _, _ = template(path, data_only=True)
         try:
             order_column = next(i for i, header in enumerate(headers) if norm(header) == 'ordernumber')
@@ -217,7 +271,7 @@ def read_completion_report(data, excluded_orders=None, record_timestamp=None):
 
 
 def plan(folder, report, routes=None, comparison_rows=None, status_overrides=None, completion_times=None,
-         export_options=None, *, product_completion_times=None):
+         export_options=None, *, product_completion_times=None, shared_report_path=False):
     from monthly_production import local_datetime
     exact_times = {key: local_datetime(value) for key, value in completion_order_index(completion_times).items()}
     product_times_by_order = completion_order_index(product_completion_times)
@@ -228,17 +282,26 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
         options.update(export_options)
     if not any(options.values()):
         raise ValueError('Turn on at least one export option.')
-    files = discover(folder)
+    files = discover(folder, single_report=shared_report_path)
+    queue = {}
+    for row in report.get('rows', []) + report.get('excluded_rows', []):
+        key = number(row.get('Order Number'))
+        if key:
+            queue.setdefault(key, row)
+    workbook_columns = workbook_rows = None
     info, known = {}, {}
     for kind, path in files.items():
-        book, sheet, hr, headers, existing, products = template(path)
+        book, sheet, hr, headers, existing, products = template(path, data_only=kind == 'report')
         order_index=next(i for i,h in enumerate(headers) if norm(h)=='ordernumber')
         product_index=next(i for i,h in enumerate(headers) if norm(h)=='product')
         status_index=next(i for i,h in enumerate(headers) if norm(h)=='status')
-        protected={number(row[order_index]) for row in sheet.iter_rows(min_row=hr+1,values_only=True)
-                   if row[order_index] and protected_status(row[status_index])}
+        cells = list(sheet.iter_rows(min_row=hr+1, values_only=True))
+        statuses = {number(row[order_index]): out_time_text(row[status_index]) for row in cells if row[order_index]}
+        protected = {number(row[order_index]) for row in cells if row[order_index] and protected_status(row[status_index])}
+        if kind == 'report':
+            workbook_columns, workbook_rows = workbook_orders(cells, headers, order_index, status_index, queue)
         info[kind] = dict(path=path, sheet=sheet.title, headers=headers, existing=existing,
-                          sha256=digest(path), additions=[], changes=[], skipped=0, statuses={number(row[next(i for i,h in enumerate(headers) if norm(h)=='ordernumber')]):str(row[next(i for i,h in enumerate(headers) if norm(h)=='status')] or '') for row in sheet.iter_rows(min_row=hr+1,values_only=True) if row[next(i for i,h in enumerate(headers) if norm(h)=='ordernumber')]})
+                          sha256=digest(path), additions=[], changes=[], skipped=0, statuses=statuses)
         info[kind]['protected']=protected
         times, tv_updates, kept, unmatched = [], [], 0, 0
         out_index = next((i for i,h in enumerate(headers) if norm(h)=='outtime'), None)
@@ -283,29 +346,24 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
         for product in products:
             known.setdefault(norm(product), set()).add(kind)
         book.close()
-    # Use the same saved comparison and classification as SLA Compare.
-    from sla_compare import compare_sla_with_production, normalize_status
-    if comparison_rows is None:
-        from sla_compare import read_production_file
-        comparison_rows = [row for path in files.values() for row in read_production_file(path)]
-    comparison = compare_sla_with_production(report, comparison_rows, report.get('preview_name', ''))
-    # Only statuses shared with the selected SLA Status report are eligible.
-    # A production-only label (for example QC in Progress) must not create a
-    # Production Report status change. The applied value remains the queue status.
-    status_rows = report.get('summary') if 'summary' in report else report.get('rows', [])
-    allowed_statuses = {norm(normalize_status(row.get('Status', ''))) for row in (status_rows or [])
-                        if row.get('Status') and norm(row['Status']) != 'grandtotal'}
-    moved = {number(row['order_number']):row for row in comparison['orders']
-             if row['match_type']=='status_moved'
-             and norm(normalize_status(row.get('sla_status'))) in allowed_statuses
-             and norm(normalize_status(row.get('prod_status'))) in allowed_statuses}
-    seen, unresolved, counts = set(), set(), Counter()
+    from sla_compare import assignment_pending, compare_sla_with_production, normalize_status, read_production_file
+    moved = {}
+    if 'report' not in files:
+        # Preserve the saved comparison and status eligibility rules for split reports.
+        if comparison_rows is None:
+            comparison_rows = [row for path in files.values() for row in read_production_file(path)]
+        comparison = compare_sla_with_production(report, comparison_rows, report.get('preview_name', ''))
+        status_rows = report.get('summary') if 'summary' in report else report.get('rows', [])
+        allowed_statuses = {norm(normalize_status(row.get('Status', ''))) for row in (status_rows or [])
+                            if row.get('Status') and norm(row['Status']) != 'grandtotal'}
+        moved = {number(row['order_number']): row for row in comparison['orders']
+                 if row['match_type'] == 'status_moved'
+                 and norm(normalize_status(row.get('sla_status'))) in allowed_statuses
+                 and norm(normalize_status(row.get('prod_status'))) in allowed_statuses}
+    unresolved, counts = set(), Counter()
     preview = []
-    for raw in report.get('rows', []) + report.get('excluded_rows', []):
+    for key, raw in queue.items():
         row = google_row(raw)
-        key = number(row['Order Number'])
-        if not key or key in seen: continue
-        seen.add(key)
         product = str(row['Product']).strip()
         counts[product] += 1
         explicit = (routes or {}).get(product)
@@ -318,12 +376,21 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
         if present:
             info[present]['skipped'] += 1
             old = info[present]['statuses'].get(key, '')
-            if key in moved and not any(key in item['protected'] for item in info.values()):
+            protected = any(key in item['protected'] for item in info.values())
+            if present == 'report':
+                target = row['Status']
+                if (not protected and not assignment_pending(old) and target not in ('', '(Blank)')
+                        and normalize_status(old).casefold() != normalize_status(target).casefold()):
+                    info[present]['changes'].append(dict(row, PreviousStatus=old))
+            elif key in moved and not protected:
                 change = moved[key]
                 info[present]['changes'].append(dict(row, PreviousStatus=change['imported_prod_status'], Status=change['sla_status']))
             preview.append(dict(row,Destination=files[present].name))
             continue
-        kind = explicit if explicit in files else default_product_destination(product)
+        if 'report' in files:
+            kind = 'report'
+        else:
+            kind = explicit if explicit in files else default_product_destination(product)
         if kind is None:
             kind = next(iter(choices)) if len(choices)==1 else None
         if kind is None:
@@ -365,7 +432,7 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
         if not (options['new_orders'] and options['completion_times']): item.pop('exact_times', None)
     if not options['new_orders']: unresolved.clear()
     payload = {'export_options': options, 'preview_id': report.get('preview_id'), 'rows': preview,
-               'files': {k: v['sha256'] for k,v in info.items()}, 'routes': routes or {},
+               'files': {k: (v['path'].name, v['sha256']) for k,v in info.items()}, 'routes': routes or {},
                'changes': {k:v['changes'] for k,v in info.items()}, 'status_overrides':status_overrides or {},
                'completion_updates':{k:v['completion_updates'] for k,v in info.items()}}
     payload['completed_tv_updates'] = {k:v['completed_tv_updates'] for k,v in info.items()}
@@ -373,7 +440,8 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
     fingerprint = sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
     return info, dict(fingerprint=fingerprint, preview_id=report.get('preview_id'),
         preview_name=report.get('preview_name'), columns=GOOGLE_COLUMNS,
-        rows=preview, unresolved=sorted(unresolved), products=dict(counts), export_options=options,
+        rows=workbook_rows if workbook_rows is not None else preview, workbook_columns=workbook_columns,
+        unresolved=sorted(unresolved), products=dict(counts), export_options=options,
         export_options_version=1, candidate_reports=candidate_reports, candidate_fingerprint=candidate_fingerprint,
         reports=[{'kind':k, 'name':v['path'].name, 'sheet':v['sheet'],
             'existing':len(v['existing']), 'missing':len(v['additions']), 'skipped':v['skipped'],
@@ -525,7 +593,7 @@ def append_rows(path, rows, changes=None, completion_updates=None, completed_tv_
 
 
 def proceed(info, output, export_options=None):
-    """Stage both files, verify no external edits, back up, then replace with rollback."""
+    """Stage the updates, verify no external edits, then back up and replace the workbooks."""
     output.mkdir(parents=True, exist_ok=False)
     staged, backups, replaced = {}, {}, []
     try:
@@ -567,28 +635,28 @@ def proceed(info, output, export_options=None):
     return {k:str(p) for k,p in backups.items()}
 
 
-def revert_checkpoint(folder, exports):
+def revert_checkpoint(folder, exports, *, single_report=False):
     """Find the latest successful Proceed, including backups from older app versions."""
     if not folder: return None
-    files=discover(folder)
+    files=discover(folder, single_report=single_report)
     backup_root=next(iter(files.values())).parent/'.tv-tracker-backups'
     if not backup_root.is_dir(): return None
     for directory in sorted(backup_root.iterdir(),key=lambda p:p.stat().st_mtime_ns,reverse=True):
         if not directory.is_dir() or not re.fullmatch('[a-f0-9]{32}',directory.name): continue
         output=exports/directory.name
         if not (output/'files.json').is_file(): continue
-        # Never offer a second rollback into an older transaction automatically.
-        if (output/'reverted.json').exists(): return None
         names=json.loads((output/'files.json').read_text())
         if any(names.get(kind)!=path.name for kind,path in files.items()): continue
+        # Never offer a second rollback into an older transaction for these files.
+        if (output/'reverted.json').exists(): return None
         changed={kind:path for kind,path in files.items() if (directory/path.name).is_file()}
         if not changed: continue
         return dict(token=directory.name,files=files,changed=changed,backup=directory,output=output)
     return None
 
 
-def revert_available(folder, exports):
-    try: checkpoint=revert_checkpoint(folder,exports)
+def revert_available(folder, exports, *, single_report=False):
+    try: checkpoint=revert_checkpoint(folder,exports,single_report=single_report)
     except (OSError,ValueError): return None
     if not checkpoint: return None
     return {'token':checkpoint['token'],'files':[path.name for path in checkpoint['changed'].values()]}
@@ -866,7 +934,9 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
             return jsonify(error='Upload the ExcelReports again to look up production S.No values.'), 404
         try:
             details = json.loads(details_file.read_text())
-            return jsonify(serials=production_serial_numbers(body.get('folder', ''), details.get('order_numbers', {})))
+            return jsonify(serials=production_serial_numbers(
+                body.get('folder', ''), details.get('order_numbers', {}),
+                single_report=body.get('shared_report_path') is True))
         except ValueError as error:
             return jsonify(error=str(error)), 400
         except Exception:
@@ -879,11 +949,13 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
             return resolve_conflicts()
         if action not in ('check','proceed','revert'): return jsonify(error='Unknown action'),404
         body=request.get_json(silent=True) or {}
+        folder = body.get('folder', '')
+        shared_report_path = body.get('shared_report_path') is True
         try:
             if not isinstance(body.get('routes',{}),dict): raise ValueError('Invalid product destinations.')
             with LOCK:
                 if action=='revert':
-                    checkpoint=revert_checkpoint(body.get('folder',''),exports)
+                    checkpoint=revert_checkpoint(folder,exports,single_report=shared_report_path)
                     if not checkpoint or body.get('token')!=checkpoint['token']:
                         return jsonify(error='The restore point changed or is unavailable. Check the folder again.'),409
                     revert_excel(checkpoint)
@@ -906,7 +978,7 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                     details_file = source.with_name(token+'_details.json')
                     if details_file.is_file():
                         product_completion_times = json.loads(details_file.read_text()).get('product_times', {})
-                info,result=plan(body.get('folder',''),report,body.get('routes'), saved_comparison.get('rows') or None, body.get('status_overrides'), completion_times, body.get('export_options'), product_completion_times=product_completion_times)
+                info,result=plan(folder,report,body.get('routes'), saved_comparison.get('rows') or None, body.get('status_overrides'), completion_times, body.get('export_options'), product_completion_times=product_completion_times, shared_report_path=shared_report_path)
                 if action=='proceed':
                     if result['unresolved']: raise ValueError('Choose destinations for all unfamiliar products, then check again.')
                     if body.get('fingerprint')!=result['fingerprint']:
@@ -917,15 +989,18 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                         'url':f'/api/production-report/download/{token}/{kind}'} for kind,v in info.items()])
                     (exports/token/'files.json').write_text(json.dumps({k:v['path'].name for k,v in info.items()}))
                     result.update(refresh_imports(item['path'] for item in info.values()))
-                result['revert']=revert_available(body.get('folder',''),exports)
-                workspace.save(production_report_folder=str(next(iter(info.values()))['path'].parent))
+                result['revert']=revert_available(folder,exports,single_report=shared_report_path)
+                if not shared_report_path:
+                    workspace.save(production_report_folder=str(Path(str(folder).strip().strip('"')).expanduser()))
                 return jsonify(result)
+        except (BadZipFile, InvalidFileException):
+            return jsonify(error='Open the production report in Excel and save it as a valid .xlsx or .xlsm workbook.'),400
         except (ValueError,KeyError,PermissionError,OSError) as exc:
             return jsonify(error=str(exc) if not isinstance(exc,PermissionError) else 'Close the workbooks in Excel and check write permission for the folder.'),400
 
     @app.get('/api/production-report/download/<token>/<kind>')
     def production_download(token,kind):
-        if not re.fullmatch('[a-f0-9]{32}',token) or kind not in ('full','co'): return jsonify(error='Download not found'),404
+        if not re.fullmatch('[a-f0-9]{32}',token) or kind not in ('report','full','co'): return jsonify(error='Download not found'),404
         folder=exports/token
         try: name=json.loads((folder/'files.json').read_text())[kind]
         except (OSError,KeyError): return jsonify(error='Download not found'),404

@@ -68,8 +68,12 @@ function validateUiPreferences(input, previous = {theme:'system', orderViews:[]}
   const object = value => value && typeof value === 'object' && !Array.isArray(value);
   const text = (value, max) => typeof value === 'string' && value.length <= max;
   if (!object(input) || Buffer.byteLength(JSON.stringify(input)) > 131072 ||
-      Object.keys(input).some(key => !['theme','orderViews','sidebarCollapsed','tableLayout'].includes(key))) throw Error('Invalid workspace preferences.');
+      Object.keys(input).some(key => !['theme','orderViews','sidebarCollapsed','tableLayout','productionReportPath'].includes(key))) throw Error('Invalid workspace preferences.');
   const next = {...previous};
+  if ('productionReportPath' in input) {
+    if (!text(input.productionReportPath, 32767)) throw Error('Invalid production report path.');
+    next.productionReportPath = input.productionReportPath;
+  }
   if ('tableLayout' in input) {
     const value = input.tableLayout;
     if (!object(value) || !['compact','all','custom'].includes(value.mode) ||

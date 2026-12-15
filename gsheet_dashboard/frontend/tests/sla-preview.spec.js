@@ -94,7 +94,7 @@ test('captured rows and unique orders reconcile and repeated rows are inspectabl
   expect(errors).toEqual([]);
 });
 
-test('preview selection updates SLA cards, statuses, detail rows, chart and download without changing Overview',async({page})=>{
+test('preview selection updates SLA cards, statuses, detail rows and download without changing Overview',async({page})=>{
   const {errors,publications,refreshes}=await setup(page);
   const select=page.getByRole('combobox',{name:'SLA preview'});
   await expect(select).toHaveValue('3');
@@ -108,7 +108,6 @@ test('preview selection updates SLA cards, statuses, detail rows, chart and down
   await expect(page.getByRole('button',{name:'Future SLA 2',exact:true})).toBeVisible();
   await expect(table.getByRole('button',{name:'QC in Progress, Grand Total: 1 orders',exact:true})).toBeVisible();
   await expect(page.getByRole('link',{name:'Download SLA Status'})).toHaveAttribute('href','/api/export/report?sheet=SLA%20Status&preview_id=2');
-  await expect(page.getByRole('region',{name:'SLA status bar chart'})).toBeVisible();
   await page.getByRole('button',{name:'Grand Total 4',exact:true}).click();
   const dialog=page.getByRole('dialog');
   await expect(dialog.locator('tbody tr')).toHaveCount(4);
@@ -150,8 +149,9 @@ test('an empty preview history shows zero SLA totals and never the production re
 
 test('SLA status shows only selected-preview orders and its category counts reconcile',async({page})=>{
   const {errors}=await setup(page);
-  await expect(page.getByText('Only orders in preview3 are included.',{exact:false})).toBeVisible();
-  await expect(page.locator('.sla-total-equation')).toHaveText('Future SLA 1 + Negative SLA 1 + Today SLA 1 = Grand Total 3');
+  for(const label of ['Future SLA 1','Negative SLA 1','Today SLA 1','Grand Total 3']){
+    await expect(page.getByRole('button',{name:label,exact:true})).toBeVisible();
+  }
   await expect(page.getByRole('button',{name:'View missing orders',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'View current orders',exact:true}).click();
   const dialog=page.getByRole('dialog');

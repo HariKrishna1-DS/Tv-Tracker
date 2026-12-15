@@ -177,23 +177,29 @@ jobs:
           $folder = "release/$version"
           $assets = @("$folder/Tv-Tracker-$version-x64.exe", "$folder/Tv-Tracker-$version-x64.exe.blockmap", "$folder/latest.yml", "$folder/Tv-Tracker-$version-x64.zip", "$folder/Tv-Tracker-$version-source.zip", "$folder/SHA256SUMS.txt")
           $installer = "$folder/Tv-Tracker-$version-x64.exe"
-          # Preserve the owner's unsigned 2.6.0 exception and explicitly
-          # authorized 1.0.2, 1.0.3, 1.0.4, 1.0.8, 1.0.9, 1.0.10, 1.0.11, 1.0.12, 1.0.13, 1.0.14, 1.0.15, 1.0.16, 1.0.17, 1.0.18, 1.0.19, 1.0.20, 1.0.21, 1.0.22, 1.0.23, 2.0.1, 2.0.2, 2.0.3, 2.0.4, 2.0.5, 2.0.6, and 2.0.7 application-branch releases.
+          # Each unsigned application-branch release requires a version-specific exception.
           $signature = Get-AuthenticodeSignature -LiteralPath $installer
-          $allowUnsigned = $signature.Status -eq 'NotSigned' -and ($version -eq '2.6.0' -or ($version -in @('1.0.2', '1.0.3', '1.0.4', '1.0.8', '1.0.9', '1.0.10', '1.0.11', '1.0.12', '1.0.13', '1.0.14', '1.0.15', '1.0.16', '1.0.17', '1.0.18', '1.0.19', '1.0.20', '1.0.21', '1.0.22', '1.0.23', '2.0.1', '2.0.2', '2.0.3', '2.0.4', '2.0.5', '2.0.6', '2.0.7') -and $env:GITHUB_REF -eq 'refs/heads/tv-tracker-app'))
+          $unsignedApplicationReleases = @(
+            '1.0.2', '1.0.3', '1.0.4', '1.0.8', '1.0.9', '1.0.10', '1.0.11', '1.0.12', '1.0.13',
+            '1.0.14', '1.0.15', '1.0.16', '1.0.17', '1.0.18', '1.0.19', '1.0.20', '1.0.21', '1.0.22', '1.0.23',
+            '2.0.1', '2.0.2', '2.0.3', '2.0.4', '2.0.5', '2.0.6', '2.0.7', '2.0.8'
+          )
+          $appBranchException = $version -in $unsignedApplicationReleases -and $env:GITHUB_REF -eq 'refs/heads/tv-tracker-app'
+          $allowUnsigned = $signature.Status -eq 'NotSigned' -and ($version -eq '2.6.0' -or $appBranchException)
           if ($signature.Status -ne 'Valid' -and -not $allowUnsigned) {
-            throw "Public release requires a valid signing certificate. Installer signature status: $($signature.Status). Unsigned exceptions apply only to 2.6.0 and application-branch 1.0.2/1.0.3/1.0.4/1.0.8/1.0.9/1.0.10/1.0.11/1.0.12/1.0.13/1.0.14/1.0.15/1.0.16/1.0.17/1.0.18/1.0.19/1.0.20/1.0.21/1.0.22/1.0.23/2.0.1/2.0.2/2.0.3/2.0.4/2.0.5/2.0.6/2.0.7."
+            throw "Public release requires a valid signing certificate for version $version. Installer signature status is $($signature.Status)."
           }
           $signingNote = if ($signature.Status -eq 'Valid') { 'The Windows installer is digitally signed.' } else { 'The Windows installer is unsigned. Windows may show an unknown-publisher warning.' }
           foreach ($asset in $assets) { if (!(Test-Path -LiteralPath $asset)) { throw "Missing release asset: $asset" } }
           $notes = "docs/TV_TRACKER_$($version.Replace('.', '_'))_RELEASE.md"
           $body = if (Test-Path -LiteralPath $notes) { Get-Content -LiteralPath $notes -Raw } else { "Tv Tracker $version" }
-          @($body, '', "Download Tv-Tracker-$version-x64.exe from Assets to install on Windows x64.", 'When replacing a 2.x installation with 1.0.x, install manually because the updater prevents downgrades.', 'Local captures and encrypted connections are retained.', '', $signingNote, 'Installer SHA-512 is verified against latest.yml; SHA256SUMS.txt covers all downloadable files.', '', "Build source commit: $env:GITHUB_SHA") | Set-Content release-notes.txt
+          $buildPrefix = if ($env:REUPDATE -eq 'true') { "Tv-Tracker-$version-build-$env:GITHUB_RUN_NUMBER" } else { "Tv-Tracker-$version" }
+          $checksumName = if ($env:REUPDATE -eq 'true') { "$buildPrefix-SHA256SUMS.txt" } else { 'SHA256SUMS.txt' }
+          @($body, '', "Download $buildPrefix-x64.exe from Assets to install on Windows x64.", 'When replacing a 2.x installation with 1.0.x, install manually because the updater prevents downgrades.', 'Local captures and encrypted connections are retained.', '', $signingNote, "Installer SHA-512 is verified against latest.yml. Use $checksumName to verify the downloads for this build.", '', "Build source commit: $env:GITHUB_SHA") | Set-Content release-notes.txt
           if ($env:REUPDATE -eq 'true') {
             # Keep the previous installer usable until the new manifest is uploaded.
             $manifest = "$folder/latest.yml"
             $prefix = "Tv-Tracker-$version"
-            $buildPrefix = "$prefix-build-$env:GITHUB_RUN_NUMBER"
             $newAssets = foreach ($asset in $assets | Where-Object { (Split-Path $_ -Leaf).StartsWith($prefix) }) {
               $name = (Split-Path $asset -Leaf).Replace($prefix, $buildPrefix)
               $destination = Join-Path $folder $name
@@ -202,7 +208,7 @@ jobs:
             }
             $manifestText = (Get-Content -LiteralPath $manifest -Raw).Replace("$prefix-x64.exe", "$buildPrefix-x64.exe")
             Set-Content -LiteralPath $manifest -Value $manifestText -NoNewline
-            $checksum = "$folder/$buildPrefix-SHA256SUMS.txt"
+            $checksum = "$folder/$checksumName"
             @($newAssets) + @($manifest) | ForEach-Object {
               "$((Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)"
             } | Set-Content -LiteralPath $checksum

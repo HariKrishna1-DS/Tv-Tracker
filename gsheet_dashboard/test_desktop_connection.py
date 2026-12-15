@@ -1,12 +1,15 @@
 """Read-only connection recovery and safe update shutdown regressions."""
+from datetime import datetime
+import json
 import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
-from server import create_app
+from server import IST, create_app
 from preview_store import PreviewStore
 from test_tracker_v2 import Book, Sheet
 
@@ -24,6 +27,7 @@ class ConnectionTests(unittest.TestCase):
         self.base.start()
         self.addCleanup(self.base.stop)
 
+    @patch('server.SPREADSHEET_ID', 'fixture-sheet')
     def test_connection_recovers_gaps_without_cloud_writes_or_pending_sync(self):
         book = Book()
         book.sheets.append(Sheet('Sheet1', 0, [['Preview', 'Preview Timestamp', 'Order Number'], ['preview6', '2026-09-30T09:00:00+05:30', 'A'], ['preview34', '2026-10-02T09:00:00+05:30', 'B']]))
@@ -45,6 +49,46 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 502)
         self.assertIn('import the service-account JSON key', response.json['error'])
         self.assertEqual(PreviewStore(self.root / 'previews').list(), [])
+
+    def test_first_queue_capture_requires_only_titlevision_credentials(self):
+        queue = [{'Order Number': 'TV-101', 'Arrival Time': '12/15/2026 09:00 AM', 'Task Status': 'Available'}]
+        now = datetime(2026, 12, 15, 13, 0, tzinfo=IST)
+        cases = [('', '', False), ('fixture-sheet', '', False), ('', 'fixture-key', False), ('', '', True)]
+        for index, (sheet, key, scheduled) in enumerate(cases):
+            with self.subTest(has_sheet=bool(sheet), has_key=bool(key), scheduled=scheduled):
+                workspace = self.root / str(index)
+                workspace.mkdir()
+                (workspace / 'sync_schedule.json').write_text(json.dumps({'enabled': True, 'times': ['13:00']}))
+                with patch.dict(os.environ, {'GOOGLE_SERVICE_ACCOUNT_JSON': key, 'DATATRACE_USERNAME': 'fixture-user',
+                                             'DATATRACE_PASSWORD': 'fixture-pass', 'DATATRACE_EXTRACTOR_DIR': 'fixture'}), \
+                        patch('server.SPREADSHEET_ID', sheet), patch('server.BASE_DIR', workspace), \
+                        patch('datatrace_sync.BASE_DIR', workspace), \
+                        patch('portal_worker.PortalWorker.capture', return_value=queue) as capture, \
+                        patch('server.target_worksheet', side_effect=AssertionError('Capture must stay local')) as sheets:
+                    app = create_app()
+                    client = app.test_client()
+                    if scheduled:
+                        self.assertTrue(app.extensions['schedule_tick'](now))
+                    else:
+                        self.assertEqual(client.post('/api/extract', headers=self.headers).status_code, 202)
+                    for _ in range(200):
+                        state = client.get('/api/state', headers=self.headers).json
+                        if not state['job']['running']:
+                            break
+                        time.sleep(.02)
+                    else:
+                        self.fail('Capture did not finish')
+                    capture.assert_called_once()
+                    sheets.assert_not_called()
+                    self.assertFalse(state['capabilities']['google_configured'])
+                    self.assertTrue(state['capabilities']['titlevision_configured'])
+                    result = state['job']['result']
+                    self.assertIsNone(result['error'])
+                    self.assertTrue(result['saved_locally'])
+                    self.assertEqual(result['preview_name'], 'preview1')
+                    self.assertEqual(PreviewStore(workspace / 'previews').get(1)['rows'][0]['Order Number'], 'TV-101')
+                    self.assertIn(b'TV-101', client.get('/api/previews/1/download/csv', headers=self.headers).data)
+                    self.assertEqual(client.post('/api/sheet-sync', json={'enabled': True}, headers=self.headers).status_code, 409)
 
     def test_network_failure_does_not_claim_connection_or_allocate_preview(self):
         with patch('server.SPREADSHEET_ID', 'fixture'), patch('server.target_worksheet', side_effect=RuntimeError('network failed')):
@@ -74,7 +118,6 @@ class ConnectionTests(unittest.TestCase):
         self.assertTrue(entered.wait(3))
         self.assertEqual(client.post('/api/desktop/shutdown', json={'force': False}, headers=self.headers).status_code, 409)
         release.set()
-        import time
         for _ in range(100):
             if not client.get('/api/health', headers=self.headers).json['running']:
                 break

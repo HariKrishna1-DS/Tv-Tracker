@@ -71,12 +71,13 @@
 .production-main-actions svg{flex-shrink:0}
 @media(max-width:700px){.production-main-actions{gap:10px}.production-report .production-main-actions>button{width:100%;min-width:0;padding:13px 16px}}
 .production-report-files{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.production-report-files > article:only-child{grid-column:1/-1}
 .production-order-actions{display:flex;align-items:stretch;flex-wrap:wrap;gap:10px;margin:10px 0}
 .production-report-files .production-order-actions .production-order-count{margin:0}
-.production-report-files article{padding:20px;border:1px solid var(--line);border-radius:14px;background:var(--surface);overflow-wrap:anywhere}
+.production-report-files > article{min-width:0;container:production-metrics / inline-size;padding:20px;border:1px solid var(--line);border-radius:14px;background:var(--surface);overflow-wrap:anywhere}
 .production-report-files h3{margin:0;font-size:19px}.production-report-files strong{color:var(--accent);font-size:22px}
 .production-report .table-section{min-width:0}.production-report .table-scroll{max-width:100%;overflow:auto}
-@media(max-width:700px){.production-report-files{grid-template-columns:1fr}}
+@media(max-width:1100px){.production-report-files{grid-template-columns:minmax(0,1fr)}}
 .production-report-files .production-file-title{padding:0;border:0;background:transparent;font:inherit;color:var(--ink);cursor:pointer;text-align:left}.production-report-files .production-file-title:hover{color:var(--accent);text-decoration:underline;text-underline-offset:4px}.production-report-files .production-order-count{display:flex;align-items:center;gap:14px;flex-wrap:wrap;text-align:left;border:1px solid transparent;background:var(--accent-soft);border-radius:10px;padding:10px 12px;margin:10px 0;color:var(--accent);cursor:pointer}.production-report-files .production-order-count span{font-size:11px;font-weight:600}.production-report-files .production-order-count:hover{border-color:var(--accent)}.production-orders-dialog{width:min(1440px,96vw);max-width:96vw;max-height:92dvh}.production-orders-dialog .dialog-content{overflow:auto;max-height:calc(92dvh - 110px)}.production-orders-dialog .production-orders-search{max-width:540px;margin:16px 0}.production-orders-dialog .table-scroll{max-width:100%;overflow:auto;max-height:54dvh}.production-orders-dialog .table-section{min-width:0}.production-orders-dialog .table-section h2{font-size:17px}
 .studio-dialog .production-orders-search{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;padding:0 12px;min-height:42px}.studio-dialog .production-orders-search>svg{flex-shrink:0}.studio-dialog .production-orders-search input{flex:1;width:100%;min-width:0;border:0!important;background:transparent!important;outline:none;box-shadow:none;text-align:left}
 
@@ -138,8 +139,7 @@
 .production-report-files .production-order-count .production-metric-label{font-size:13px;line-height:1.5;font-weight:650;color:var(--ink)}
 .production-report-files .production-order-count>span:last-child{margin-top:auto;font-size:12px}
 .production-report-files article>p{font-size:13px;line-height:1.65;color:var(--muted);margin:6px 0}
-@media(min-width:701px) and (max-width:1100px){.production-report-files{grid-template-columns:1fr}}
-@media(max-width:480px){.production-completion-upload{padding:22px 14px}.production-report-files .production-order-actions{grid-template-columns:1fr}.production-report-files .production-order-actions .production-order-count{min-height:112px}.workspace .production-report-files article{padding:18px}}
+@media(max-width:480px){.production-completion-upload{padding:22px 14px}}
 
 /* Readable workbook cards with a consistent type hierarchy. */
 .workspace .production-report .table-section table tbody td{font-size:17px;line-height:1.65;padding:16px 18px;color:var(--ink)}
@@ -159,8 +159,14 @@
 .production-report-files .production-order-count>span:last-child{font-size:14px;font-weight:600;padding-top:8px}
 .production-report-files .production-order-count:hover:not(:disabled){box-shadow:0 5px 16px #102a4310;border-color:var(--accent)}
 .production-report-files .production-order-count:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
-@media(min-width:1101px) and (max-width:1400px){.production-report-files .production-order-actions{grid-template-columns:repeat(2,minmax(0,1fr))}.production-report-files .production-order-count:last-child{grid-column:1/-1}}
-@media(max-width:600px){.workspace .production-report-files article{padding:20px}.workspace .production-report-files h3{font-size:23px}.production-report-files .production-order-actions{grid-template-columns:1fr}.production-report-files .production-order-actions .production-order-count{min-height:158px}.production-report-files .production-order-count .production-metric-label{font-size:18px}}
+@container production-metrics (min-width:840px){
+  .production-report-files .production-order-actions{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@container production-metrics (max-width:420px){
+  .production-report-files .production-order-actions{grid-template-columns:minmax(0,1fr)}
+  .production-report-files .production-order-actions .production-order-count{min-height:158px}
+}
+@media(max-width:600px){.workspace .production-report-files article{padding:20px}.workspace .production-report-files h3{font-size:23px}}
 .production-export-options { margin:24px 0 0; padding:20px; border:1px solid var(--line); border-radius:16px; background:var(--surface-subtle); width:100%; box-sizing:border-box; text-align:left; min-width:0; }
 .production-export-options legend { padding:0 8px; margin-left:0; color:var(--ink); font-family:inherit; font-size:17px; font-weight:700; }
 .production-export-switches { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }

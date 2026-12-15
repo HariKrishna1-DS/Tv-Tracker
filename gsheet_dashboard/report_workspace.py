@@ -7,6 +7,8 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import urlparse
+import os
 from zipfile import ZipFile
 import csv
 import gzip
@@ -19,6 +21,37 @@ import threading
 DAILY_COLUMNS = ['Date', 'Received', 'Completed', 'Clarification', 'Cancelled',
                  'Vendor Pending', 'In-House Pending', 'SLA OnTime', 'Missing']
 CAPACITY_COLUMNS = DAILY_COLUMNS[:7] + ['Capacity', 'Ext capacity']
+
+
+def local_workbook_request(request):
+    local = ('127.0.0.1', '::1', 'localhost')
+    origin = request.host_url.rstrip('/')
+    return (not os.environ.get('RENDER') and request.remote_addr in local
+            and urlparse(request.host_url).hostname in local
+            and request.headers.get('Origin', origin) == origin
+            and request.headers.get('Sec-Fetch-Site') != 'cross-site')
+
+
+def production_workbook(location):
+    """Resolve an Excel path or the latest TV report in a folder."""
+    if not isinstance(location, str):
+        raise ValueError('Enter a full folder or Excel file path.')
+    raw = location.strip().strip('"')
+    path = Path(raw)
+    if not path.is_absolute() or raw.replace('/', '\\').startswith(('\\\\?\\', '\\\\.\\')):
+        raise ValueError('Enter a full folder or Excel file path.')
+
+    def matches(item):
+        return (item.suffix.lower() in ('.xlsx', '.xlsm')
+                and re.match(r'^tv[\s_-]*search[\s_-]*production[\s_-]*report(?![a-z])', item.stem, re.I)
+                and not item.is_symlink() and item.is_file())
+
+    if path.is_dir():
+        path = max((item for item in path.iterdir() if matches(item)),
+                   key=lambda item: (item.stat().st_mtime_ns, item.name), default=None)
+    if not path or not matches(path):
+        raise ValueError('No TV Search Production Report (.xlsx or .xlsm) found. Check the path and file name.')
+    return path
 
 
 class ReportWorkspace:
@@ -134,7 +167,7 @@ def read_report_files(uploads):
         name = Path(name.replace('\\', '/')).name
         suffix = Path(name).suffix.lower()
         book = None
-        if suffix == '.xlsx':
+        if suffix in ('.xlsx', '.xlsm'):
             try:
                 with ZipFile(BytesIO(content)) as archive:
                     if sum(item.file_size for item in archive.infolist()) > 100 * 1024 * 1024:
@@ -749,7 +782,7 @@ def publish_reports(book, snapshot, settings, backup_root, daily_only=False, _co
 
 
 def register_report_routes(app, workspace, gate, load_snapshot, get_book, invalidate):
-    from flask import request, jsonify, send_file
+    from flask import abort, make_response, request, jsonify, send_file
     from tracker_sync import sync_lock
     from import_excel_changes import sync_imported_tabs, editable_frames, change_history, preserve_sheet_edits, tabs_unchanged
     import time
@@ -968,13 +1001,58 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
         workspace.save(selected_date=date, enabled=True)
         return jsonify(date=date, **queue_publication(daily_only=True))
 
+    capacity_workbooks = {}
+    capacity_workbooks_lock = threading.Lock()
+
+    def capacity_workbook(token):
+        if token is None:
+            return None
+        if not local_workbook_request(request):
+            abort(make_response(jsonify(error='Open the local workspace to use the capacity workbook.'), 403))
+        with capacity_workbooks_lock:
+            entry = capacity_workbooks.get(token) if isinstance(token, str) else None
+        if entry is None:
+            abort(make_response(jsonify(error='Refresh data to reload the capacity workbook.'), 409))
+        return entry
+
+    def capacity_response(settings, snapshot, token=None):
+        return jsonify(**capacity_report(snapshot['reports'], dict(settings, mode='excel')),
+                       mode='excel', source=snapshot['source'], offline=False, workbook_token=token,
+                       import_required=token is None and not settings.get('imported'),
+                       updated_at=snapshot.get('updated_at'))
+
+    @app.post('/api/capacity-report/refresh')
+    def refresh_capacity_workbook():
+        from production_export import discover
+        if not local_workbook_request(request):
+            return jsonify(error='Open the local workspace to read a workbook path.'), 403
+        body = request.get_json(silent=True)
+        path = body.get('report_path') if isinstance(body, dict) else None
+        if not isinstance(path, str) or not path.strip():
+            return jsonify(error='Save a production report path in SLA Status first.'), 400
+        try:
+            workbook = discover(path, single_report=True)['report']
+            with workbook.open('rb') as file:
+                content = file.read(20 * 1024 * 1024 + 1)
+            if len(content) > 20 * 1024 * 1024:
+                return jsonify(error='The capacity workbook must be 20 MB or smaller.'), 400
+            imported = read_report_files([(workbook.name, content)])
+            snapshot = dict(imported_snapshot(imported), source=workbook.name)
+        except (OSError, ValueError) as exc:
+            return jsonify(error=str(exc)), 400
+        token = secrets.token_urlsafe(24)
+        with capacity_workbooks_lock:
+            capacity_workbooks[token] = (snapshot, imported)
+            if len(capacity_workbooks) > 4:
+                del capacity_workbooks[next(iter(capacity_workbooks))]
+        return capacity_response(workspace.read(), snapshot, token)
+
     @app.get('/api/capacity-report')
     def get_capacity_report():
         settings = workspace.read()
-        snapshot = capacity_snapshot(settings)
-        return jsonify(**capacity_report(snapshot['reports'], dict(settings, mode='excel')),
-                       mode='excel', source=snapshot['source'], offline=False,
-                       import_required=not bool(settings.get('imported')), updated_at=snapshot.get('updated_at'))
+        token = request.args.get('capacity_workbook')
+        entry = capacity_workbook(token)
+        return capacity_response(settings, entry[0] if entry else capacity_snapshot(settings), token)
 
     @app.get('/api/report-order-search')
     def search_report_orders():
@@ -983,7 +1061,8 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
             return jsonify(rows=[], columns=[], total=0)
         capacity = request.args.get('scope') == 'capacity'
         settings = workspace.read() if capacity else None
-        snapshot = capacity_snapshot(settings) if capacity else load_snapshot()
+        entry = capacity_workbook(request.args.get('capacity_workbook')) if capacity else None
+        snapshot = entry[0] if entry else capacity_snapshot(settings) if capacity else load_snapshot()
         overview = snapshot['sheets']['Overview']
         rows = overview['rows']
         exact = [row for row in rows if str(row.get('Order Number', '')).strip().casefold() == query]
@@ -996,7 +1075,7 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
             from tracker_sync import key
             wanted = {row['_record_key'] for row in results}
             serials = {}
-            for row in (settings.get('imported') or {}).get('rows', []):
+            for row in (entry[1] if entry else settings.get('imported') or {}).get('rows', []):
                 identity = key(row)
                 if identity in wanted:
                     serials[identity] = next((value for header, value in row.items()
@@ -1028,7 +1107,8 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
         if date and month and not date.startswith(month + '-'):
             return jsonify(error='Choose a date within the selected month.'), 400
         settings = dict(workspace.read(), mode='excel')
-        snapshot = capacity_snapshot(settings)
+        entry = capacity_workbook(request.args.get('capacity_workbook'))
+        snapshot = entry[0] if entry else capacity_snapshot(settings)
         mode = 'excel'
         month_report = capacity_report(snapshot['reports'], dict(settings, capacity_month=month)) if month else None
         if month_report and not date and not aggregate:
@@ -1038,7 +1118,9 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
         if not date and not aggregate and not year:
             return jsonify(date='', columns=[], groups=[], raw_received=0, rollover_received=0,
                            **month_fields, mode=mode, source=snapshot.get('source'), offline=snapshot.get('offline', False))
-        if not date:
+        if entry:
+            changes = []
+        elif not date:
             from capacity_calculations import capacity_days
             period_dates = [day['Date'] for day in capacity_days(snapshot['reports'], out_time_only=mode == 'excel')[0]
                             if day['Date'].startswith(month or year)]
@@ -1054,9 +1136,10 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
                        'rollover_received': 0, 'columns': [], 'groups': [{'key': 'received',
                        'label': 'Received', 'rows': [],
                        'description': 'No orders remain assigned to this reporting date. Its recorded changes are retained.'}]}
-        details['groups'].append({'key': 'changes', 'label': 'Recorded changes',
-            'description': 'Edits saved from this report date or detected on this date in India time. History starts when changes were first recorded.',
-            'rows': changes})
+        if not entry:
+            details['groups'].append({'key': 'changes', 'label': 'Recorded changes',
+                'description': 'Edits saved from this report date or detected on this date in India time. History starts when changes were first recorded.',
+                'rows': changes})
         return jsonify(**details, **month_fields, mode=mode, source=snapshot.get('source'), offline=snapshot.get('offline', False))
 
     @app.get('/api/daily-orders/details')
@@ -1130,11 +1213,14 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
     @app.post('/api/report-capacity')
     def save_capacity():
         body = request.get_json(silent=True) or {}
+        entry = capacity_workbook(body.get('capacity_workbook'))
         for field in ('capacity', 'extended_capacity'):
             value = body.get(field)
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 1000000:
                 raise ValueError('Capacity must be a whole number from 0 to 1,000,000.')
         workspace.save(capacity=body['capacity'], extended_capacity=body['extended_capacity'], enabled=True)
+        if entry:
+            return jsonify(**workspace.public())
         return jsonify(**workspace.public(), publication=queue_publication())
 
     if workspace.read().get('publication_state') in ('pending', 'working'):
@@ -1551,9 +1637,12 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
                 mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         settings = workspace.read()
         capacity_export = request.args.get('sheet') in ('PR Excel', 'Capacity Report')
-        snapshot = capacity_snapshot(settings) if capacity_export else load_snapshot()
+        entry = capacity_workbook(request.args.get('capacity_workbook')) if capacity_export else None
+        snapshot = entry[0] if entry else capacity_snapshot(settings) if capacity_export else load_snapshot()
         if capacity_export:
             settings = dict(settings, mode='excel')
+            if entry:
+                settings['imported'] = None
         elif settings['mode'] == 'tracker':
             from sla_status import preview_snapshot
             snapshot = dict(snapshot, sla_snapshot=preview_snapshot(workspace.store, settings, production=snapshot))
@@ -1693,6 +1782,12 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
     def sla_compare_endpoint():
         from sla_compare import read_production_file, compare_sla_with_production
         try:
+            workbook = None
+            if request.method == 'POST' and request.is_json:
+                if not local_workbook_request(request):
+                    return jsonify(error='Open the local workspace to read a workbook path.'), 403
+                body = request.get_json()
+                workbook = production_workbook(body.get('report_path') if isinstance(body, dict) else None)
             preview_id = request.args.get('preview_id')
             if not preview_id and request.form:
                 preview_id = request.form.get('preview_id')
@@ -1717,7 +1812,12 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
             prod_rows = []
             source_names = []
             source_warning = None
-            if uploaded_files and any(f.filename for f in uploaded_files):
+            if workbook:
+                prod_rows = read_production_file(workbook)
+                if not prod_rows:
+                    raise ValueError('No production orders found. Check the Order Number and Status columns.')
+                source_names.append(workbook.name)
+            elif uploaded_files and any(f.filename for f in uploaded_files):
                 for f in uploaded_files:
                     if f.filename:
                         content = f.read()
@@ -1766,6 +1866,9 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
             preview_name = sla_report.get('preview_name') or (f"preview{preview_id}" if preview_id else "Latest preview")
 
             result = compare_sla_with_production(sla_report, prod_rows, preview_name=preview_name)
+            if workbook:
+                workspace.save(sla_comparison_report={'rows': prod_rows, 'filename': workbook.name})
+                sla_comparison_cache.update(rows=prod_rows, filename=workbook.name)
             result['source_files'] = ', '.join(source_names)
             result['source_warning'] = source_warning
             result['selected_preview_id'] = preview_id or sla_report.get('preview_id')

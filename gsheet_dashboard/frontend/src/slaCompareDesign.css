@@ -7,17 +7,20 @@
 :is(.sla-compare-workspace,.compare-pop-dialog) .status-edit-container .icon-button{width:36px;height:40px;flex-shrink:0}
 .workspace .sla-compare-workspace .sla-summary-section .sla-matrix-wrap{height:auto;max-height:none;flex:none;overflow-y:visible}
 .workspace .sla-compare-workspace{gap:18px}
-.workspace .sla-compare-workspace>.compare-page-header{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;padding:4px 0 8px;margin:0;border:0;background:transparent}
 .compare-eyebrow{display:block;font-size:10px;letter-spacing:1.5px;font-weight:700;color:var(--accent);line-height:1.5}
-.workspace .compare-page-header h2{font-size:24px;letter-spacing:-.6px;margin:7px 0 6px;line-height:1.3}
-.workspace .compare-page-header .muted{font-size:12px;color:var(--muted);margin:0}
-.workspace .compare-page-header>.inline{gap:8px;flex-wrap:wrap}
-.workspace .compare-page-header a[aria-disabled='true']{opacity:.45;cursor:not-allowed}
-.workspace .sla-compare-workspace .compare-source-toolbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,.9fr);align-items:end;gap:24px;margin:0;padding:20px 22px;min-height:0;background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--card-shadow)}
-.workspace .compare-source-toolbar .sla-preview-picker{display:flex;flex-direction:column;align-items:stretch;gap:9px;border:0;padding:0;margin:0;background:transparent;min-width:0;width:100%;max-width:none}
-.compare-control-label{display:flex;gap:7px;align-items:center;font-size:11px;font-weight:600;color:var(--muted)}
-.workspace .compare-source-toolbar .sla-preview-picker select{width:100%;max-width:none;background:var(--surface-subtle);margin:0;height:42px;text-overflow:ellipsis}
-.workspace .compare-source-toolbar .search-input{max-width:none;width:100%;min-width:0;min-height:42px;margin:0;background:var(--surface-subtle);padding:0 12px;box-sizing:border-box}
+.workspace .sla-compare-workspace .compare-source-toolbar{display:grid;grid-template-columns:minmax(210px,1fr) minmax(340px,1.3fr) minmax(180px,min(24%,340px));grid-template-areas:"source totals search";align-items:center;gap:16px;margin:0;padding:14px 18px;min-height:0;background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--card-shadow)}
+.compare-source-info{grid-area:source;display:grid;gap:4px;min-width:0}
+.workspace .compare-source-info h2{font-size:21px;letter-spacing:-.35px;margin:0;line-height:1.3}
+.compare-source-info p{margin:0}
+.compare-source-info .compare-control-label{display:flex;gap:7px;align-items:flex-start;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.compare-control-label svg{flex-shrink:0;margin-top:2px}
+.workspace .compare-queue-metrics{grid-area:totals;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-width:0;margin:0}
+.workspace .compare-queue-metrics>.metric{min-width:0;min-height:68px;padding:10px 12px;gap:4px;border-radius:10px;justify-content:center}
+.workspace .compare-queue-metrics>.metric:before{top:10px;bottom:10px}
+.workspace .compare-queue-metrics>.metric>span{font-size:12px;min-height:0}
+.workspace .compare-queue-metrics>.metric>strong{margin:0;font-size:24px;line-height:1.1}
+.workspace .compare-queue-metrics>.metric:focus-visible{outline:2px solid var(--metric-accent,var(--focus));outline-offset:2px}
+.workspace .compare-source-toolbar .search-input{grid-area:search;max-width:none;width:100%;min-width:0;min-height:42px;margin:0;background:var(--surface-subtle);padding:0 12px;box-sizing:border-box}
 .workspace .compare-source-toolbar .search-input input{padding:10px 0;border:0;background:transparent;min-height:40px;font-size:12px;width:100%;color:var(--ink)}
 .workspace .compare-source-toolbar .search-input svg{flex-shrink:0}
 .workspace .compare-source-toolbar .search-input:has(input:disabled){opacity:.55}
@@ -35,11 +38,18 @@
 .compare-required-columns strong{font-weight:600;color:var(--text)}
 .workspace .sla-compare-workspace .compare-onboarding.is-dragging{border:2px dashed var(--accent);box-shadow:0 0 0 4px var(--accent-soft)}
 .compare-onboarding.is-dragging .compare-upload-card{background:var(--accent-soft)}
-@media(max-width:1000px){.workspace .sla-compare-workspace .compare-onboarding{grid-template-columns:1fr}.compare-upload-card{border-right:0;border-bottom:0;padding:30px 22px}.compare-onboarding-info{padding:26px}.workspace .sla-compare-workspace .compare-source-toolbar{grid-template-columns:1fr;gap:16px}.workspace .compare-page-header h2{font-size:22px}}
-@media(max-width:600px){.workspace .compare-page-header>.inline{width:100%}.workspace .compare-page-header>.inline .primary{flex:1}.workspace .compare-upload-card h2{font-size:20px}.workspace .sla-compare-workspace .compare-source-toolbar{padding:16px}}
+@media(max-width:1000px){.workspace .sla-compare-workspace .compare-onboarding{grid-template-columns:1fr}.compare-upload-card{border-right:0;border-bottom:0;padding:30px 22px}.compare-onboarding-info{padding:26px}}
+@media(max-width:1180px){.workspace .sla-compare-workspace .compare-source-toolbar{grid-template-columns:minmax(0,1fr) minmax(180px,300px);grid-template-areas:"source search" "totals totals";gap:12px}}
+@media(max-width:680px){.workspace .sla-compare-workspace .compare-source-toolbar{grid-template-columns:minmax(0,1fr);grid-template-areas:"source" "totals" "search";gap:10px}}
+@media(max-width:600px){.workspace .compare-upload-card h2{font-size:20px}}
 .workspace .compare-source-toolbar .search-input input{background:transparent!important;border:0!important;box-shadow:none!important}.workspace .compare-source-toolbar .search-input:has(input:disabled){opacity:.65}
 .workspace .new-orders-report table{min-width:3400px}.workspace .new-orders-report th{white-space:nowrap}.workspace .new-orders-report td{min-width:110px;max-width:360px;white-space:normal;overflow-wrap:anywhere}.workspace .new-orders-report td:nth-child(3){min-width:200px;font-weight:600}.workspace .new-orders-report td:nth-child(12){min-width:260px}
 /* Readable comparison tables, including complete multi-line ETA comments. */
 .workspace .sla-compare-workspace .side-by-side-table{font-family:var(--font-ui);font-size:13px;border-collapse:separate;border-spacing:0}.workspace .sla-compare-workspace .side-by-side-table thead tr:not(.super-header) th{font-size:12.5px;font-weight:650;letter-spacing:0;text-transform:none;line-height:1.45;padding:14px 16px;background:var(--surface-subtle);color:var(--ink)}.workspace .sla-compare-workspace .side-by-side-table tbody td{font-family:var(--font-ui);font-size:13px;font-weight:400;line-height:1.65;padding:15px 16px;vertical-align:top;color:var(--text)}.workspace .sla-compare-workspace .side-by-side-table .workspace-filter-heading{gap:14px;justify-content:space-between}.workspace .sla-compare-workspace .side-by-side-table .eta-comment-cell{min-width:360px;width:440px;max-width:560px;white-space:pre-wrap!important;overflow-wrap:anywhere;word-break:normal;overflow:visible;text-overflow:clip;line-height:1.75;font-size:13px}.workspace .sla-compare-workspace .eta-comment-heading{min-width:360px}.workspace .sla-compare-workspace .new-orders-report{border-radius:14px;max-height:65dvh;scrollbar-gutter:stable}.workspace .sla-compare-workspace .new-orders-report .side-by-side-table thead th{position:sticky;top:0;z-index:3;box-shadow:0 1px 0 var(--line)}.workspace .sla-compare-workspace .new-orders-report td:nth-child(3){font-weight:650;color:var(--ink)}.workspace .sla-compare-workspace .new-orders-report td:nth-child(12){min-width:360px}.workspace .sla-compare-workspace .new-orders-report table{min-width:3800px}.workspace .sla-compare-workspace .new-orders-report tbody tr:hover>td{background:var(--accent-soft)}
 
 .workspace .sla-summary-section .subheading-right{flex-wrap:wrap;gap:12px}.workspace .sla-summary-section .compare-add-status{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:42px;padding:10px 16px;font-size:15px;font-weight:650;white-space:nowrap;border-radius:10px}
+
+.workspace .sla-workbook{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:14px}
+.workspace .sla-workbook label{font-weight:650;font-size:14px}
+.workspace .sla-workbook input{flex:1 1 280px;min-width:0;background:var(--surface-subtle);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+.workspace .sla-workbook small{flex-basis:100%;line-height:1.5}

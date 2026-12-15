@@ -2,7 +2,6 @@ import {LoadingScreen} from './LoadingExperience';
 import {FilterableTable} from './ColumnFilters';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {ArrowDownToLine, LoaderCircle, RefreshCw, Pencil, Plus, Copy, Trash2, X} from 'lucide-react';
-import {Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis} from 'recharts';
 import {api,orderKey} from './workspaceUtils';
 import {Dialog,OfflineNotice} from './DesktopExperience';
 import {SideDrawer} from './WorkspaceViews';
@@ -10,9 +9,10 @@ import SlaOrderEditor, {StatusPicker} from './SlaOrderEditor';
 import ReportOrderSearch from './ReportOrderSearch';
 import RepeatedSlaOrders from './RepeatedSlaOrders';
 
-const categories=[['Future SLA','#81cbb5'],['Negative SLA','#ed8796'],['Today SLA','#e5bf68'],['Unknown SLA','#a8c5ed']];
+const SlaCompare = React.lazy(() => import('./SlaCompare'));
+const categories=['Future SLA','Negative SLA','Today SLA','Unknown SLA'];
 const standardStatuses=['Completed and Delivered','QC in Progress','Typing in Progress','Search In Progress','SearchFix','Waiting for Effective Date','Attorney Approval','Home Builders','Assign to ABS','Awaiting for Clarification'];
-export default function SlaStatus({revision,onUpdated,mode='tracker'}){
+export default function SlaStatus({revision,onUpdated,mode='tracker',reportPath,reportPathReady,onReportPathChange}){
   const suggestedStatuses=standardStatuses.filter(status=>mode!=='tracker'||status!=='Completed and Delivered');
   const [report,setReport]=useState(null),[error,setError]=useState(''),[refresh,setRefresh]=useState(0),[loading,setLoading]=useState(true),[detail,setDetail]=useState(null);
   const [editing,setEditing]=useState(null),[replacement,setReplacement]=useState(''),[saving,setSaving]=useState(false),[editError,setEditError]=useState(''),[message,setMessage]=useState('');
@@ -39,7 +39,44 @@ export default function SlaStatus({revision,onUpdated,mode='tracker'}){
   },[loading,report,mode]);
   useEffect(()=>{if(editing)editor.current?.scrollIntoView({block:'center'});},[editing?.status]);
   useEffect(()=>{if(newStatus!==null)statusCreator.current?.scrollIntoView({block:'center'});},[newStatus===null]);
+  const [pathDraft, setPathDraft] = useState('');
+  const [comparison,setComparison]=useState(null);
+  const [reading,setReading]=useState(false);
+  const [pathError,setPathError]=useState('');
   const previewId=mode==='tracker'?(selectedPreview||report?.preview_id):null;
+  const comparing=mode==='tracker' && comparison && comparison.preview===previewId;
+  useEffect(()=>{setComparison(null);setPathError('');},[mode,previewId]);
+  async function saveReportPath() {
+    const path = reportPath || pathDraft.trim().replace(/^"|"$/g, '');
+    if (path && !reportPath) await onReportPathChange(path);
+    return path;
+  }
+  async function removeReportPath() {
+    try {
+      await onReportPathChange('');
+      setPathDraft('');
+      setComparison(null);
+      setPathError('');
+    } catch (err) {
+      setPathError(err.message);
+    }
+  }
+  async function compareProduction(fromPath){
+    setReading(true);
+    setPathError('');
+    setComparison(null);
+    try {
+      const path = fromPath ? await saveReportPath() : '';
+      if (fromPath && !path) return;
+      const query=previewId?'?preview_id='+encodeURIComponent(previewId):'';
+      const result=await api('/api/sla-compare'+query,fromPath?{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({report_path:path}),timeoutMs:180000
+      }:{});
+      setComparison({preview:previewId,result});
+    }catch(err){setPathError(err.message);}
+    finally{setReading(false);}
+  }
   const reportUrl='/api/sla-status'+(mode==='tracker'&&selectedPreview?`?preview_id=${selectedPreview}`:'');
   const downloadUrl='/api/export/report?sheet=SLA%20Status'+(previewId?`&preview_id=${previewId}`:report?.report_date?`&date=${encodeURIComponent(report.report_date)}`:'');
   const editContext=context=>context.report_scope==='imported_date'?{mode:'excel',report_date:context.report_date}:{preview_id:context.preview_id};
@@ -97,16 +134,6 @@ export default function SlaStatus({revision,onUpdated,mode='tracker'}){
     setMessage('');
     if(report.report_scope==='imported_date')onUpdated?.();
   }
-  async function undoOrder(undoToken){
-    if(saving)return;
-    setSaving(true);setError('');
-    try{
-      await api('/api/sla-order',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({undo_token:undoToken}),timeoutMs:180000});
-      setMessage('');
-      setReport(await api(reportUrl));
-      if(report.report_scope==='imported_date')onUpdated?.();
-    }catch(error){setError(error.message);}finally{setSaving(false);}
-  }
   function startStatus(){setNewStatus('');setEditError('');}
   function removeStatus(status){
     const orders=[...report.rows,...report.excluded_rows].filter(row=>row.Status===status).map(orderKey);
@@ -154,14 +181,14 @@ export default function SlaStatus({revision,onUpdated,mode='tracker'}){
   const capturedCount=report?.captured_order_count??Math.max(0,(report?.rows.length||0)+(report?.excluded_count||0)-(report?.manual_order_count||0));
   const detailRows=!detail||!report?[]:detail.scope==='duplicates'?(report.duplicate_rows||[]).filter(row=>!detail.orderNumber||String(row['Order Number']).trim().toLowerCase()===detail.orderNumber.toLowerCase()):detail.scope==='current'?[...report.rows,...report.excluded_rows]:detail.scope==='excluded'?report.excluded_rows:report.rows.filter(row=>(!detail.status||row.Status===detail.status)&&(!detail.category||row['SLA Category']===detail.category));
   const detailColumns=detail?.scope==='duplicates'?['Capture row','SLA selection','Entry status','Entry condition','Counted status','Counted SLA','Applied status condition','Counted capture row','Selection reason',...(report?.columns||[])]:report?.columns;
-  const editableDetail=manual&&detail?.scope!=='duplicates';
+  const editableDetail=manual&&!comparing&&detail?.scope!=='duplicates';
   const hasRepeated=report?.report_scope==='preview'&&!!(report.duplicate_row_count||report.missing_order_number_count);
   const showRepeated=orderNumber=>setDetail({title:orderNumber?`Repeated entries · ${orderNumber}`:'Repeated Order Numbers',scope:'duplicates',orderNumber});
   function rowActions(row){return <div className="inline"><button type="button" className="icon-button" aria-label={`Edit details ${row['Order Number']}`} title="Edit order details" onClick={()=>setOrderEditor({row,status:row.Status})}><Pencil size={15}/></button><button type="button" className="icon-button" aria-label={`Copy order ${row['Order Number']}`} title="Copy into a new order" onClick={()=>setOrderEditor({row,status:row.Status,copy:true})}><Copy size={15}/></button></div>;}
   return <section className="sla-status-workspace">
-    <div className="section-heading"><div><h2>SLA Status</h2>{report&&<p className="muted">{report.preview_name?`${report.preview_name} · ${capturedCount.toLocaleString()} unique orders · ${report.preview_row_count.toLocaleString()} captured rows`:report.source} · As of {report.as_of} ({report.date_basis==='arrival_time'?'Arrival Time date':report.date_basis==='capture_date_ist'?'capture date in IST':report.date_basis==='selected_date'?'selected arrival date':'capture date'})</p>}</div><div className="inline">{manual&&<button className="secondary" disabled={saving||publishing||!!editing} onClick={startStatus}><Plus size={16}/>Add status</button>}<button className="secondary" disabled={loading||saving||publishing||!!editing} onClick={refreshStatus}><RefreshCw size={16}/>Refresh SLA Status</button><a className="secondary" href={downloadUrl} download aria-disabled={loading||saving||publishing||!report} onClick={event=>{if(loading||saving||publishing||!report)event.preventDefault();}}><ArrowDownToLine size={16}/>Download SLA Status</a></div></div>
+    <div className="section-heading"><div><h2>SLA Status</h2>{report&&<p className="muted">{report.preview_name?`${report.preview_name} · ${capturedCount.toLocaleString()} unique orders · ${report.preview_row_count.toLocaleString()} captured rows`:report.source}{report.manual_order_count>0&&` · ${report.manual_order_count.toLocaleString()} manually added`} · As of {report.as_of} ({report.date_basis==='arrival_time'?'Arrival Time date':report.date_basis==='capture_date_ist'?'capture date in IST':report.date_basis==='selected_date'?'selected arrival date':'capture date'})</p>}</div><div className="inline">{!comparing&&manual&&<button className="secondary" disabled={saving||publishing||!!editing} onClick={startStatus}><Plus size={16}/>Add status</button>}<button className="secondary" disabled={loading||saving||publishing||!!editing} onClick={()=>{setComparison(null);refreshStatus();}}><RefreshCw size={16}/>Refresh SLA Status</button><a className="secondary" href={downloadUrl} download aria-disabled={loading||saving||publishing||!report} onClick={event=>{if(loading||saving||publishing||!report)event.preventDefault();}}><ArrowDownToLine size={16}/>Download SLA Status</a></div></div>
     <div className="sla-controls-bar" ref={reportStart}>
-    {mode==='tracker'&&<label className="sla-preview-picker">Preview<select aria-label="SLA preview" value={String(previewId||'')} disabled={loading||saving||publishing||!!editing||!report?.previews?.length} onChange={event=>selectPreview(event.target.value)}>
+    {mode==='tracker'&&<label className="sla-preview-picker">Preview<select aria-label="SLA preview" value={String(previewId||'')} disabled={reading||loading||saving||publishing||!!editing||!report?.previews?.length} onChange={event=>selectPreview(event.target.value)}>
       {!report?.previews?.length&&<option value="">{loading?'Loading previews…':'No saved previews'}</option>}
       {report?.previews?.map(preview=><option key={preview.id} value={preview.id}>{preview.name} · {preview.row_count.toLocaleString()} captured rows{preview.id===report.preview_id?` · ${capturedCount.toLocaleString()} unique orders`:''} · {new Date(preview.created).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})}</option>)}
     </select></label>}
@@ -174,9 +201,31 @@ export default function SlaStatus({revision,onUpdated,mode='tracker'}){
       <ReportOrderSearch name="SLA Status" rows={searchRows} columns={report?.columns||[]} disabled={!report}/>
     </div>
     </div>
+    {mode==='tracker'&&<>
+      <form className="sla-workbook" onSubmit={event=>{event.preventDefault();compareProduction(true);}}>
+        <label htmlFor="sla-workbook-path">TV Search Production Report</label>
+        <input id="sla-workbook-path" required value={reportPath || pathDraft} readOnly={!!reportPath} disabled={reading||!reportPathReady}
+          placeholder="Paste a folder or Excel file path" aria-describedby="sla-workbook-hint"
+          onBlur={()=>saveReportPath().catch(err=>setPathError(err.message))}
+          onChange={event=>{setPathDraft(event.target.value);setPathError('');}}/>
+        {(reportPath || pathDraft) && <button type="button" className="secondary" aria-label="Remove saved report path"
+          title="Remove saved report path" disabled={reading} onClick={removeReportPath}><X size={16}/></button>}
+        <button className="primary" disabled={reading||!reportPathReady||!(reportPath||pathDraft).trim()||!previewId||publishing||saving||!!editing||newStatus!==null}>
+          <RefreshCw size={16} className={reading?'spin':''}/>{reading?'Reading…':'Refresh'}
+        </button>
+        {comparing?
+          <button type="button" className="secondary" onClick={()=>{setComparison(null);setRefresh(value=>value+1);}}>Back to queue</button>:
+          <button type="button" className="secondary" disabled={reading||!report||saving||publishing||!!editing||newStatus!==null} onClick={()=>compareProduction(false)}>Saved comparison</button>}
+        <small id="sla-workbook-hint" className="muted">{report&&!previewId?'Select a saved SLA preview to refresh.':'Refresh compares the selected queue with the newest matching .xlsx or .xlsm file in the folder.'}</small>
+      </form>
+      {pathError&&<p className="notice warning" role="alert">{pathError}</p>}
+    </>}
     <OfflineNotice snapshot={report}/>{(error||report?.sync_error)&&<p className="notice warning" role="alert">{error||report.sync_error}</p>}
-    {loading&&!report?<LoadingScreen title="Loading SLA Status…"/>:report&&<>
-      <div className="metrics">{[...categories.filter(([name])=>name in report.totals),['Grand Total','#a8c5ed']].map(([name],index)=><button type="button" className={`metric metric-action ${['green','red','gold','blue'][index%4]}`} key={name} onClick={()=>show(null,name==='Grand Total'?null:name)}><span>{name}</span><strong>{(report.totals[name]||0).toLocaleString()}</strong></button>)}</div>
+    {comparing?<React.Suspense fallback={<LoadingScreen title="Loading comparison…"/>}>
+      <SlaCompare initialReport={comparison.result} queueTotals={report?.totals||{}}
+        onSelectQueueCategory={category=>show(null,category)} onQueueUpdated={()=>setRefresh(value=>value+1)}/>
+    </React.Suspense>:loading&&!report?<LoadingScreen title="Loading SLA Status…"/>:report&&<>
+      <div className="metrics">{[...categories.filter(name=>name in report.totals),'Grand Total'].map((name,index)=><button type="button" className={`metric metric-action ${['green','red','gold','blue'][index%4]}`} key={name} onClick={()=>show(null,name==='Grand Total'?null:name)}><span>{name}</span><strong>{(report.totals[name]||0).toLocaleString()}</strong></button>)}</div>
       {message&&<p className="notice success" role="status">{message}</p>}
       {newStatus!==null&&<form ref={statusCreator} className="status-edit-form" aria-label="Create SLA status" onSubmit={addStatus}><h3>Add status</h3><StatusPicker label="Status name" inputLabel="Status name" value={newStatus} onChange={setNewStatus} disabled={saving} autoFocus options={[...new Set([...suggestedStatuses,...report.summary.map(row=>row.Status)])]}/><p>The status starts with zero orders. Open it to add an existing order or a new order.</p>{editError&&<p className="notice warning" role="alert">{editError}</p>}<div className="inline"><button type="submit" className="primary" disabled={saving||!newStatus.trim()}>{saving?'Saving…':'Create status'}</button><button type="button" className="secondary" disabled={saving} onClick={()=>setNewStatus(null)}>Cancel</button></div></form>}
       {editing&&<form ref={editor} className="status-edit-form" aria-label="Edit order status" onSubmit={saveStatus}>
@@ -193,32 +242,14 @@ export default function SlaStatus({revision,onUpdated,mode='tracker'}){
         <div className="inline"><button type="submit" className="primary" disabled={saving||(editing.rows.length>0&&!editing.orders.length)||!replacement.trim()||replacement.trim()===editing.status}>{saving?'Saving…':'Save status'}</button><button type="button" className="secondary" disabled={saving} onClick={()=>setEditing(null)}>Cancel</button></div>
       </form>}
       <div className="table-scroll"><FilterableTable aria-label="SLA status summary"><thead><tr>{report.summary_columns.map(column=><th key={column} scope="col">{column==='Status'?<span className="sla-status-heading">Status{manual&&<button type="button" className="icon-button" aria-label="Add manual SLA status" title="Add status" disabled={saving||publishing||!!editing} onClick={startStatus}><Plus size={16}/></button>}</span>:column}</th>)}</tr></thead><tbody>{[...report.summary,report.totals].map((row,index)=><tr key={index} className={index===report.summary.length?'sla-total':''}><th scope="row"><div className="sla-status-label"><button className="text-button" onClick={()=>show(index===report.summary.length?null:row.Status)}>{row.Status}</button>{index!==report.summary.length&&<span className="inline">{manual&&<button type="button" className="icon-button" aria-label={`Add order to status ${row.Status}`} disabled={saving} onClick={()=>setOrderEditor({status:row.Status})}><Plus size={15}/></button>}<button type="button" className="icon-button" aria-label={`Edit status ${row.Status}`} disabled={saving} onClick={()=>editStatus(row.Status)}><Pencil size={15}/></button>{manual&&report.custom_statuses?.includes(row.Status)&&<button type="button" className="icon-button" aria-label={`Delete status ${row.Status}`} title="Delete manual status" disabled={saving||publishing} onClick={()=>removeStatus(row.Status)}><Trash2 size={15}/></button>}</span>}</div></th>{report.summary_columns.slice(1).map(column=><td key={column}><button className="text-button" aria-label={`${row.Status}, ${column}: ${row[column]} orders`} onClick={()=>show(index===report.summary.length?null:row.Status,column==='Grand Total'?null:column)}>{row[column]||'—'}</button></td>)}</tr>)}</tbody></FilterableTable></div>
-      <details className="report-notes" open><summary>SLA report details</summary>
-    {report?.report_scope==='imported_date'&&<p className="report-context">{report.date_order_count.toLocaleString()} orders {report.report_date==='Undated'?'without an arrival date':`received on ${report.report_date}`} out of {report.imported_order_count.toLocaleString()} imported orders. SLA categories are calculated as of {report.as_of}.{report.undated_order_count>0&&report.report_date!=='Undated'?` ${report.undated_order_count.toLocaleString()} orders without an arrival date are available under Undated.`:''}</p>}
-    {report?.report_scope==='preview'&&<p className="report-context">{report.manual_order_count?`${report.captured_order_count} captured orders + ${report.manual_order_count} manually added order${report.manual_order_count===1?'':'s'} in ${report.preview_name}.`:`Only orders in ${report.preview_name} are included.`} <button className="text-button" onClick={()=>setDetail({title:'Current queue orders',scope:'current'})}>View current orders</button></p>}
-    {report?.report_scope==='preview'&&<p className="report-context">Statuses follow the active queue conditions. Completed and Delivered is not used in extracted SLA Status.</p>}
-    {report&&<p className="report-context sla-total-equation">Future SLA {report.totals['Future SLA'].toLocaleString()} + Negative SLA {report.totals['Negative SLA'].toLocaleString()} + Today SLA {report.totals['Today SLA'].toLocaleString()}{report.totals['Unknown SLA']?` + Unknown SLA ${report.totals['Unknown SLA'].toLocaleString()}`:''} = Grand Total {report.totals['Grand Total'].toLocaleString()}</p>}
-    {report?.excluded_count>0&&<p className="report-context">{(report.rows.length+report.excluded_count).toLocaleString()} orders = {report.rows.length.toLocaleString()} in SLA totals + <button className="text-button" onClick={()=>setDetail({title:'Missing or invalid SLA expiration',scope:'excluded'})}>{report.excluded_count.toLocaleString()} orders have missing or invalid SLA expiration</button>.</p>}
-    <p className="report-context">{report?.as_of?`Future SLA: due after ${report.as_of}. Negative SLA: due before ${report.as_of}. Today SLA: due on ${report.as_of}.`:'Future SLA: due after today. Negative SLA: overdue. Today SLA: due today.'}</p>
-        <h3 className="sla-change-history-heading">Manual changes</h3>
-        {report.manual_changes?.length?<div className="table-scroll sla-change-history">
-          <FilterableTable aria-label="Manual SLA changes">
-            <thead><tr>{['Order Number','Field','Previous value','New value','Action','Changed at'].map(column=><th key={column} scope="col">{column}</th>)}</tr></thead>
-            <tbody>{report.manual_changes.map((change,index)=><tr key={`${change.changed_at}-${index}`}>
-              <th scope="row">{change.order_number}</th><td>{change.field}</td>
-              <td>{change.before||'—'}</td><td>{change.after||'—'}</td><td><span className="inline">
-                {change.action}{change.undo_token&&<button type="button" className="text-button" disabled={saving}
-                  aria-label={`Undo edit for ${change.order_number}`} onClick={()=>undoOrder(change.undo_token)}>Undo</button>}
-              </span></td>
-              <td>{new Date(change.changed_at).toLocaleString()}</td>
-            </tr>)}</tbody>
-          </FilterableTable>
-        </div>:<p className="report-context">No manual changes recorded for this report.</p>}
-      </details>
-      {report.summary.length>0?<div className="chart-section" role="region" aria-label="SLA status bar chart"><div style={{height:Math.max(220,report.summary.length*40+70)}}><ResponsiveContainer width="100%" height="100%"><BarChart data={report.summary} layout="vertical" maxBarSize={24} margin={{top:12,right:24,left:10,bottom:12}}><CartesianGrid stroke="var(--chart-grid)" horizontal={false}/><XAxis type="number" allowDecimals={false}/><YAxis type="category" dataKey="Status" width={210} tick={{fontSize:12,fill:'var(--muted)'}}/><Tooltip/><Legend/>{categories.map(([name,color])=><Bar key={name} dataKey={name} stackId="sla" fill={color} isAnimationActive={false} onClick={entry=>show(entry.Status||entry.payload?.Status,name)} className="clickable-series"/>)}</BarChart></ResponsiveContainer></div></div>:<p className="table-empty">No queue orders available.</p>}
-      {detail&&<SideDrawer key={detail.title} title={detail.title} rows={detailRows} columns={detailColumns} showOrderStatus onClose={()=>setDetail(null)} renderActions={editableDetail?rowActions:undefined} toolbar={editableDetail?<button type="button" className="secondary" onClick={()=>setOrderEditor({status:detail.status})}><Plus size={16}/>Add order</button>:undefined}/>}
+      {!report.summary.length&&<p className="table-empty">No queue orders available.</p>}
+      {(report.report_scope==='preview'||report.excluded_count>0)&&<div className="inline">
+        {report.report_scope==='preview'&&<button type="button" className="text-button" onClick={()=>setDetail({title:'Current queue orders',scope:'current'})}>View current orders</button>}
+        {report.excluded_count>0&&<button type="button" className="text-button" onClick={()=>setDetail({title:'Missing or invalid SLA expiration',scope:'excluded'})}>{report.excluded_count.toLocaleString()} orders have missing or invalid SLA expiration</button>}
+      </div>}
       {orderEditor&&<SlaOrderEditor report={report} entry={orderEditor} onClose={()=>setOrderEditor(null)} onSaved={savedOrder}/>}
       {deleting&&<Dialog title="Delete manual SLA status" onClose={()=>{if(!saving)setDeleting(null);}} className="sla-delete-dialog"><form className="dialog-content" onSubmit={deleteStatus}><p>Remove <strong>{deleting.status}</strong> from {deleting.preview_name||deleting.report_date}.</p>{deleting.orders.length>0?<><p>Move its {deleting.orders.length} orders to another status. Every order will remain in the report and be counted once.</p><label>Move orders to<select aria-label="Move orders to" required value={moveTo} disabled={saving} onChange={event=>setMoveTo(event.target.value)}><option value="">Choose a status</option>{[...new Set([...report.summary.map(row=>row.Status),...suggestedStatuses])].filter(status=>status!==deleting.status).map(status=><option key={status} value={status}>{status}</option>)}</select></label></>:<p>This status has no orders.</p>}{deleteError&&<p role="alert" className="notice warning">{deleteError}</p>}<div className="inline"><button type="submit" className="primary" disabled={saving||(deleting.orders.length>0&&!moveTo)}><Trash2 size={16}/>{saving?'Deleting…':'Delete status'}</button><button type="button" className="secondary" disabled={saving} onClick={()=>setDeleting(null)}>Cancel</button></div></form></Dialog>}
     </>}
+    {detail&&<SideDrawer key={detail.title} title={detail.title} rows={detailRows} columns={detailColumns} showOrderStatus onClose={()=>setDetail(null)} renderActions={editableDetail?rowActions:undefined} toolbar={editableDetail?<button type="button" className="secondary" onClick={()=>setOrderEditor({status:detail.status})}><Plus size={16}/>Add order</button>:undefined}/>}
   </section>;
 }

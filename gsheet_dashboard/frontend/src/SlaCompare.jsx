@@ -1,6 +1,6 @@
 import {NEW_ORDER_COLUMNS, newOrderRecord, newOrdersTsv, plainComment} from './newOrderReport';
-import {LoadingScreen, useActivity} from './LoadingExperience';
-import React, {useState, useEffect, useMemo, useRef} from 'react';
+import {useActivity} from './LoadingExperience';
+import React, {useState, useMemo, useRef} from 'react';
 import {
   ArrowLeftRight,
   ArrowDownToLine,
@@ -17,7 +17,6 @@ import {
   ChevronDown,
   ChevronUp,
   TableProperties,
-  Layers,
   Pencil,
   Check,
   Plus
@@ -45,6 +44,7 @@ const STANDARD_PROD_STATUSES = [
 ];
 
 const comparisonCategories = ['Future SLA', 'Negative SLA', 'Today SLA'];
+const queueMetricColors = ['green', 'red', 'gold'];
 const newOrdersTableColumns = [...NEW_ORDER_COLUMNS, 'SLA Status'];
 const cancelledStatus = value => /^cancelled$|^canceled$/i.test(String(value).trim());
 const cancelledMatrixPreference = 'tv-tracker-sla-compare-hide-cancelled';
@@ -168,11 +168,10 @@ const FILTER_COLUMNS = [
   'Worker'
 ];
 
-export default function SlaCompare({state, reportMode}) {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+export default function SlaCompare({initialReport, queueTotals, onSelectQueueCategory, onQueueUpdated}) {
+  const [data, setData] = useState(initialReport);
   const [error, setError] = useState('');
-  const [selectedPreview, setSelectedPreview] = useState('');
+  const selectedPreview = data.selected_preview_id;
   const [filterType, setFilterType] = useState('matched'); // Default to showing Matched in Both (Card 1)
   const [selectedTransition, setSelectedTransition] = useState(null);
   const [selectedSlaStatus, setSelectedSlaStatus] = useState(null);
@@ -186,15 +185,13 @@ export default function SlaCompare({state, reportMode}) {
   }
   const [search, setSearch] = useState('');
   const [uploading, setUploading] = useState(false);
-  useActivity(loading||uploading, uploading?'Processing production reports…':'Loading comparison…');
+  useActivity(uploading, 'Processing production reports…');
   const [draggingFiles, setDraggingFiles] = useState(false);
   const uploadInProgress = useRef(false);
   const dragDepth = useRef(0);
   const [message, setMessage] = useState('');
   const [popModal, setPopModal] = useState(null);
   const [popSearch, setPopSearch] = useState('');
-  const [clearOpen, setClearOpen] = useState(false);
-  const [clearing, setClearing] = useState(false);
   const [editingOrderNumber, setEditingOrderNumber] = useState(null);
   const [editStatusValue, setEditStatusValue] = useState('');
   const [isCustomStatus, setIsCustomStatus] = useState(false);
@@ -207,8 +204,6 @@ export default function SlaCompare({state, reportMode}) {
   const [savingExpiration, setSavingExpiration] = useState(false);
   const fileInputRef = useRef(null);
   const ordersTableRef = useRef(null);
-  const reportStartRef = useRef(null);
-  const initialPositioned = useRef(false);
   const comparisonEditing = useComparisonEditing({
     previewId: data?.selected_preview_id,
     orders: data?.orders || [],
@@ -217,25 +212,9 @@ export default function SlaCompare({state, reportMode}) {
       const updated = await api(`/api/sla-compare?preview_id=${encodeURIComponent(data.selected_preview_id)}`);
       setData(updated);
       setPopModal(null);
+      onQueueUpdated();
     }
   });
-  useEffect(() => { initialPositioned.current = false; }, [reportMode]);
-  useEffect(() => {
-    if (loading || !data?.has_production || initialPositioned.current) return;
-    const frame = requestAnimationFrame(() => {
-      const target = reportStartRef.current;
-      if (!target) return;
-      const main = target.closest('main');
-      if (main) {
-        const headerHeight = main.querySelector('.topbar')?.getBoundingClientRect().height || 0;
-        const top = main.scrollTop + target.getBoundingClientRect().top - main.getBoundingClientRect().top - headerHeight - 20;
-        main.scrollTo({top: Math.max(0, top), behavior: 'instant'});
-      } else target.scrollIntoView({block: 'start', behavior: 'instant'});
-      initialPositioned.current = true;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [loading, data, reportMode]);
-
   function startExpirationEdit(order) {
     setEditingExpiration(order.order_number);
     setExpirationValue(/^\d{4}-\d{2}-\d{2}[T ]/.test(order.sla_expiration || '')
@@ -254,6 +233,7 @@ export default function SlaCompare({state, reportMode}) {
           expiration: expirationValue, expected_revision: order.sla_revision}),
       });
       setData(response.result);
+      onQueueUpdated();
       setPopModal(previous => previous ? {...previous, orders: previous.orders.map(item =>
         response.result.orders.find(updated => updated.order_number === item.order_number) || item)} : previous);
       setEditingExpiration(null);
@@ -529,37 +509,9 @@ export default function SlaCompare({state, reportMode}) {
     scrollToOrders();
   };
 
-  const loadComparison = async (previewId = selectedPreview, useSample = false) => {
-    setMatrixFilter(null);
-    setLoading(true);
-    setError('');
-    setMessage('');
-    try {
-      const params = new URLSearchParams();
-      if (previewId) params.append('preview_id', previewId);
-      if (useSample) params.append('sample', '1');
-      const res = await api(`/api/sla-compare?${params.toString()}`);
-      setData(res);
-      if (res.selected_preview_id && !selectedPreview) {
-        setSelectedPreview(String(res.selected_preview_id));
-      }
-      if (useSample) {
-        setMessage('Loaded sample production report successfully.');
-      }
-    } catch (err) {
-      setError(err.message || 'Failed to load SLA comparison');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadComparison();
-  }, [selectedPreview, reportMode, state?.report_workspace?.data_revision]);
-
   const uploadFiles = async (fileList) => {
     const files = Array.from(fileList || []);
-    if (!files.length || loading || uploadInProgress.current) return;
+    if (!files.length || uploadInProgress.current) return;
     if (files.some(file => !/\.(xlsx|xlsm|csv)$/i.test(file.name))) {
       setError('Choose Excel (.xlsx, .xlsm) or CSV (.csv) production reports.');
       setMessage('');
@@ -791,78 +743,34 @@ export default function SlaCompare({state, reportMode}) {
   }, [popModal, popSearch]);
 
   return (
-    <section className={`sla-compare-workspace${isSearching ? ' is-searching' : ''}`} aria-label="SLA Compare Workspace"
+    <section className={`sla-compare-workspace${isSearching ? ' is-searching' : ''}`} aria-label="Production comparison"
       onDragEnter={handleDragEnter}
       onDragLeave={handleDragLeave}
       onDragOver={(event) => {
         event.preventDefault();
-        event.dataTransfer.dropEffect = uploading || loading ? 'none' : 'copy';
+        event.dataTransfer.dropEffect = uploading ? 'none' : 'copy';
       }}
       onDrop={handleDrop}
     >
-      {/* Top Header & Actions */}
-      <div className="section-heading compare-page-header">
-        <div>
-          <span className="compare-eyebrow">SLA WORKSPACE</span>
+      <input type="file" ref={fileInputRef} hidden multiple accept=".xlsx,.xlsm,.csv" onChange={handleFileUpload}/>
+
+      <div className="sla-compare-toolbar compare-source-toolbar">
+        <div className="compare-source-info">
           <h2>Compare queue &amp; production</h2>
-          <p className="muted" title={`Production report: ${data?.source_files || 'None'}`}>
+          <p className="compare-control-label"><FileSpreadsheet size={16} aria-hidden="true"/><span>{data.source_files || 'Production report'}</span></p>
+          <p className="muted">
             {data?.preview_name || 'SLA queue'} · {data?.has_production?`${metrics.matched?.toLocaleString() || 0} matched orders`:'Upload a report to get started'}
           </p>
         </div>
-        <div className="inline">
-          <input
-            type="file"
-            ref={fileInputRef}
-            style={{display: 'none'}}
-            multiple
-            accept=".xlsx,.xlsm,.csv"
-            onChange={handleFileUpload}
-          />
-          {data?.has_production && (
-            <button
-              type="button"
-              className="secondary"
-              disabled={loading || uploading || clearing}
-              onClick={() => setClearOpen(true)}
-              title="Clear the uploaded Production Report"
-            >
-              <X size={15} />
-              Clear Report
+        <div className="metrics compare-queue-metrics" role="group" aria-label="SLA queue totals">
+          {comparisonCategories.map((category,index)=>(
+            <button key={category} type="button" className={`metric metric-action ${queueMetricColors[index]}`}
+              onClick={()=>onSelectQueueCategory(category)}>
+              <span>{category}</span>
+              <strong>{(queueTotals[category] ?? 0).toLocaleString()}</strong>
             </button>
-          )}
-          <a
-            className="secondary button-link"
-            href="/api/sla-compare/export"
-            download
-            aria-disabled={loading || uploading || !data?.has_production}
-            onClick={event=>{if(loading||uploading||!data?.has_production)event.preventDefault();}}
-            title="Export full comparison to styled Excel workbook"
-          >
-            <ArrowDownToLine size={16} />
-            Download Excel
-          </a>
+          ))}
         </div>
-      </div>
-
-      {/* Preview Selector Toolbar */}
-      <div className="sla-compare-toolbar compare-source-toolbar">
-        <label className="sla-preview-picker">
-          <span className="compare-control-label"><Layers size={15}/>SLA Queue Preview</span>
-          <select
-            aria-label="Select SLA Queue Preview"
-            value={selectedPreview}
-            disabled={loading || uploading}
-            onChange={(e) => setSelectedPreview(e.target.value)}
-          >
-            {!data?.previews?.length&&<option value="">{loading?'Loading previews…':'No saved queue previews'}</option>}
-            {data?.previews?.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} · {p.row_count.toLocaleString()} rows · {new Date(p.created).toLocaleString('en-IN', {timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true})} IST
-                {p.id === data.previews[0]?.id ? ' (Latest)' : ''}
-              </option>
-            ))}
-          </select>
-        </label>
         <div className="search-input">
           <Search size={15} />
           <input
@@ -889,16 +797,16 @@ export default function SlaCompare({state, reportMode}) {
       {error && <p className="notice warning" role="alert">{error}</p>}
       {data?.source_warning && <p className="notice warning" role="status">{data.source_warning}</p>}
 
-      {(draggingFiles || uploading || loading) && <p role="status" className="compare-upload-hint">{uploading?'Processing production reports…':loading?'Loading comparison…':'Drop production reports here to compare'}</p>}
+      {(draggingFiles || uploading) && <p role="status" className="compare-upload-hint">{uploading?'Processing production reports…':'Drop production reports here to compare'}</p>}
 
-      {loading&&!data?<LoadingScreen title="Loading comparison…"/>:!data?.has_production ? (
+      {!data?.has_production ? (
         <div className={`sla-compare-empty-state compare-onboarding${draggingFiles?' is-dragging':''}`}>
           <div className="compare-upload-card">
             <span className="compare-upload-icon"><Upload size={28}/></span>
             <span className="compare-eyebrow">START A COMPARISON</span>
             <h2>No Production Report Uploaded</h2>
             <p>Drop your production report here to see how every order compares with your SLA queue.</p>
-            <button type="button" className="primary" onClick={()=>fileInputRef.current?.click()} disabled={uploading||loading}>
+            <button type="button" className="primary" onClick={()=>fileInputRef.current?.click()} disabled={uploading}>
               <Upload size={17}/>{uploading?'Processing File…':'Upload Production Report (Excel)'}
             </button>
             <div className="compare-file-types" aria-label="Supported report formats"><span>XLSX</span><span>XLSM</span><span>CSV</span><small>Multiple files supported</small></div>
@@ -909,7 +817,7 @@ export default function SlaCompare({state, reportMode}) {
       ) : (
         <>
           {/* Summary KPI Cards in Ordered Sequence (1: Matched in Both, 2: Identical, 3: Moved, 4: New Orders) */}
-          <div className="compare-kpis" ref={reportStartRef}>
+          <div className="compare-kpis">
             {/* Card 1: Matched in Both */}
             <button
               type="button"
@@ -1248,7 +1156,7 @@ export default function SlaCompare({state, reportMode}) {
               <th colSpan={4} className="group-col info-group">Order Identity & Location</th>
               <th colSpan={3} className="group-col sla-group">◄ SLA Status (Active Queue)</th>
               <th className="group-col diff-group">Status Movement</th>
-              <th colSpan={4} className="group-col prod-group">► Production Report (Uploaded)</th>
+              <th colSpan={4} className="group-col prod-group">► Production Report</th>
             </tr>
             {/* Column Headers with Excel-like ColumnFilterButtons */}
             <tr>
@@ -1423,28 +1331,6 @@ export default function SlaCompare({state, reportMode}) {
       </div>
       </>}
       </>)}
-
-      {clearOpen && <Dialog title="Clear comparison report" onClose={() => {if (!clearing) setClearOpen(false);}}>
-        <div className="dialog-content"><p>Clear the uploaded report from SLA Compare? Saved previews, imported reports in other workspaces, and original Excel files are retained.</p>
-          {error && <p className="notice warning" role="alert">{error}</p>}
-          <div className="inline"><button type="button" className="secondary" disabled={clearing} onClick={() => setClearOpen(false)}>Cancel</button>
-            <button type="button" className="primary" disabled={clearing} onClick={async () => {
-              setClearing(true); setError('');
-              try {
-                const params = new URLSearchParams({clear:'1'});
-                if (selectedPreview) params.set('preview_id', selectedPreview);
-                const result = await api(`/api/sla-compare?${params}`, {method:'POST'});
-                setData(result); setSearch(''); setFilterType('matched'); setMatrixFilter(null);
-                setSelectedTransition(null); setSelectedSlaStatus(null); setPopModal(null);
-                columnFilterControls.clear(); setEditingOrderNumber(null); setEditingExpiration(null);
-                if (fileInputRef.current) fileInputRef.current.value = '';
-                setMessage('Comparison report cleared. Upload a production report to compare again.');
-                setClearOpen(false);
-              } catch (error) { setError(error.message || 'Could not clear the comparison report. Try again.'); }
-              finally { setClearing(false); }
-            }}>{clearing?'Clearing…':'Clear comparison'}</button></div>
-        </div>
-      </Dialog>}
 
       {/* Pop Table Modal for Matrix and Movements */}
       {popModal && (

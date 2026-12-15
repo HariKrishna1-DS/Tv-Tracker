@@ -3,6 +3,7 @@ import { clientReviewProduct } from './rules.js';
 import { etaFields, resolveETA, traceETA } from './eta.js';
 import { preflightWorkbook, verifyZipContents } from './excel-preflight.js';
 import { whyFlagged } from './presentation.js';
+import { scanReportRows } from './workspace-results.js';
 export { preflightWorkbook };
 export const EXCEL_LIMITS = Object.freeze({ fileBytes: 10485760, expandedBytes: 67108864, entryBytes: 25165824, zipEntries: 256, sheets: 3, rows: 15000, columns: 160, cells: 500000, cellCharacters: 32767, totalCharacters: 12582912, commentCharacters: 1000 });
 export const EXCEL_SCHEMA = 'Pace preview 3';
@@ -24,7 +25,9 @@ export function validateExcelComment(value) {
 export function createPreviewWorkbook({ rows, account, mode, previewId, revision, createdAt = Date.now(), readOnly = false }) {
   check(Array.isArray(rows) && rows.length <= EXCEL_LIMITS.rows, 'The preview contains too many rows.');
   check(previewId && account && revision != null, 'A connected completed preview is required.');
-  const included = rows.filter(row => readOnly ? row.candidate || row.trigger === 'initial' || row.red_timer || row.status_count_only || row.pending_key || ['Saved', 'Skipped', 'Needs review', 'Not scanned'].includes(row.status) : statusOf(row).countOnly ? row.status_count_only || row.candidate || row.red_timer : (row.candidate || row.manual_correction || row.plan?.action === 'correction') && (mode === 'ground' || statusOf(row).process));
+  const included = readOnly ? scanReportRows(rows) : rows.filter(row => statusOf(row).countOnly
+    ? row.status_count_only || row.candidate || row.red_timer
+    : (row.candidate || row.manual_correction || row.plan?.action === 'correction') && (mode === 'ground' || statusOf(row).process));
   const headers = [...EXCEL_COLUMNS, KEY];
   check(headers.length <= EXCEL_LIMITS.columns, 'Too many reference columns. Select fewer orders.');
   const main = { name: MAIN, headers, rows: [] }, suspended = { name: SUSPENDED, headers, rows: [] };
@@ -51,7 +54,7 @@ export function createPreviewWorkbook({ rows, account, mode, previewId, revision
   }
   const sheets = [main, suspended, metadata];
   check(sheets.reduce((sum, s) => sum + (s.rows.length + 1) * s.headers.length, 0) <= EXCEL_LIMITS.cells, 'The preview has too many cells.');
-  return { schemaVersion: 3, meta, sheets, entries, readOnly, filename: (readOnly ? 'Pace_Scan_' : 'Pace_Preview_') + meta.createdAt.slice(0, 10) + '_' + meta.createdAt.slice(11, 16).replace(':', '') + '.xlsx' };
+  return { schemaVersion: 3, meta, sheets, entries, readOnly, filename: (readOnly ? 'TV_Tracker_Scan_' : 'TV_Tracker_Review_') + meta.createdAt.slice(0, 10) + '_' + meta.createdAt.slice(11, 16).replace(':', '') + '.xlsx' };
 }
 export function setWorkbookValues(model, entries) {
   const values = new Map(entries.map(entry => [entry.id, entry]));

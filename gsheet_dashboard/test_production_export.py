@@ -40,6 +40,62 @@ class ProductionExportTests(unittest.TestCase):
         self.assertEqual(book.active.cell(2,8).value,'SearchFix')
         book.close()
 
+    def test_shared_workbook_path_checks_and_updates_only_that_workbook(self):
+        from flask import Flask
+        from types import SimpleNamespace
+        from production_export import register_production_export
+
+        source = self.root / 'TV Search Production Report - November 2026.xlsx'
+        book = Workbook()
+        book.active.append(['Order Number', 'Product', 'Status', 'County'])
+        book.active.append(['full-old', 'Full Title', 'Workbook custom label', 'Workbook county'])
+        book.active.append(['workbook-only', 'Full Title', 'QC in Progress', 'Workbook county'])
+        book.save(source)
+        book.close()
+        self.report['rows'][0].update(Status='SearchFix', County='Queue county', **{'SLA Category': 'Today SLA'})
+        original = source.read_bytes()
+        siblings = {path: path.read_bytes() for path in self.files.values()}
+        stale = [{'order_number': 'full-old', 'product': 'Full Title', 'status': 'SearchFix'}]
+        settings = {'sla_comparison_report': {'rows': stale}}
+        store = SimpleNamespace(root=self.root / 'previews', list=lambda: [{'id': 1}])
+        workspace = SimpleNamespace(store=store, read=lambda: settings, save=lambda **values: settings.update(values))
+        app = Flask(__name__)
+        register_production_export(app, workspace, lambda _: self.report)
+        client = app.test_client()
+        body = {'folder': str(source), 'preview_id': 1, 'shared_report_path': True}
+
+        check = client.post('/api/production-report/check', json=body)
+        self.assertEqual(check.status_code, 200, check.json)
+        self.assertEqual([report['name'] for report in check.json['reports']], [source.name])
+        self.assertEqual(check.json['unresolved'], [])
+        self.assertEqual(check.json['reports'][0]['status_changed'], 1)
+        self.assertEqual(check.json['reports'][0]['changed_orders'][0]['PreviousStatus'], 'Workbook custom label')
+        self.assertEqual(check.json['reports'][0]['changed_orders'][0]['Status'], 'SearchFix')
+        self.assertEqual([row['Order Number'] for row in check.json['rows']], ['full-old', 'workbook-only'])
+        matched, unmatched = check.json['rows']
+        self.assertEqual(matched['Status'], 'SearchFix')
+        self.assertEqual(matched['SLA Category'], 'Today SLA')
+        self.assertEqual(matched['County'], 'Workbook county')
+        self.assertEqual(matched['Workbook Status'], 'Workbook custom label')
+        self.assertEqual(unmatched['Status'], '')
+        self.assertEqual(unmatched['Workbook Status'], 'QC in Progress')
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(discover(self.root, single_report=True), {'report': source})
+
+        applied = client.post('/api/production-report/proceed', json={**body, 'fingerprint': check.json['fingerprint']})
+        self.assertEqual(applied.status_code, 200, applied.json)
+        downloads = applied.json['downloads']
+        self.assertEqual([file['name'] for file in downloads], [source.name])
+        updated = source.read_bytes()
+        self.assertNotEqual(updated, original)
+        with client.get(downloads[0]['url']) as download:
+            self.assertEqual(download.data, updated)
+        revert = client.post('/api/production-report/revert', json={**body, 'token': applied.json['revert']['token']})
+        self.assertEqual(revert.status_code, 200, revert.json)
+        self.assertEqual(source.read_bytes(), original)
+        for path, content in siblings.items():
+            self.assertEqual(path.read_bytes(), content)
+
     def test_product_conflict_times_update_each_matching_workbook_row(self):
         for path in self.files.values():
             book = load_workbook(path)
@@ -509,9 +565,14 @@ class ProductionExportTests(unittest.TestCase):
             with self.assertRaises(PermissionError):proceed(info,self.root/'exports'/'three')
         for kind,p in self.files.items():self.assertEqual(p.read_bytes(),original[kind])
 
-    def test_missing_report_is_rejected(self):
+    def test_a_folder_with_one_workbook_does_not_require_a_split_pair(self):
         self.files['full'].unlink()
-        with self.assertRaisesRegex(ValueError,'exactly one'):discover(self.root)
+        workbook = self.files['co'].with_name('December production.xlsx')
+        self.files['co'].rename(workbook)
+        (self.root / '~$December production.xlsx').touch()
+        self.assertEqual(discover(self.root), {'report': workbook})
+        workbook.unlink()
+        with self.assertRaisesRegex(ValueError,'No Excel report'):discover(self.root)
 
     def test_google_column_mapping(self):
         row=google_row({'Order Number':'ONE','Task Status':'SearchFix','St':'IL','Last User':'Person','Comment':'Note'})

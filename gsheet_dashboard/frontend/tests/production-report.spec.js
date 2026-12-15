@@ -1,5 +1,5 @@
 import {test,expect} from '@playwright/test';
-import {workspaceFixture} from './workspace-fixture.js';
+import {openProductionReport, workspaceFixture} from './workspace-fixture.js';
 
 test('Completed in TV shows both report KPIs and reviews matched noncompleted orders',async({page})=>{
   const fixture=workspaceFixture(3),requests=[];
@@ -17,7 +17,7 @@ test('Completed in TV shows both report KPIs and reviews matched noncompleted or
     }
     await route.fulfill({json:body});
   });
-  await page.goto('/');await page.getByRole('button',{name:'Production Report',exact:true}).click();
+  await page.goto('/');await openProductionReport(page);
   await expect(page.getByRole('switch',{name:'Completed in TV',exact:true})).toHaveAttribute('aria-checked','true');
   await page.locator('.production-export-options').screenshot({path:'test-results/excel-update-options.png'});
   await page.getByRole('button',{name:'Check folder & orders',exact:true}).click();
@@ -48,7 +48,7 @@ for(const outdatedAt of [1,2])test(`an older export server is blocked at check $
     if(path.endsWith('/proceed'))writes++;
     await route.fulfill({json:body});
   });
-  await page.goto('/');await page.getByRole('button',{name:'Production Report',exact:true}).click();
+  await page.goto('/');await openProductionReport(page);
   await page.getByRole('button',{name:'Check folder & orders',exact:true}).click();
   const proceed=page.getByRole('button',{name:'Proceed — update selected orders',exact:true});
   if(outdatedAt===2){
@@ -75,7 +75,7 @@ test('export switches keep both reports visible and submit completion-only optio
     await route.fulfill({json:body});
   });
   await page.goto('/');
-  await page.getByRole('button',{name:'Production Report',exact:true}).click();
+  await openProductionReport(page);
   const check=page.getByRole('button',{name:'Check folder & orders',exact:true});
   const proceed=page.getByRole('button',{name:'Proceed — update selected orders',exact:true});
   await check.click();
@@ -131,8 +131,8 @@ test('completion upload is included in checks and shows completion counts and de
     await route.fulfill({json:body});
   });
   await page.goto('/');
-  await page.getByRole('button',{name:'Production Report',exact:true}).click();
-  await page.getByLabel('Production report folder',{exact:true}).fill('C:\\Reports\\Session');
+  await openProductionReport(page);
+  await page.getByLabel('Production report path',{exact:true}).fill('C:\\Reports\\Session');
   await page.getByLabel('Upload completed ExcelReport',{exact:true}).setInputFiles(['ExcelReport.xlsx','ExcelReport(2).xlsx'].map(name=>({name,mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('mock upload')})));
   await page.getByRole('button',{name:'orders with completion times',exact:true}).click();
   const uploaded=page.getByRole('dialog',{name:'Orders with completion times'});
@@ -155,10 +155,19 @@ test('completion upload is included in checks and shows completion counts and de
   await expect(dialog.getByRole('cell',{name:'2026-11-11T06:19:29',exact:true})).toBeVisible();
   await page.keyboard.press('Escape');
   await page.getByRole('switch',{name:'Status changed',exact:true}).click();
-  await page.getByRole('button',{name:'Capacity Report',exact:true}).click();
-  await page.getByRole('heading',{name:'Capacity Report',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Production Report',exact:true}).click();
-  await expect(page.getByLabel('Production report folder',{exact:true})).toHaveValue('C:\\Reports\\Session');
+  const tabs=page.getByRole('tablist',{name:'Capacity report views'});
+  const productionTab=tabs.getByRole('tab',{name:'Production Report',exact:true});
+  const capacityTab=tabs.getByRole('tab',{name:'Capacity',exact:true});
+  await expect(page.getByRole('navigation',{name:'Workspace navigation'}).getByRole('button',{name:'Production Report',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Capacity Report',level:1,exact:true})).toBeVisible();
+  await productionTab.press('ArrowLeft');
+  await expect(capacityTab).toBeFocused();
+  await expect(page.getByRole('tabpanel',{name:'Capacity',exact:true})).toBeVisible();
+  await expect(page.getByLabel('Production report path',{exact:true})).toHaveCount(0);
+  await capacityTab.press('ArrowRight');
+  await expect(productionTab).toBeFocused();
+  await expect(page.getByRole('tabpanel',{name:'Production Report',exact:true})).toBeVisible();
+  await expect(page.getByLabel('Production report path',{exact:true})).toHaveValue('C:\\Reports\\Session');
   await expect(page.getByLabel('Production report preview',{exact:true})).toHaveValue('32');
   await expect(page.getByText('ExcelReport.xlsx',{exact:true})).toBeVisible();
   await expect(page.getByRole('switch',{name:'Status changed',exact:true})).toHaveAttribute('aria-checked','false');
@@ -198,7 +207,7 @@ test('report titles and counts open only their missing orders in a popup',async(
     await route.fulfill({json:body});
   });
   await page.goto('/');
-  await page.getByRole('button',{name:'Production Report',exact:true}).click();
+  await openProductionReport(page);
   const orderSearch=page.getByRole('region',{name:'Production Report order search'});
   await expect(page.getByLabel('Search Production Report orders',{exact:true})).toBeDisabled();
   await page.getByRole('button',{name:'Check folder & orders',exact:true}).click();
@@ -281,7 +290,7 @@ test(`product selection (${multiple?'multiple S.No values':'single S.No'}) keeps
     await route.fulfill({json:body});
   });
   await page.goto('/');
-  await page.getByRole('button',{name:'Production Report',exact:true}).click();
+  await openProductionReport(page);
   await page.getByLabel('Upload completed ExcelReport').setInputFiles({name:'one.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('mock upload')});
   await page.getByRole('button',{name:'1 conflicting orders excluded',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'Conflicting orders excluded'});

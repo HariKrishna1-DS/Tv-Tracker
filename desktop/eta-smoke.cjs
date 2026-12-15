@@ -25,6 +25,13 @@ async function run(){
   delete env.ELECTRON_RUN_AS_NODE;
   let app,page,frame;
   const errors=[];
+  const X=await import('../gsheet_dashboard/eta/vendor/xlsx.mjs');
+  const snapshots=process.env.ETA_UI_SCREENSHOTS;
+  const snapshot=async name=>{
+    if (!snapshots) return;
+    fs.mkdirSync(snapshots,{recursive:true});
+    await page.screenshot({path:path.join(snapshots,name+'.png')});
+  };
   const button=name=>page.getByRole('button',{name,exact:true}).first();
   const start=async()=>{
     app=await electron.launch({executablePath:path.join(appDir,path.basename(exe)),env,timeout:60000});
@@ -54,7 +61,7 @@ async function run(){
     return s;
   },mode+' preview',60000);
   const open=()=>button('SLA/ETA Update').click();
-  const downloadWorkbook=async savePath=>{
+  const downloadWorkbook=async (savePath, control='#export-excel')=>{
     await app.evaluate(({BrowserWindow},target)=>{
       BrowserWindow.getAllWindows()[0].webContents.session.once('will-download',(_,item)=>item.setSavePath(target));
     },savePath);
@@ -64,7 +71,7 @@ async function run(){
     });
     assert.equal(mime[0],200);
     assert.match(mime[1],/^(text|application)\/javascript\b/i);
-    await frame.locator('#export-excel').click();
+    await frame.locator(control).click();
     await until(async()=>{
       const feedback = frame.locator('#excel-feedback');
       if(await feedback.isVisible())throw Error(await feedback.innerText());
@@ -80,12 +87,12 @@ async function run(){
     const row=frame.locator('#order-list input[type=checkbox]:enabled').first();
     await row.waitFor();
     assert.equal(await row.isChecked(),false);
-    assert.equal(await frame.locator('#selection-count').innerText(),'0 selected');
+    assert.match(await frame.locator('#selection-count').innerText(),/Select ready products/);
     await row.check();
     await frame.locator('#order-list tr.selected').first().waitFor();
   };
   const approve=async(count=1)=>{
-    assert.equal(await frame.locator('#apply').innerText(),'Approve & update '+count);
+    assert.equal(await frame.locator('#apply').innerText(),'Send '+count+(count===1?' update':' updates')+' to TitleVision');
     assert.match(await frame.locator('#approval-note').innerText(),/TitleVision/);
     assert.ok(await frame.locator('#apply').isDisabled());
     await frame.locator('#approval').check();
@@ -126,9 +133,9 @@ async function run(){
     await enable();
     await page.waitForURL(url=>url.origin!==base,{timeout:30000});
     await open();
-    await frame.locator('#more-actions summary').click();
     await frame.locator('[data-view=settings]').click();
     await frame.getByText('Automatic preview is off.').waitFor();
+    await snapshot('refresh-settings');
     await frame.locator('#auto-mode').selectOption('ground');
     await frame.locator('#auto-minutes').selectOption('15');
     await frame.locator('#save-auto').click();
@@ -144,15 +151,40 @@ async function run(){
     await show();
     await open();
     await frame.locator('#back-to-orders').click();
+    if(snapshots)await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1180,760));
+    await frame.locator('#count-proposed').waitFor();
+    await snapshot('queue');
+    await frame.locator('#open-report').click();
+    await frame.getByRole('heading',{name:'Ground scan report'}).waitFor();
+    await snapshot('scan-report');
+    const reportFile=path.join(dir,'scan-report.xlsx');
+    const reportModel=await eta('excel-export',{clientVersion:(await import('../gsheet_dashboard/eta/lib/runtime-client.js')).BUILD,
+      readOnly:true,previewId:first.previewId,revision:first.revision});
+    await downloadWorkbook(reportFile,'#download-report');
+    const reportBook=X.read(fs.readFileSync(reportFile),{type:'buffer'});
+    const exported=reportBook.SheetNames.filter(name=>!reportBook.Workbook?.Sheets.find(sheet=>sheet.name===name)?.Hidden)
+      .flatMap(name=>X.utils.sheet_to_json(reportBook.Sheets[name],{header:1}).slice(1).map(row=>row[0]));
+    assert.deepEqual(exported,reportModel.model.entries.map(entry=>entry.number));
+    assert.equal(await frame.locator('#batch-dialog').isVisible(),false);
+    await frame.locator('#back-to-orders').click();
+    await frame.locator('#order-list .review-edit-button').first().click();
+    const firstDraft='Fixture draft kept before any product was selected.';
+    await frame.locator('#review-edit-comment').fill(firstDraft);
+    await snapshot('edit-draft');
+    await frame.locator('#review-edit-keep').click();
+    await frame.locator('#batch-dialog').waitFor({state:'hidden'});
+    assert.equal((await eta('state')).rows[0].plan.comment,firstDraft);
+    assert.equal(await frame.locator('#order-list input[type="checkbox"]').first().isChecked(),false);
+    assert.deepEqual(receipts(),[]);
+    console.log('PASS scan report Excel matches the report scope, editing a draft does not select or submit it');
     await selectProduct();
     const activity=page.getByRole('complementary',{name:'Workspace activity'});
-    await activity.getByText('SLA/ETA · 1 ready',{exact:true}).waitFor({timeout:15000});
+    assert.equal(await activity.count(),0,'Floating activity must not cover SLA/ETA controls.');
+    assert.equal(await frame.locator('#count-proposed').innerText(),'1');
     assert.equal(await page.locator('.nav-item .eta-status').count(),0);
-    await activity.locator('.activity-toggle').click();
-    await activity.locator('.activity-details').waitFor();
-    await activity.locator('.activity-toggle').click();
     console.log('PASS scheduled Ground preview while hidden, no writes');
     await frame.locator('#review-batch').click();
+    await snapshot('batch-review');
     await frame.locator('.review-grid .review-edit-button').first().click();
     const note='Waiting for county records. Follow-up scheduled.';
     const {etaFields}=await import('../gsheet_dashboard/eta/lib/eta.js');
@@ -176,7 +208,7 @@ async function run(){
     assert.equal(sibling.scanId,first.scanId);
     assert.notEqual(sibling.previewId,first.previewId);
     assert.equal(sibling.rows[0].order.number,'TPS-QA-ONLINE');
-    assert.equal(await frame.locator('#selection-count').innerText(),'0 selected');
+    assert.match(await frame.locator('#selection-count').innerText(),/Select ready products/);
     await frame.locator('#preview-only').click();
     await frame.locator('#discard-dialog').waitFor();
     await frame.locator('#discard-cancel').click();
@@ -206,7 +238,7 @@ async function run(){
     await open();
     const onlineTab=await switchTo('sla');
     assert.equal(onlineTab.previewId,sibling.previewId);
-    await activity.getByText('SLA/ETA · 1 ready',{exact:true}).waitFor({timeout:4000});
+    assert.equal(await frame.locator('#count-proposed').innerText(),'1');
     await selectProduct();
     await frame.locator('#review-batch').click();
     await frame.locator('.review-grid .review-edit-button').first().click();
@@ -223,7 +255,6 @@ async function run(){
     await frame.locator('#open-excel').click();
     const workbook=path.join(dir,'preview.xlsx');
     await downloadWorkbook(workbook);
-    const X=await import('../gsheet_dashboard/eta/vendor/xlsx.mjs');
     const book=X.read(fs.readFileSync(workbook),{type:'buffer'});
     const sheet=book.Sheets.Orders;
     const column=X.utils.sheet_to_json(sheet,{header:1})[0].indexOf('ETA Comment');
@@ -287,11 +318,20 @@ async function run(){
     },'cold history verification');
     assert.equal((await pending()).eta_state,'queue_confirmed');
     assert.equal((await pending()).status,'saved');
+    await frame.locator('#history-list .recheck-button').waitFor({state:'hidden'});
     const recovered=await eta('state');
     assert.equal(recovered.runSummary.uncertain,0);
     assert.ok(recovered.runLog.ended);
     assert.equal(receipts().length,3);
     assert.deepEqual(errors,[]);
+    if(snapshots) {
+      await snapshot('verified-history');
+      await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1420,900));
+      const theme=page.getByRole('switch',{name:'Dark mode'});
+      if(await theme.getAttribute('aria-checked')==='false')await theme.click();
+      await frame.locator('html[data-theme="dark"]').waitFor();
+      await snapshot('verified-history-dark');
+    }
     console.log('PASS worker interrupted after commit, durable reservation reconciled with zero replay');
     await frame.locator('#back-to-orders').click();
     for (const mode of ['ground','sla']) {

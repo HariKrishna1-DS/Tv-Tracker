@@ -126,18 +126,19 @@ test('Every monthly metric shows matching order numbers and full details',async(
   expect(errors).toEqual([]);
 });
 
-test('SLA Status has the reference summary, chart, drill downs and Excel download',async({page})=>{
+test('SLA Status shows the summary, drill downs and download without the details panel or chart',async({page})=>{
   const {sla,errors}=await setup(page);
   await page.getByRole('button',{name:'SLA Status',exact:true}).click();
   await expect(page.getByRole('table',{name:'SLA status summary'})).toBeVisible();
-  await expect(page.getByRole('region',{name:'SLA status bar chart'})).toBeVisible();
+  await expect(page.getByRole('region',{name:'SLA status bar chart'})).toHaveCount(0);
+  await expect(page.getByText('SLA report details',{exact:true})).toHaveCount(0);
   await expect(page.getByRole('link',{name:'Download SLA Status'})).toHaveAttribute('href','/api/export/report?sheet=SLA%20Status');
   await expect(page.getByText('TITLE PRODUCTION',{exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'Assign to ABS, Negative SLA: 1 orders',exact:true}).click();
   await expect(page.getByRole('dialog').locator('tbody tr')).toHaveCount(1);
   await expect(page.getByRole('dialog')).toContainText(sla.rows[1]['Order Number']);
   await page.keyboard.press('Escape');
-  await page.locator('.recharts-bar-rectangle').first().click();
+  await page.getByRole('button',{name:'Assign to ABS, Future SLA: 1 orders',exact:true}).click();
   await expect(page.getByRole('dialog')).toContainText(sla.rows[0]['Order Number']);
   await expect(page.getByRole('dialog').locator('tbody tr')).toHaveCount(1);
   await page.keyboard.press('Escape');

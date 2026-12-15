@@ -21,6 +21,105 @@ async function setup(page, running=false) {
   await page.getByRole('button',{name:'Settings',exact:true}).click();
   await page.getByRole('tab',{name:'Updates',exact:true}).click();
 }
+async function openEtaWorkspace(page, writesEnabled) {
+  await setup(page);
+  await page.getByRole('dialog', {name: 'Connections & settings'}).getByRole('button', {name: 'Close dialog'}).click();
+  const review = await page.evaluate(async enabled => {
+    const {demoState} = await import('/eta/lib/demo.js');
+    const state = await demoState();
+    return {...state, demo: false, writesEnabled: enabled, revision: 1};
+  }, writesEnabled);
+  await page.route('**/api/desktop/eta', async route => {
+    const {type, clientVersion} = route.request().postDataJSON();
+    expect(['state', 'compatibility', 'preferences', 'updates-check']).toContain(type);
+    const data = type === 'state' ? review : {};
+    await route.fulfill({json: {ok: true, build: clientVersion, protocol: 1, data}});
+  });
+  await page.getByRole('button', {name: 'SLA/ETA Update', exact: true}).first().click();
+  const eta = page.frameLocator('iframe[title="SLA/ETA Update"]');
+  if (writesEnabled) await expect(eta.locator('#live-mode')).toBeVisible();
+  else await expect(eta.locator('#read-only')).toBeVisible();
+  return eta;
+}
+async function openEtaReview(page, writesEnabled) {
+  const eta = await openEtaWorkspace(page, writesEnabled);
+  if (writesEnabled) {
+    await eta.locator('#order-list input[type="checkbox"]:enabled').first().check();
+  }
+  const reviewButton=eta.locator('#review-batch');
+  await expect(reviewButton).toHaveText(/Review \d+ updates?/);
+  await reviewButton.click();
+  return eta;
+}
+
+test('scan report is a page with an explicit export and no batch controls', async ({page}) => {
+  const eta = await openEtaWorkspace(page, true);
+  await eta.getByRole('button', {name:'Scan report',exact:true}).click();
+  await expect(eta.getByRole('heading', {name:'Online scan report'})).toBeVisible();
+  await expect(eta.getByRole('button', {name:'Download scan report'})).toBeVisible();
+  await expect(eta.locator('#report-list tr').first()).toBeVisible();
+  await expect(eta.getByRole('button', {name:'Upload edited workbook'})).toBeHidden();
+  await expect(eta.locator('#approval')).toBeHidden();
+  await expect(page.getByRole('complementary', {name:'Workspace activity'})).toHaveCount(0);
+  await eta.locator('#report-search').fill('no matching sample product');
+  await expect(eta.locator('#report-range')).toHaveText('0 products');
+  await expect(eta.locator('#report-download-count')).toHaveText(/\d+ products? in the Excel export/);
+});
+
+test('editing leaves selection alone and hidden selections are visible in the footer', async ({page}) => {
+  await page.setViewportSize({width:1100,height:720});
+  const eta = await openEtaWorkspace(page,true);
+  const order = eta.locator('#order-list tr').first();
+  const included = order.getByRole('checkbox');
+  await expect(included).not.toBeChecked();
+  await order.getByRole('button', {name:/Edit draft/}).click();
+  await expect(eta.locator('#draft-pane')).toBeVisible();
+  await expect(eta.locator('#approval')).toBeHidden();
+  await eta.getByRole('button', {name:'Back to queue',exact:true}).click();
+  await expect(included).not.toBeChecked();
+  await included.check();
+  await eta.locator('#search').fill('no matching sample product');
+  await expect(eta.locator('#selection-count')).toHaveText('1 selected · 1 off this page');
+  await eta.getByRole('button', {name:'View selected',exact:true}).click();
+  await expect(included).toBeChecked();
+  await eta.getByRole('button', {name:'Clear',exact:true}).click();
+  await expect(eta.locator('#review-batch')).toBeDisabled();
+});
+
+test('a read-only ETA review explains the lock and links to the setting without changing the review', async ({page}) => {
+  const eta = await openEtaReview(page, false);
+  await expect(eta.locator('#approval')).toBeDisabled();
+  await expect(eta.locator('#apply')).toBeDisabled();
+  await eta.locator('#review-live-settings').click();
+  const settings = page.getByRole('dialog', {name: 'Connections & settings'});
+  const permission = settings.getByRole('checkbox', {name: 'Allow reviewed SLA/ETA updates'});
+  await expect(permission).toBeFocused();
+  await expect(permission).not.toBeChecked();
+  await settings.getByRole('button', {name: 'Close dialog'}).click();
+  await expect(eta.locator('#batch-dialog')).toBeVisible();
+  await expect(eta.locator('#approval')).toBeDisabled();
+});
+
+test('leaving the ETA editor returns to the live approval checkbox', async ({page}) => {
+  const eta = await openEtaReview(page, true);
+  const approval = eta.locator('#approval');
+  const pencil = eta.locator('#batch-list .review-edit-button').first();
+  await expect(approval).toBeEnabled();
+  await pencil.click();
+  await expect(approval).toBeHidden();
+  await expect(eta.locator('#apply')).toBeHidden();
+  await expect(eta.getByRole('button', {name: 'Save draft'})).toBeDisabled();
+  await eta.getByRole('button', {name: 'Back to review'}).click();
+  await expect(approval).toBeEnabled();
+  await pencil.click();
+  await eta.getByLabel('ETA comment', {exact: true}).fill('Simulated edit to discard.');
+  await expect(eta.getByRole('button', {name: 'Save draft'})).toBeEnabled();
+  await eta.getByRole('button', {name: 'Discard edit'}).click();
+  await expect(eta.getByText('Simulated edit to discard.', {exact: true})).toHaveCount(0);
+  await approval.check();
+  await expect(eta.locator('#apply')).toBeEnabled();
+});
+
 test('check, download, and installation are three explicit user choices',async({page})=>{
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await setup(page);

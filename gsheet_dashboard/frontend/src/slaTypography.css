@@ -27,9 +27,6 @@
 .workspace .sla-status-workspace .report-notes { margin:0; padding:16px 20px; border-radius:14px; font-size:14px; }
 .workspace .sla-status-workspace .report-notes summary { font-size:18px; font-weight:700; }
 .workspace .sla-status-workspace .report-notes .report-context { margin:10px 0; font-size:16px; line-height:1.55; }
-.sla-change-history-heading { margin:20px 0 10px; font-size:17px; }
-.sla-change-history { max-height:360px; overflow:auto; }
-.sla-change-history :is(th,td) { font-size:14px; overflow-wrap:anywhere; }
 .workspace .sla-compare-workspace .section-subheading h3 { font-size:19px; }
 .orders-detail-dialog :is(td,td .text-button) { font-size:14px; }
 .orders-detail-dialog :is(th,.column-label) { font-size:13px; }
@@ -55,6 +52,7 @@
 .workspace .sla-status-workspace>.metrics>.metric:before{width:4px;top:20px;bottom:20px}
 .workspace .sla-status-workspace>.metrics>.metric:focus-visible{outline:3px solid var(--metric-accent,var(--focus));outline-offset:3px}
 .workspace .sla-status-workspace>.metrics>.metric,
+.workspace .compare-queue-metrics>.metric,
 .workspace .sla-compare-workspace .compare-kpi {
   --kpi-color:var(--metric-accent,var(--card-accent,var(--accent)));
   background:linear-gradient(135deg,color-mix(in srgb,var(--kpi-color) 32%,var(--surface)) 0%,color-mix(in srgb,var(--kpi-color) 16%,var(--surface)) 48%,color-mix(in srgb,var(--kpi-color) 5%,var(--surface)) 100%);
@@ -65,6 +63,7 @@
   box-shadow:0 0 0 2px color-mix(in srgb,var(--card-accent) 25%,transparent),0 4px 14px #102a4308;
 }
 .workspace .sla-status-workspace>.metrics>.metric:hover,
+.workspace .compare-queue-metrics>.metric:hover,
 .workspace .sla-compare-workspace .compare-kpi:hover { border-color:var(--kpi-color); }
 .workspace .sla-compare-workspace .compare-kpi :is(.kpi-label,.kpi-tag) { color:var(--ink); }
 @media(max-width:700px){.workspace .sla-status-workspace>.metrics{gap:10px}.workspace .sla-status-workspace>.metrics>.metric{min-height:112px;padding:16px 18px}.workspace .sla-status-workspace>.metrics>.metric>strong{font-size:34px}.workspace .sla-status-workspace>.metrics>.metric>span{font-size:14px}}
