@@ -3,7 +3,7 @@ const path=require('node:path');
 const fs=require('node:fs');
 const resources=path.join(path.dirname(process.execPath),'resources','extractor');
 const puppeteer=require(path.join(resources,'node_modules','puppeteer-core'));
-const {browserOptions}=require(path.join(resources,'browser_options.cjs'));
+const { browserOptions, launchBrowser }=require(path.join(resources,'browser_options.cjs'));
 const browserPath=[process.env.PUPPETEER_EXECUTABLE_PATH,
   path.join(process.env.ProgramFiles||'','Google/Chrome/Application/chrome.exe'),
   path.join(process.env.LOCALAPPDATA||'','Google/Chrome/Application/chrome.exe'),
@@ -12,7 +12,7 @@ const browserPath=[process.env.PUPPETEER_EXECUTABLE_PATH,
 ].find(file=>file&&fs.existsSync(file));
 (async()=>{
   if(!browserPath)throw Error('Install Edge or Chrome before running the extraction smoke test.');
-  const browser=await puppeteer.launch(browserOptions({...process.env,PUPPETEER_EXECUTABLE_PATH:browserPath,DATATRACE_HEADLESS:'true'}));
+  const browser=await launchBrowser(puppeteer, browserOptions({...process.env,PUPPETEER_EXECUTABLE_PATH:browserPath,DATATRACE_HEADLESS:'true'}));
   try {
     const page=await browser.newPage();
     await page.setContent('<title>DataTrace extraction smoke test</title><main>Browser ready</main>');

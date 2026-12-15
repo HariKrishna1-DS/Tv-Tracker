@@ -154,7 +154,14 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
         if request.method == 'POST' and request.path in ('/api/sync', '/api/report-publish') and not sheet_sync_enabled:
             return jsonify(error='Turn Sheet_sync On before manually syncing.'), 409
 
-    runner = runner or (lambda on_progress: run_sync(on_progress=on_progress, auto_sync=False, cancel_event=cancel_capture))
+    from portal_worker import PortalWorker
+    portal = PortalWorker(store.root.parent)
+    app.extensions['portal_worker'] = portal
+    use_portal = desktop_mode and os.environ.get('DATATRACE_EXTRACTOR_DIR')
+    if runner is None:
+        def runner(on_progress):
+            options = {'capture': portal.capture} if use_portal else {}
+            return run_sync(on_progress=on_progress, auto_sync=False, cancel_event=cancel_capture, **options)
     syncer = syncer or sync_workbook
     indian_clock = time_source or IndianClock()
     app.extensions['indian_clock'] = indian_clock
@@ -320,7 +327,8 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'no-referrer'
         if desktop_mode:
-            response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+            framing = "'self'" if request.path == '/eta/panel.html' else "'none'"
+            response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors " + framing
         if request.path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store'
         return response
@@ -328,7 +336,47 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
     @app.get('/api/health')
     def health():
         with state_lock:
-            return jsonify(ready=True, running=state['running'] or bool(queued_ids), stage=state['stage'], desktop=desktop_mode)
+            return jsonify(ready=True, running=state['running'] or bool(queued_ids) or portal.busy, stage=state['stage'], desktop=desktop_mode)
+
+    @app.route('/api/desktop/eta/status', methods=['GET', 'POST'])
+    def eta_status():
+        with portal.lock:
+            if request.method == 'POST':
+                if maintenance.is_set():
+                    return jsonify(error='Workspace maintenance is running.'), 409
+                try:
+                    portal.configure(request.get_json())
+                except ValueError as error:
+                    return jsonify(error=str(error)), 400
+                except OSError:
+                    return jsonify(error='Could not save the refresh interval.'), 503
+            return jsonify(label=portal.summary, busy=portal.active, schedule=portal.schedule,
+                           held=portal.on_hold, available=portal.can_schedule())
+
+    @app.post('/api/desktop/eta')
+    def eta_command():
+        message = request.get_json()
+        if not isinstance(message, dict) or not isinstance(message.get('type'), str):
+            return jsonify(error='Expected a named ETA command.'), 400
+        writing = message['type'] in ('apply', 'excel-apply', 'retry-run')
+        mutating = message['type'] not in ('compatibility', 'state', 'history', 'preferences', 'updates-status')
+        with state_lock, portal.lock:
+            if maintenance.is_set():
+                return jsonify(error='Workspace maintenance is running.'), 409
+            if writing and (gate.locked() or state['running'] or portal.active or portal.writing):
+                return jsonify(error='Wait for the current job before applying updates.'), 409
+            if writing:
+                portal.writing = True
+            portal.commands += int(mutating)
+        try:
+            return jsonify(portal.request('eta', message))
+        except (RuntimeError, OSError, KeyError) as error:
+            return jsonify(error=str(error)), 503
+        finally:
+            with portal.lock:
+                portal.commands -= int(mutating)
+                if writing and not portal.active:
+                    portal.writing = False
 
     @app.post('/api/desktop/shutdown')
     def shutdown_desktop():
@@ -338,8 +386,8 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
             return jsonify(error='An update backup requires an idle workspace.'), 422
         if not force and not gate.acquire(blocking=False):
             return jsonify(error='Wait for the current capture or sync to finish before installing or quitting.'), 409
-        with state_lock:
-            if (state['running'] or queued_ids) and not force:
+        with state_lock, portal.lock:
+            if (state['running'] or queued_ids or portal.busy) and not force:
                 gate.release()
                 return jsonify(error='A job is running.'), 409
             maintenance.set()
@@ -357,6 +405,7 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
                 gate.release()
                 return jsonify(error='The update backup could not be saved. Check free disk space and retry.'), 503
         scheduler_stop.set()
+        portal.close()
         callback = app.config.get('DESKTOP_SHUTDOWN')
         if callback:
             threading.Timer(0.15, callback).start()
@@ -368,7 +417,11 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
         if not gate.acquire(blocking=False):
             return jsonify(error='Wait for the current job before backing up.'), 409
         try:
-            return send_file(make_backup(store), as_attachment=True, download_name='DataTrace-backup.zip', mimetype='application/zip')
+            with portal.lock:
+                if portal.busy:
+                    return jsonify(error='Finish the active ETA operation before backup.'), 409
+                backup = make_backup(store)
+            return send_file(backup, as_attachment=True, download_name='DataTrace-backup.zip', mimetype='application/zip')
         finally:
             gate.release()
 
@@ -378,9 +431,15 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
         if not gate.acquire(blocking=False):
             return jsonify(error='Wait for the current job before restoring.'), 409
         try:
-            maintenance.set()
+            with portal.lock:
+                if portal.busy:
+                    return jsonify(error='Finish the active ETA operation before restoring.'), 409
+                maintenance.set()
             with import_lock:
-                safety = restore_backup(store, request.get_data())
+                def merge_history(rows):
+                    if rows or portal.process:
+                        portal.request('restore', rows)
+                safety = restore_backup(store, request.get_data(), merge_history)
                 journal.__init__(store)
                 report_workspace.__init__(store)
             invalidate_snapshot()
@@ -644,9 +703,9 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
             upload_sync(frame, publish=False)
 
     def begin_scheduled_capture():
-        if not gate.acquire(blocking=False):
-            return False
-        with state_lock:
+        with state_lock, portal.lock:
+            if portal.writing or not gate.acquire(blocking=False):
+                return False
             cancel_capture.clear()
             state.update(running=True, action='extract', stage='Scheduled extraction (IST)',
                          result=None, cancel_requested=False, run_id=state['run_id'] + 1)
@@ -1114,8 +1173,8 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
 
     @app.post('/api/extract')
     def extract():
-        with state_lock:
-            if state['running']:
+        with state_lock, portal.lock:
+            if state['running'] or portal.writing:
                 return jsonify(error='A capture or queue sync is already running.'), 409
             cancel_capture.clear()
             state.update(running=True, action='extract', stage='Starting fresh extraction', result=None,
@@ -1563,7 +1622,10 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
     @app.get('/')
     @app.get('/<path:path>')
     def frontend(path='index.html'):
-        return send_from_directory(ASSET_DIR / 'frontend' / 'dist', path)
+        # Windows MIME registry entries vary. Chromium requires a JavaScript
+        # MIME type for dynamic imports and workers, including SheetJS (.mjs).
+        mimetype = 'text/javascript' if path.endswith(('.js', '.mjs')) else None
+        return send_from_directory(ASSET_DIR / 'frontend' / 'dist', path, mimetype=mimetype)
 
     from monthly_api import register_monthly_routes
     auto_monthly_preview = register_monthly_routes(app, store, gate, maintenance, production_cache, production_snapshot, lambda: target_worksheet())
@@ -1602,6 +1664,15 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
         return begin_sync('retry', unsynced[0])
 
     app.extensions['resume_connection_sync'] = resume_connection_sync
+
+    if start_scheduler and use_portal:
+        def eta_loop():
+            while not scheduler_stop.wait(15):
+                try:
+                    portal.tick(maintenance)
+                except (RuntimeError, OSError, KeyError):
+                    app.logger.warning('Background ETA preview could not start.')
+        threading.Thread(target=eta_loop, daemon=True).start()
 
     if start_scheduler:
         def schedule_loop():

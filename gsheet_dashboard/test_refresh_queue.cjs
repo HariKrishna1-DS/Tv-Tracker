@@ -2,7 +2,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const puppeteer = require('../desktop/extractor/node_modules/puppeteer-core');
-const {browserOptions} = require('./browser_options.cjs');
+const { browserOptions, launchBrowser } = require('./browser_options.cjs');
 const {refreshQueue} = require('./refresh_queue.cjs');
 
 test('refresh replaces an existing stale task before capture for native and AJAX views', async () => {
@@ -30,7 +30,7 @@ test('refresh replaces an existing stale task before capture for native and AJAX
         });
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const browser = await puppeteer.launch({...browserOptions(), headless: true});
+    const browser = await launchBrowser(puppeteer, {...browserOptions(), headless: true});
     try {
         const page = await browser.newPage();
         const origin = `http://127.0.0.1:${server.address().port}`;

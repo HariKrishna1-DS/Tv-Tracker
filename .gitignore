@@ -39,6 +39,7 @@ gsheet_dashboard/queue_data.json
 gsheet_dashboard/previews/
 gsheet_dashboard/frontend/dist/
 gsheet_dashboard/frontend/test-results/
+/test-results/
 gsheet_dashboard/frontend/playwright-report/
 gsheet_dashboard/backups/
 gsheet_dashboard/extractor-diagnostics/

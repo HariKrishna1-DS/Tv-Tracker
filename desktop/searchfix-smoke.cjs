@@ -43,6 +43,15 @@ const os=require('node:os');
     await page.evaluate(()=>window.desktop.saveSettings({username:'fixture-user',password:'fixture-password',
       queueUrl:'https://tv.datatracetitle.com/Queues.aspx?qid=0'}));
     await page.waitForURL(url=>url.origin!==new URL(old).origin);
+    // The ETA panel holds in-progress review state across workspace navigation.
+    await button('SLA/ETA Update').click();
+    const etaPanel=page.locator('iframe[title="SLA/ETA Update"]');
+    const etaHistory=await etaPanel.contentFrame().locator('[data-view="history"]').first().elementHandle();
+    await button('SearchFix').click();
+    await button('Add Gemini key').waitFor();
+    await button('SLA/ETA Update').click();
+    await etaPanel.waitFor({state:'visible'});
+    assert.ok(await etaHistory.evaluate(button=>button.isConnected));
     await button('SearchFix').click();
     await button('Add Gemini key').click();
     const testKey='AQ.TEST_ONLY.'+'aB0_-'.repeat(8);

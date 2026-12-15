@@ -1,10 +1,10 @@
 import React, {useDeferredValue, useEffect, useMemo, useState} from 'react';
-import {FileSearch, Activity, ArrowLeftRight, CalendarDays, Check, Clock3, Database, ExternalLink, RefreshCw, FileSpreadsheet, HardDrive, Home, PanelLeftClose, PanelLeftOpen, Search, Settings2, Table2, Trash2, X} from 'lucide-react';
+import {FileSearch, Activity, ArrowLeftRight, CalendarDays, Check, Clock3, CalendarClock, Database, ExternalLink, RefreshCw, FileSpreadsheet, HardDrive, Home, PanelLeftClose, PanelLeftOpen, Search, Settings2, Table2, Trash2, X} from 'lucide-react';
 
 import {IconButton} from './workspaceUtils';
 import {useWorkspacePreference} from './useWorkspacePreference';
 
-const destinations=[['sla','SLA Status',Clock3],['slaCompare','SLA Compare',ArrowLeftRight],['productionReport','Production Report',FileSpreadsheet],['capacity','Capacity Report',FileSpreadsheet],['daily','Daily Orders',CalendarDays],['monthly','Monthly Orders',FileSpreadsheet],['changes','Changes',ArrowLeftRight]];
+const destinations=[['sla','SLA Status',Clock3],['eta','SLA/ETA Update',CalendarClock],['slaCompare','SLA Compare',ArrowLeftRight],['productionReport','Production Report',FileSpreadsheet],['capacity','Capacity Report',FileSpreadsheet],['daily','Daily Orders',CalendarDays],['monthly','Monthly Orders',FileSpreadsheet],['changes','Changes',ArrowLeftRight]];
 const dateLabel=value=>value?new Date(value).toLocaleDateString(undefined,{day:'numeric',month:'short'}):'Date unavailable';
 
 export function WorkspaceSidebar({state,selected,view,onNavigate,onSelect,onDelete,onBatchDelete,busy,snapshot,collapsed,onToggle,onRefresh,refreshing}) {

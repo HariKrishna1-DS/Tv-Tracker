@@ -6,7 +6,14 @@ const DEFAULTS = Object.freeze({
   fullTrackerTitle: 'TV_Search_Production_Report_Full_Search',
   remainingTrackerTitle: 'TV_Search_Production_Report_C-O_and_Update',
   username: '', password: '', serviceAccount: '', browserPath: '', closeToTray: true, startAtLogin: false, headless: false,
+  etaWrites: false,
 });
+
+// A pilot or rollback launcher may force a mode for this process only.
+function etaAccess(settings, override) {
+  const forced = override !== undefined;
+  return {etaWrites: forced ? override === '1' : settings.etaWrites === true, etaWritesForced: forced};
+}
 
 function validateSettings(input, previous = DEFAULTS) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('Settings must be an object.');
@@ -32,7 +39,7 @@ function validateSettings(input, previous = DEFAULTS) {
     next.password = input.password;
   }
   if (input.clearPassword === true) next.password = '';
-  for (const key of ['closeToTray', 'startAtLogin', 'headless']) {
+  for (const key of ['closeToTray', 'startAtLogin', 'headless', 'etaWrites']) {
     if (key in input) {
       if (typeof input[key] !== 'boolean') throw Error(`Invalid ${key}.`);
       next[key] = input[key];
@@ -184,4 +191,4 @@ function createVault(file, safeStorage) {
 function allowedExternal(value) {
   try { const url = new URL(value); return url.protocol === 'https:' && ['docs.google.com', 'console.cloud.google.com', 'tv.datatracetitle.com'].includes(url.hostname) && !url.username && !url.password; } catch { return false; }
 }
-module.exports = {DEFAULTS, validateSettings, validateServiceAccount, validateUiPreferences, publicSettings, createVault, allowedExternal};
+module.exports = {DEFAULTS, validateSettings, validateServiceAccount, validateUiPreferences, publicSettings, createVault, allowedExternal, etaAccess};

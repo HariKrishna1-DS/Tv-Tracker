@@ -46,8 +46,13 @@ jobs:
         run: |
           npm --prefix desktop test
           if ($LASTEXITCODE -ne 0) { throw 'Desktop tests failed' }
-          node --test gsheet_dashboard/test_browser_options.cjs gsheet_dashboard/test_scraper.cjs gsheet_dashboard/test_refresh_queue.cjs
+          $env:NODE_PATH = "$pwd/desktop/extractor/node_modules"
+          node --test --test-concurrency=1 gsheet_dashboard/test_eta.cjs gsheet_dashboard/test_browser_options.cjs gsheet_dashboard/test_scraper.cjs gsheet_dashboard/test_refresh_queue.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Extractor fixture tests failed' }
+          $env:DATATRACE_DESKTOP = '1'
+          node --test "gsheet_dashboard/eta_tests/*.test.mjs"
+          if ($LASTEXITCODE -ne 0) { throw 'ETA policy and workbook tests failed' }
+          Remove-Item Env:DATATRACE_DESKTOP
           node gsheet_dashboard/test_scraper.cjs --rvsi
           if ($LASTEXITCODE -ne 0) { throw 'RVSI queue fallback test failed' }
           $env:PYTHONPATH = "$pwd/.desktop-build/deps;$pwd/gsheet_dashboard"
@@ -71,6 +76,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Packaged connection recovery tests failed' }
           node desktop/shutdown-smoke.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Packaged unresponsive-engine shutdown tests failed' }
+      - name: Verify packaged background scans, approvals and interrupted saves offline
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $version = (Get-Content desktop/package.json | ConvertFrom-Json).version
+          $env:DESKTOP_EXE = "$pwd/release/$version/win-unpacked/Tv Tracker.exe"
+          $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
+          if (Test-Path -LiteralPath $edge) { $env:PUPPETEER_EXECUTABLE_PATH = $edge }
+          node desktop/eta-smoke.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged SLA/ETA checks failed' }
       - name: Verify source archive and update integrity
         shell: pwsh
         run: |
@@ -163,11 +178,11 @@ jobs:
           $assets = @("$folder/Tv-Tracker-$version-x64.exe", "$folder/Tv-Tracker-$version-x64.exe.blockmap", "$folder/latest.yml", "$folder/Tv-Tracker-$version-x64.zip", "$folder/Tv-Tracker-$version-source.zip", "$folder/SHA256SUMS.txt")
           $installer = "$folder/Tv-Tracker-$version-x64.exe"
           # Preserve the owner's unsigned 2.6.0 exception and explicitly
-          # authorized 1.0.2, 1.0.3, 1.0.4, 1.0.8, 1.0.9, 1.0.10, 1.0.11, 1.0.12, 1.0.13, 1.0.14, 1.0.15, 1.0.16, 1.0.17, 1.0.18, 1.0.19, 1.0.20, 1.0.21, 1.0.22, 1.0.23, 2.0.1, 2.0.2, 2.0.3, 2.0.4, 2.0.5, and 2.0.6 application-branch releases.
+          # authorized 1.0.2, 1.0.3, 1.0.4, 1.0.8, 1.0.9, 1.0.10, 1.0.11, 1.0.12, 1.0.13, 1.0.14, 1.0.15, 1.0.16, 1.0.17, 1.0.18, 1.0.19, 1.0.20, 1.0.21, 1.0.22, 1.0.23, 2.0.1, 2.0.2, 2.0.3, 2.0.4, 2.0.5, 2.0.6, and 2.0.7 application-branch releases.
           $signature = Get-AuthenticodeSignature -LiteralPath $installer
-          $allowUnsigned = $signature.Status -eq 'NotSigned' -and ($version -eq '2.6.0' -or ($version -in @('1.0.2', '1.0.3', '1.0.4', '1.0.8', '1.0.9', '1.0.10', '1.0.11', '1.0.12', '1.0.13', '1.0.14', '1.0.15', '1.0.16', '1.0.17', '1.0.18', '1.0.19', '1.0.20', '1.0.21', '1.0.22', '1.0.23', '2.0.1', '2.0.2', '2.0.3', '2.0.4', '2.0.5', '2.0.6') -and $env:GITHUB_REF -eq 'refs/heads/tv-tracker-app'))
+          $allowUnsigned = $signature.Status -eq 'NotSigned' -and ($version -eq '2.6.0' -or ($version -in @('1.0.2', '1.0.3', '1.0.4', '1.0.8', '1.0.9', '1.0.10', '1.0.11', '1.0.12', '1.0.13', '1.0.14', '1.0.15', '1.0.16', '1.0.17', '1.0.18', '1.0.19', '1.0.20', '1.0.21', '1.0.22', '1.0.23', '2.0.1', '2.0.2', '2.0.3', '2.0.4', '2.0.5', '2.0.6', '2.0.7') -and $env:GITHUB_REF -eq 'refs/heads/tv-tracker-app'))
           if ($signature.Status -ne 'Valid' -and -not $allowUnsigned) {
-            throw "Public release requires a valid signing certificate. Installer signature status: $($signature.Status). Unsigned exceptions apply only to 2.6.0 and application-branch 1.0.2/1.0.3/1.0.4/1.0.8/1.0.9/1.0.10/1.0.11/1.0.12/1.0.13/1.0.14/1.0.15/1.0.16/1.0.17/1.0.18/1.0.19/1.0.20/1.0.21/1.0.22/1.0.23/2.0.1/2.0.2/2.0.3/2.0.4/2.0.5/2.0.6."
+            throw "Public release requires a valid signing certificate. Installer signature status: $($signature.Status). Unsigned exceptions apply only to 2.6.0 and application-branch 1.0.2/1.0.3/1.0.4/1.0.8/1.0.9/1.0.10/1.0.11/1.0.12/1.0.13/1.0.14/1.0.15/1.0.16/1.0.17/1.0.18/1.0.19/1.0.20/1.0.21/1.0.22/1.0.23/2.0.1/2.0.2/2.0.3/2.0.4/2.0.5/2.0.6/2.0.7."
           }
           $signingNote = if ($signature.Status -eq 'Valid') { 'The Windows installer is digitally signed.' } else { 'The Windows installer is unsigned. Windows may show an unknown-publisher warning.' }
           foreach ($asset in $assets) { if (!(Test-Path -LiteralPath $asset)) { throw "Missing release asset: $asset" } }

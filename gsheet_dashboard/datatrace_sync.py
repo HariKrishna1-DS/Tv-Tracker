@@ -648,7 +648,7 @@ def read_target(gid=None, title=None):
     return pd.DataFrame(values[1:], columns=values[0]).fillna('')
 
 
-def run_sync(on_progress=None, auto_sync=True, cancel_event=None):
+def run_sync(on_progress=None, auto_sync=True, cancel_event=None, capture=None):
     from dotenv import load_dotenv
     from preview_store import PreviewStore
     if os.environ.get('DATATRACE_DESKTOP') != '1':
@@ -671,39 +671,42 @@ def run_sync(on_progress=None, auto_sync=True, cancel_event=None):
         progress('Connecting to DataTrace')
         if not os.getenv('DATATRACE_USERNAME') or not os.getenv('DATATRACE_PASSWORD'):
             raise RuntimeError('Set DATATRACE_USERNAME and DATATRACE_PASSWORD in gsheet_dashboard/.env or the environment.')
-        # Per-run output prevents old exports from being uploaded after a failed scrape.
-        with tempfile.TemporaryDirectory(prefix='datatrace-') as folder:
-            output = Path(folder) / 'queue.json'
-            env = dict(os.environ, DATATRACE_OUTPUT_JSON=str(output),
-                       DATATRACE_DIAGNOSTICS_DIR=str(BASE_DIR / 'extractor-diagnostics'))
-            extractor = Path(os.environ.get('DATATRACE_EXTRACTOR_DIR', str(ASSET_DIR)))
-            node = os.environ.get('DATATRACE_NODE_EXECUTABLE', 'node')
-            env.pop('GOOGLE_SERVICE_ACCOUNT_JSON', None)
-            env.pop('DATATRACE_DESKTOP_TOKEN', None)
-            if os.environ.get('DATATRACE_DESKTOP') == '1':
-                env['ELECTRON_RUN_AS_NODE'] = '1'
-            process = run_extractor([node, str(extractor / 'scrape_datatrace.js')],
-                                    extractor, env, cancel_event, progress)
-            if process.returncode:
-                logs = process.stdout + '\n' + process.stderr
-                for field in ('DATATRACE_USERNAME', 'DATATRACE_PASSWORD'):
-                    if os.getenv(field):
-                        logs = logs.replace(os.getenv(field), '[redacted]')
-                (BASE_DIR / 'extractor-diagnostics').mkdir(exist_ok=True)
-                (BASE_DIR / 'extractor-diagnostics' / 'last-run.log').write_text(logs, encoding='utf-8')
-                details = logs
-                lines = [line.strip() for line in details.splitlines() if line.strip()]
-                reason = next((line for line in lines if '[!] Puppeteer Automation Error:' in line),
-                              next((line for line in lines if line.startswith(('Error:', 'TypeError:'))),
-                                   lines[0] if lines else 'Check portal login/MFA and Node dependencies.'))
-                if 'Cannot find module' in reason:
-                    reason += ' Install the extractor dependencies in gsheet_dashboard (npm install), then retry Extract Queue.'
-                for key in ('DATATRACE_USERNAME', 'DATATRACE_PASSWORD'):
-                    secret = os.getenv(key)
-                    if secret:
-                        reason = reason.replace(secret, '[redacted]')
-                raise RuntimeError(f'DataTrace extraction failed: {reason[:600]}')
-            df = pd.DataFrame(json.loads(output.read_text(encoding='utf-8')))
+        if capture:
+            df = pd.DataFrame(capture(cancel_event))
+        else:
+            # Per-run output prevents old exports from being uploaded after a failed scrape.
+            with tempfile.TemporaryDirectory(prefix='datatrace-') as folder:
+                output = Path(folder) / 'queue.json'
+                env = dict(os.environ, DATATRACE_OUTPUT_JSON=str(output),
+                           DATATRACE_DIAGNOSTICS_DIR=str(BASE_DIR / 'extractor-diagnostics'))
+                extractor = Path(os.environ.get('DATATRACE_EXTRACTOR_DIR', str(ASSET_DIR)))
+                node = os.environ.get('DATATRACE_NODE_EXECUTABLE', 'node')
+                env.pop('GOOGLE_SERVICE_ACCOUNT_JSON', None)
+                env.pop('DATATRACE_DESKTOP_TOKEN', None)
+                if os.environ.get('DATATRACE_DESKTOP') == '1':
+                    env['ELECTRON_RUN_AS_NODE'] = '1'
+                process = run_extractor([node, str(extractor / 'scrape_datatrace.js')],
+                                        extractor, env, cancel_event, progress)
+                if process.returncode:
+                    logs = process.stdout + '\n' + process.stderr
+                    for field in ('DATATRACE_USERNAME', 'DATATRACE_PASSWORD'):
+                        if os.getenv(field):
+                            logs = logs.replace(os.getenv(field), '[redacted]')
+                    (BASE_DIR / 'extractor-diagnostics').mkdir(exist_ok=True)
+                    (BASE_DIR / 'extractor-diagnostics' / 'last-run.log').write_text(logs, encoding='utf-8')
+                    details = logs
+                    lines = [line.strip() for line in details.splitlines() if line.strip()]
+                    reason = next((line for line in lines if '[!] Puppeteer Automation Error:' in line),
+                                  next((line for line in lines if line.startswith(('Error:', 'TypeError:'))),
+                                       lines[0] if lines else 'Check portal login/MFA and Node dependencies.'))
+                    if 'Cannot find module' in reason:
+                        reason += ' Install the extractor dependencies in gsheet_dashboard (npm install), then retry Extract Queue.'
+                    for key in ('DATATRACE_USERNAME', 'DATATRACE_PASSWORD'):
+                        secret = os.getenv(key)
+                        if secret:
+                            reason = reason.replace(secret, '[redacted]')
+                    raise RuntimeError(f'DataTrace extraction failed: {reason[:600]}')
+                df = pd.DataFrame(json.loads(output.read_text(encoding='utf-8')))
         if cancel_event is not None and cancel_event.is_set():
             raise CaptureCancelled('Queue extraction cancelled.')
         validate_queue(df)
