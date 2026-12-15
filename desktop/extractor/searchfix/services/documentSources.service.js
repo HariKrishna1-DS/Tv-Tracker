@@ -22,7 +22,7 @@ export async function* pdfChunks(bytes,{maxBytes=PDF_BATCH_BYTES,maxPages=PDF_BA
  const source=await PDFDocument.load(bytes);
  const pageCount=source.getPageCount();
  if(!pageCount)throw Error('The PDF has no readable pages.');
- if(pageCount<=maxPages && bytes.length<=maxBytes){yield {bytes,pageOffset:0,pageCount};return;}
+ if(pageCount<=maxPages && bytes.length<=maxBytes){yield {bytes,pageOffset:0,pageCount,totalPages:pageCount};return;}
  async function* range(start,end){
   const document=await PDFDocument.create({updateMetadata:false});
   const pages=await document.copyPages(source,Array.from({length:end-start},(_,i)=>start+i));
@@ -30,7 +30,7 @@ export async function* pdfChunks(bytes,{maxBytes=PDF_BATCH_BYTES,maxPages=PDF_BA
   const chunk=await document.save();
   if(chunk.length>maxBytes && end-start>1){const middle=start+Math.floor((end-start)/2);yield* range(start,middle);yield* range(middle,end);return;}
   if(chunk.length>maxBytes)throw Error('A single PDF page exceeds Gemini’s supported size. Provide a compressed readable copy.');
-  yield {bytes:chunk,pageOffset:start,pageCount:end-start};
+  yield {bytes:chunk,pageOffset:start,pageCount:end-start,totalPages:pageCount};
  }
  for(let start=0;start<pageCount;start+=maxPages)yield* range(start,Math.min(start+maxPages,pageCount));
 }

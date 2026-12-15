@@ -10,8 +10,8 @@ test('SearchFix saves settings, lists the active order and restores history acro
       county:['Lake','Fresno','Marion','Cook','Orange','King'][i],state:['IL','CA','IN','IL','FL','WA'][i],
       categories:[['MISSING_DEED'],['TAX_DISCREPANCY'],['VESTING_DISCREPANCY']][i]
     }));
-    const current={id:'1',headless:true,created:1797220800000,state:'running',current:3,orders,message:'Checking evidence with Gemini'};
-    const data={runs:[],watch:{headless:true,enabled:false,minutes:15},connected:true,hasKey:false,config:{rpm:5,tpm:150000,rpd:100},
+    const current={id:'1',created:1797220800000,state:'running',current:3,orders,message:'Checking evidence with Gemini'};
+    const data={runs:[],watch:{enabled:false,minutes:15},connected:true,hasKey:false,config:{rpm:5,tpm:150000,rpd:100},
       caps:{rpm:4,tpm:120000,rpd:80},usage:{rpm:2,tpm:11450,rpd:23},today:'2026-12-14',trend:[]};
     let badge={unread:3},listener;
     window.desktop={onSearchFix:fn=>{listener=fn;return ()=>{listener=null;};},onCommand:()=>()=>{},getSettings:async()=>({}),searchFix:async(action,input)=>{
@@ -30,7 +30,13 @@ test('SearchFix saves settings, lists the active order and restores history acro
         window.rechecked={id:input.id,index:input.index};
         data.active=current.id;current.state='running';current.current=2;
       }
-      if(action==='details')return {reason:input.id==='2'?'A previous assessment':input.index===2?'Missing Typed Report':'The cited instrument needs review.',status:orders[input.index].status,issues:[{claim:'Check deed',issueType:'MISSING_DEED',decision:'ACCEPTED',evidence:[{document:'Search package.pdf',page:7,finding:'Instrument found.'}]}]};
+      if(action==='details'){
+        const issues=[{claim:'Check deed',issueType:'MISSING_DEED',decision:'ACCEPTED',evidence:[{document:'Search package.pdf',page:7,finding:'Instrument found.'}]}];
+        if(input.index===2) issues.push({claim:'Check the report comment',issueType:'REPORT_COMMENT_DISCREPANCY',
+          decision:'REVIEW_REQUIRED',reason:'Missing Typed Report'});
+        return {reason:input.id==='2'?'A previous assessment':input.index===2?'Typed Report · TitleVision denied access to the Typing Module (HTTP 403).':'The cited instrument needs review.',
+          status:orders[input.index].status,issues};
+      }
       if(action==='pause'){data.active=null;current.state='paused';current.current=null;current.message='Paused';}
       if(action==='resume'){data.active=current.id;current.state='running';current.current=3;}
       return structuredClone(data);
@@ -47,10 +53,8 @@ test('SearchFix saves settings, lists the active order and restores history acro
   await page.screenshot({path:'../../desktop/test-output/searchfix-trigger.png'});
   await button('Save trigger').click();
   await expect(button('Auto trigger')).toContainText('Every 30 min');
-  const hidden=page.getByRole('switch',{name:'Headless'});
-  await hidden.click();
-  await expect(hidden).toHaveAttribute('aria-checked','false');
-  await hidden.click();
+  await expect(page.getByRole('switch',{name:'Headless'})).toHaveCount(0);
+  await expect(page.getByText('Chrome starts minimized',{exact:true})).toBeVisible();
   await button('Add Gemini key').click();
   await expect(page.getByText('Project limits')).toHaveCount(0);
   const getKey=page.getByRole('link',{name:'Get Gemini API key'});
@@ -84,6 +88,7 @@ test('SearchFix saves settings, lists the active order and restores history acro
   await button('Resume').click();
   await button('Pause').click();
   await button('DEMO-1044').click();
+  await expect(page.getByRole('dialog').getByLabel('Claim outcomes')).toHaveText('1 accepted · 1 needs review');
   await expect(button('Recheck with local Typed Report')).toBeVisible();
   await button('Recheck this order').click();
   await expect(page.locator('.sf-now')).toContainText('DEMO-1044');
@@ -174,4 +179,43 @@ test('manual restart separates old results, filtered saved orders and the live q
   expect(await page.evaluate(()=>window.restarts[2].scope)).toBe('active');
   await page.setViewportSize({width:980,height:680});
   expect(await page.locator('.sf').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+});
+
+test('SearchFix filters by arrival day and shows active orders before saved history',async({page})=>{
+  const fixture=workspaceFixture(3);
+  await page.route('**/api/**',route=>route.fulfill({json:fixture.response(new URL(route.request().url()).pathname)}));
+  await page.addInitScript(()=>{
+    const firstSeen=Date.parse('2026-12-14T20:45:00Z'); // Dec 15 in IST.
+    const history=[
+      {orderNumber:'TODAY-OLD',arrivalTime:'12/15/2026 6:00 AM',presence:'absent'},
+      {orderNumber:'YESTERDAY-ACTIVE',arrivalTime:'12/14/2026 5:50 PM',presence:'active'},
+      {orderNumber:'TODAY-ACTIVE',arrivalTime:'2026-12-15T06:00:00',presence:'active'},
+      {orderNumber:'HISTORY-ONLY',arrivalTime:'12/07/2026 2:00 PM',presence:'absent'},
+      {orderNumber:'FIRST-SEEN-ONLY'}
+    ].map((row,index)=>({...row,firstSeen,index,runId:'1',ready:true,linked:true,status:'ACCEPTED'}));
+    const data={connected:true,hasKey:true,today:'2026-12-15',trend:[],runs:[],history};
+    window.desktop={onCommand:()=>()=>{},getSettings:async()=>({}),
+      searchFix:async action=>action==='badge'||action==='seen'?{unread:0}:structuredClone(data)};
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'SearchFix',exact:true}).click();
+  const rows=page.locator('.sf tbody tr');
+  const filter=page.getByLabel('Filter by arrival date');
+  await expect(filter).toHaveValue('today');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText('TODAY-ACTIVE');
+  await expect(rows.first()).toContainText('Active in TitleVision');
+  await expect(rows.nth(1)).toContainText('Not in last queue check');
+  await expect(rows.last()).toContainText('FIRST-SEEN-ONLY');
+  await filter.selectOption('yesterday');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('YESTERDAY-ACTIVE');
+  await filter.selectOption('custom');
+  await page.getByLabel('Choose arrival date').fill('2026-12-07');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('HISTORY-ONLY');
+  await filter.selectOption('all');
+  await expect(rows).toHaveCount(5);
+  await expect(rows.first()).toContainText('YESTERDAY-ACTIVE');
+  await expect(rows.nth(1)).toContainText('TODAY-ACTIVE');
 });

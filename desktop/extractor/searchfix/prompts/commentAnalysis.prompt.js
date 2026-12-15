@@ -35,7 +35,9 @@ CRITICAL WORKFLOW RULES:
      * disposition ANALYZE.
      * Classify the issue using ALLOWED DISCREPANCY TYPES.
      * DYNAMIC DOCUMENT SELECTION & TYPED REPORT RULE:
+       - Treat each allegation as a separate issue. Require only evidence that can establish that issue.
        - Standard supporting documents (Search Package, Tax Cert, PACER, Plat Map, Liens, Index, etc.) reside in the order's attachments.
+       - For missing sheets or a page-count discrepancy in an attached Plat Map, require MAP and check any listed SEARCH_PACKAGE for the missing sheets. Request TYPED_REPORT only if the specific claim also depends on what the final report says. A separate typing claim does not make the report necessary for the plat attachment claim.
        - SPECIAL EXCEPTION FOR TYPED REPORT: The 'TYPED_REPORT' (final standardized customer deliverable) may be stored in a separate location outside of attachments. Therefore, whenever an issue requires verifying what was typed or comparing report contents against search source documents (e.g. typing errors, legal description mismatches, deed discrepancies, missing items on report), YOU MUST REQUEST 'TYPED_REPORT' even if it is NOT listed in the 'availableAttachments' list.
        - Always specify the 'requiredDocuments' array (e.g. ["SEARCH_PACKAGE", "TYPED_REPORT", "TA"]) from ALLOWED GLOBAL DOCUMENT TYPES based on the specific evidence required.
        - Do NOT include 'decision' on the issue (the decision will be determined in Step 2 after document analysis).

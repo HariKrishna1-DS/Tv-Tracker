@@ -1,8 +1,8 @@
 import path from 'node:path';
-import puppeteer from 'puppeteer-core';
 import {createRequire} from 'node:module';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {Portal, signIn, scan} from './portal.js';
+import {Portal, signIn, readQueue} from './portal.js';
+import {launchSearchFixBrowser} from './browser.js';
 import {analyze} from './analysis.js';
 import {configureGemini,pause} from './services/gemini.service.js';
 import storage from './storage.cjs';
@@ -18,21 +18,29 @@ function requestAnalysisKey() {
 }
 
 // This runs only after a full, validated scan. Nothing in discovery needs Gemini.
-export function planCheck(tasks,known,canAnalyze=true,now=Date.now(),restart=false) {
+const canRetryReview=previous=>previous?.ready && previous.status==='REVIEW_REQUIRED' && !previous.reviewRetryUsed;
+
+export function planCheck(tasks,known,canAnalyze=true,now=Date.now(),restart=false,automaticRunId) {
   const history=new Map(known);
   const current=new Map();
+  const orders=[];
   let added=0, skipped=0;
   for(const task of tasks) {
     const id=storage.identity(task);
     if(current.has(id)) continue;
     const previous=history.get(id);
     if(!previous) added++;
-    if(previous?.ready && !restart) skipped++;
-    current.set(id,{...task,firstSeen:previous?.firstSeen || task.firstSeen || now,status:'QUEUED'});
+    const row={...task,firstSeen:previous?.firstSeen || task.firstSeen || now,status:'QUEUED'};
+    current.set(id,row);
+    if(automaticRunId && canAnalyze && task.url && canRetryReview(previous))
+      orders.push({...row,reviewRetryId:previous.reviewRetryId || automaticRunId});
+    else if(restart || (!previous?.ready && (canAnalyze || !previous))) orders.push(row);
+    else if(previous?.ready) skipped++;
   }
-  const orders=[...current].filter(([id])=>restart || (!history.get(id)?.ready && (canAnalyze || !history.has(id))))
-    .map(([,task])=>task);
-  return {orders,commentOrders:[...current.values()].filter(task=>task.url),scan:{at:now,total:current.size,added,skipped}};
+  // Give newly arrived orders first use of the shared Gemini quota.
+  orders.sort((a,b)=>Number(!!a.reviewRetryId)-Number(!!b.reviewRetryId));
+  return {orders,activeIds:[...current.keys()],commentOrders:[...current.values()].filter(task=>task.url),
+    scan:{at:now,total:current.size,added,skipped}};
 }
 
 // Keep the rendered thread encrypted per order and expose only its summary
@@ -61,7 +69,8 @@ export async function processQueue({run,portal,config,db,check,progress,save,ana
     check();
     run.current=index;
     config.order=task.id;
-    progress('Opening order '+(index+1)+' of '+run.orders.length);
+    config.restartId=task.reviewRetryId || (run.restart ? run.id : undefined);
+    progress((task.reviewRetryId?'Rechecking Needs review order ':'Opening order ')+(index+1)+' of '+run.orders.length);
     let result;
     try {
       result = task.url ? await analyzeOrder(portal,task,progress,check) :
@@ -103,24 +112,24 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
     save('updated');
   }
   try {
-    browser=await puppeteer.launch({headless:settings.headless,defaultViewport:settings.headless?{width:1440,height:960}:null,executablePath:settings.browser,
-      args:['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows'],
-      timeout:60000});
-    const page=(await browser.pages())[0] || await browser.newPage();
+    const opened=await launchSearchFixBrowser(settings.browser);
+    browser=opened.browser;
+    const page=opened.page;
     page.setDefaultTimeout(30000);
-    const direct=run.restart==='saved' || !!run.recheck;
-    await signIn(page,settings,require(refreshPath).refreshQueue,progress,{direct});
-    check();
-    if (!run.scanned) {
-      const tasks=await scan(page,progress,check);
-      const plan=planCheck(tasks,known,canAnalyze,Date.now(),run.restart==='active');
+    const {refreshQueue}=require(refreshPath);
+    if (run.scanned) {
+      await signIn(page,settings,refreshQueue,progress,{direct:true});
+      check();
+    } else {
+      const tasks=await readQueue(page,settings,refreshQueue,progress,check);
+      const plan=planCheck(tasks,known,canAnalyze,Date.now(),run.restart==='active',run.automatic?run.id:undefined);
       run.orders=plan.orders;
       run.commentsPending=plan.commentOrders.map(({id,orderNumber,url})=>({id,orderNumber,url})).reverse();
       run.scanned=true;
       run.scan=plan.scan;
       run.day=storage.day(plan.scan.at);
       save();
-      if(process.connected) process.send({type:'scan',scan:run.scan});
+      notify({type:'scan',scan:run.scan,activeIds:plan.activeIds});
     }
     if(reportPath && (!run.recheck || run.orders.length!==1)) throw pause('Choose one order for the local Typed Report.');
     portal=new Portal(page,progress,check,reportPath);
@@ -145,7 +154,8 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
     // A manual restart owns its queue. Resume only unfinished rows in that run.
     const prior=new Map(run.restart ? [] : known);
     for (const task of run.orders) {
-      if(task.status==='QUEUED' && prior.get(storage.identity(task))?.ready) {
+      const previous=prior.get(storage.identity(task));
+      if(task.status==='QUEUED' && previous?.ready && !(task.reviewRetryId && canRetryReview(previous))) {
         task.status='SKIPPED';
         task.reason='Already analyzed. See All orders for the saved result.';
       }
@@ -155,7 +165,6 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
       config.key=await requestAnalysisKey();
       check();
       if(!config.key) throw pause('Add a Gemini key and resume.');
-      if(run.restart) config.restartId=run.id;
       configureGemini({db,budget:storage.store(path.dirname(folder),secret),config,progress,check});
     }
     await processQueue({run,portal,config,db,check,progress,save});
@@ -174,10 +183,10 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
       // A hidden tab cannot be operated by hand. Allow only a user-requested
       // retry of the verified unchanged form, or confirmation of external release.
       run.releasePending=true;
-      if(settings.headless) run.message='Typing Assistant release is unconfirmed for '+portal.task.orderNumber+'. Retry Save and Close or confirm release in TitleVision with your team.';
+      run.message='Typing Assistant release is unconfirmed for '+portal.task.orderNumber+'. Retry Save and Close or restore Chrome from the taskbar to verify the order.';
       save();
       notify({type:'release-pending',message:run.message});
-      while(browser.connected && !portal.ta.isClosed() && process.connected) {
+      while(browser.connected && process.connected) {
         if(releaseAction==='confirmed') break;
         if(releaseAction==='retry') {
           releaseAction=null;
@@ -188,7 +197,7 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
         }
         await sleep(500);
       }
-      run.releasePending=!!portal.ta && !portal.ta.isClosed() && releaseAction!=='confirmed';
+      run.releasePending=!!portal.ta && releaseAction!=='confirmed';
       run.releaseRecovered=!run.releasePending;
       run.message=run.releasePending?'Verify the Typing Assistant lock in TitleVision before continuing.':'Typing Assistant closed. Resume to continue.';
     }

@@ -9,7 +9,20 @@ const stamp=time=>new Date(time).toLocaleString('en-IN',{dateStyle:'medium',time
 const call=(action,input)=>window.desktop.searchFix(action,input);
 const errorMessage=error=>error.message.replace(/^Error invoking remote method .*?: Error: /,'');
 const clock=time=>new Date(time).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit',timeZone:'Asia/Kolkata'});
-const triggerDefaults={enabled:false,minutes:15,headless:true};
+const triggerDefaults={enabled:false,minutes:15};
+const localDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'});
+const queueLabels={active:'Active in TitleVision',absent:'Not in last queue check'};
+const previousDay=date=>new Date(Date.parse(date)-86400000).toISOString().slice(0,10);
+
+function arrivalDay(order) {
+  const value=order.arrivalTime?.trim()||'';
+  const iso=value.match(/^(\d{4}-\d{2}-\d{2})(?=$|[T\s])/);
+  const us=value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?=$|[\s,])/);
+  const date=iso?.[1] || (us && us[3]+'-'+us[1].padStart(2,'0')+'-'+us[2].padStart(2,'0'));
+  if(date && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().startsWith(date)) return date;
+  return order.firstSeen ? localDay.format(order.firstSeen) : '';
+}
+
 function Settings({data,save,close}) {
   const [key,setKey]=useState(''),[visible,setVisible]=useState(false);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
@@ -51,13 +64,13 @@ function Trigger({watch,save,close}) {
   return <Dialog title="Auto trigger" className="sf-modal sf-trigger" onClose={close}>
     <form className="sf-body" onSubmit={async e=>{
       e.preventDefault();setBusy(true);
-      try {await save({enabled,minutes:Number(minutes),headless:watch.headless});close();}
+      try {await save({enabled,minutes:Number(minutes)});close();}
       catch(err){setError(errorMessage(err));setBusy(false);}
     }}>
       <Switch label="Automatic checks" checked={enabled} onChange={setEnabled}/>
       <label>Check every (minutes)<input type="number" min="1" max="1440" step="1" required value={minutes} onChange={e=>setMinutes(e.target.value)}/></label>
-      <p>Check at launch and again after each run finishes. Keep TV Tracker open or minimized to the tray. New orders are analyzed one at a time using your saved key.</p>
-      <small>Turn Headless on to keep Chrome hidden during checks and analysis. Turning off automatic checks leaves the current run alone.</small>
+      <p>Check at launch and again after each run finishes. Keep TV Tracker open or minimized to the tray. SearchFix analyzes new orders and automatically rechecks an active Needs review order once.</p>
+      <small>SearchFix opens Chrome minimized for scheduled and manual checks. Turning off automatic checks leaves the current run alone.</small>
       {error&&<p role="alert">{error}</p>}
       <div className="sf-actions"><button className="primary" disabled={busy}>Save trigger</button></div>
     </form>
@@ -133,6 +146,10 @@ function Assessment({detail,close,retry,restart,disabled}) {
   const {order,result}=detail;
   const [copied,setCopied]=useState(false);
   const comment=result.commentAnalysis?.selectedComment;
+  const issueOutcomes=['ACCEPTED','DISPUTED','REVIEW_REQUIRED'].map(status=>{
+    const count=result.issues?.filter(issue=>issue.decision===status).length;
+    return count ? count+' '+labels[status].toLowerCase() : '';
+  }).filter(Boolean);
   return <Dialog title={'Order '+order.orderNumber} className="sf-modal" onClose={close}>
     <div className="sf-body">
       <div className="sf-line">
@@ -140,6 +157,7 @@ function Assessment({detail,close,retry,restart,disabled}) {
         <button className="primary" disabled={disabled} onClick={restart}><RotateCcw size={16}/>Restart analysis</button>
       </div>
       {order.linked===false&&<small>No saved order link. Use Restart analysis on the SearchFix page to scan active orders.</small>}
+      {issueOutcomes.length>1&&<p aria-label="Claim outcomes">{issueOutcomes.join(' · ')}</p>}
       <p>{result.reason}</p>
       {retry&&<div><div className="sf-actions">
         <button className="secondary" onClick={()=>retry(false)}>Recheck this order</button>
@@ -190,6 +208,7 @@ export default function SearchFix() {
   const [data,setData]=useState(),[selected,setSelected]=useState(''),[error,setError]=useState('');
   const [show,setShow]=useState(''),[detail,setDetail]=useState(null),[busy,setBusy]=useState(false);
   const [query,setQuery]=useState(''),[filter,setFilter]=useState(''),[limit,setLimit]=useState(50);
+  const [dateFilter,setDateFilter]=useState('today'),[customDate,setCustomDate]=useState('');
   const [restart,setRestart]=useState(null);
   const [commentsOrder,setCommentsOrder]=useState(null);
   const version=useRef(0),since=useRef();
@@ -242,16 +261,20 @@ export default function SearchFix() {
   const active=data.active && data.active===run?.id;
   const current=orders[run?.current];
   // All orders keeps the last completed result on disk. Show live progress
-  // in its place while a manual restart is active, even after navigating back.
-  const live=active && run.restart ? new Map(orders.filter(row=>row.linked).map(row=>[row.id.toLowerCase(),row])) : null;
+  // in its place while a manual restart or scheduled recheck is active.
+  const live=active ? new Map(orders.filter(row=>row.linked && (run.restart || row.reviewRetryId)).map(row=>[row.id.toLowerCase(),row])) : null;
   const rows=selected || !data.history ? orders : live ?
     data.history.map(row=>(row.linked && live.get(row.id.toLowerCase()))||row) : data.history;
   const restartDisabled=busy || !!data.active || !data.hasKey || !data.connected;
   const restartOne=order=>setRestart({single:true,rows:[order]});
+  const wantedDate=selected || dateFilter==='all' ? '' :
+    dateFilter==='yesterday' ? previousDay(data.today) : dateFilter==='custom' ? customDate || data.today : data.today;
   const matches=rows.map((order,index)=>({...order,index:order.index??index,runId:order.runId||run?.id,
       status:active && run.current===(order.index??index) && (!order.runId||order.runId===run.id)?'ACTIVE':order.status}))
+    .filter(o=>!wantedDate || arrivalDay(o)===wantedDate)
     .filter(o=>(!filter||filter===o.status)&&[o.orderNumber,o.county,o.state,o.reason,o.arrivalTime,...(o.categories||[]).map(title)].join(' ').toLowerCase().includes(query.toLowerCase().trim()))
-    .sort((a,b)=>Number(b.status==='ACTIVE')-Number(a.status==='ACTIVE'));
+    .sort((a,b)=>Number(b.presence==='active')-Number(a.presence==='active') ||
+      Number(b.status==='ACTIVE')-Number(a.status==='ACTIVE'));
   const saved=matches.filter(o=>o.ready && o.linked!==false);
   async function inspect(order) {
     try {setDetail({order,result:await call('details',{id:order.runId,index:order.index})});}
@@ -264,7 +287,7 @@ export default function SearchFix() {
         {data.active ? active?<button className="secondary" disabled={busy||data.stopping||run.state==='paused'} onClick={()=>act('pause')}><Pause size={16}/>{data.stopping?'Pausing…':'Pause'}</button>:
           <button className="primary" onClick={()=>choose("")}>View active run</button>:
           <>{run?.state==='paused'&&<button className="secondary" disabled={busy||!data.hasKey||!data.connected} onClick={()=>act('resume',{useLocalReport:!!run.localReport})}>Resume</button>}
-          <button className="secondary" disabled={restartDisabled} onClick={()=>setRestart({rows:saved,filtered:!!(selected||filter||query.trim())})}>
+          <button className="secondary" disabled={restartDisabled} onClick={()=>setRestart({rows:saved,filtered:!!(selected||filter||query.trim()||['yesterday','custom'].includes(dateFilter))})}>
             <RotateCcw size={16}/>Restart analysis</button>
           <button className="primary" disabled={busy||!data.connected} onClick={()=>act('start')}><Play size={16}/>{data.hasKey?'Start analysis':'Check now'}</button></>}
       </div>
@@ -274,11 +297,11 @@ export default function SearchFix() {
         <button className="secondary sf-trigger-btn" aria-label="Auto trigger" disabled={!data.connected} onClick={()=>setShow('trigger')}>
           <Clock3 size={16}/>Auto trigger <span>{watch.enabled&&!watch.blocked?'Every '+watch.minutes+' min':'Paused'}</span>
         </button>
-        <Switch label="Headless" checked={watch.headless} disabled={!!data.active||busy||!data.connected} onChange={headless=>act('watch',{...watch,headless})}/>
+        <small>Chrome starts minimized</small>
       </div>
       <div className="sf-actions">
         {last&&<small title={stamp(last.at)+' IST'}>Last check {stamp(last.at)} IST · {last.total} found · <b>{last.added} new</b></small>}
-        <small>{data.active?'· In progress':watch.nextCheck?'Next check '+clock(watch.nextCheck)+' IST':watch.headless?'Browser hidden':'Browser visible'}</small>
+        {(data.active||watch.nextCheck)&&<small>{data.active?'· In progress':'Next check '+clock(watch.nextCheck)+' IST'}</small>}
       </div>
     </div>
     {(error||data.warning)&&<div className="notice error" role="alert">{error||data.warning}</div>}
@@ -288,7 +311,7 @@ export default function SearchFix() {
     <Totals data={data}/>
     <section className="sf-panel">
       <div className="sf-line sf-pad">
-        <h2>{selected?'Analysis queue':'All orders'} <small>({rows.length})</small></h2>
+        <h2>{selected?'Analysis queue':'All orders'} <small>({matches.length})</small></h2>
         <div className="sf-history"><History size={16}/>Run history
           <select aria-label="Run history" value={selected} onChange={e=>choose(e.target.value)}>
             <option value="">All orders</option>{data.runs.filter(r=>r.count||r.restart||r.state==='paused').map(r=><option key={r.id} value={r.id}>{r.restart?'Restart · ':''}{stamp(r.created)} IST · {r.count} {r.count===1?'order':'orders'}</option>)}
@@ -300,20 +323,27 @@ export default function SearchFix() {
           {run.restart?'Manual restart · ':''}{current?current.orderNumber+' · ':''}{run.message}{run.until&&active?' · '+Math.max(0,Math.ceil((run.until-Date.now())/1000))+'s':''}</strong>
           <b>{done} of {orders.length} processed</b></div>
         {!!orders.length&&<progress value={done} max={orders.length}/>}
-        <small>Started {stamp(run.created)} IST · {active?(run.headless?'Working in the background.':'You can minimize both windows. Leave the analysis browser open.'):
+        <small>Started {stamp(run.created)} IST · {active?'Leave the SearchFix Chrome window open while the run finishes.':
           run.state==='paused' && !done?'No orders processed in this run.'+(!selected && rows.some(row=>row.ready)?' Saved results below are from earlier runs.':''):
           run.finished?'Finished '+stamp(run.finished)+' IST':'Progress saved on this computer.'}</small>
-        {active&&run.releasePending&&run.headless&&<div className="sf-actions">
+        {active&&run.releasePending&&<div className="sf-actions">
           <button className="secondary" disabled={busy} onClick={()=>act('release',{action:'retry'})}>Retry Save and Close</button>
           <button className="secondary" disabled={busy} onClick={()=>{if(window.confirm('Has the team confirmed the lock is released in TitleVision? Only continue after verifying.'))act('release',{action:'confirmed'});}}>I verified release</button>
         </div>}
       </div>:<div className="sf-empty"><FileSearch size={34}/><h3>{last?'No new orders':'Ready for the first scan'}</h3><p>{watch.enabled?'Automatic checks are on. ':''}SearchFix checks the active queue and skips completed orders.</p></div>}
       {!!rows.length&&<>
         <div className="sf-actions sf-pad"><div className="sf-search"><Search size={16}/><input type="search" aria-label="Search orders" placeholder="Find an order, county or issue" value={query} onChange={e=>{setQuery(e.target.value);setLimit(50);}}/></div>
+          {!selected&&<><select aria-label="Filter by arrival date" value={dateFilter} onChange={e=>{setDateFilter(e.target.value);setLimit(50);}}>
+            <option value="today">Today</option><option value="yesterday">Yesterday</option>
+            <option value="custom">Choose date…</option><option value="all">All dates</option>
+          </select>
+          {dateFilter==='custom'&&<input type="date" aria-label="Choose arrival date" value={customDate||data.today}
+            onChange={e=>{setCustomDate(e.target.value);setLimit(50);}}/>}</>}
           <select aria-label="Filter by status" value={filter} onChange={e=>setFilter(e.target.value)}><option value="">All statuses</option>{Object.entries(labels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></div>
         <table><thead><tr><th>Order number</th><th>Arrival</th><th>County / State</th><th>Status</th><th className="sf-comments-heading">Comments</th><th>Assessment</th><th aria-label="Restart order"/></tr></thead>
           <tbody>{matches.slice(0,limit).map(o=><tr key={o.runId+'-'+o.index} className={o.status==='ACTIVE'?'sf-now':''} onClick={o.ready?()=>inspect(o):undefined}>
-            <td>{o.ready?<button onClick={e=>{e.stopPropagation();inspect(o);}}>{o.orderNumber}</button>:o.orderNumber}</td>
+            <td>{o.ready?<button onClick={e=>{e.stopPropagation();inspect(o);}}>{o.orderNumber}</button>:o.orderNumber}
+              {o.presence&&<small className={'sf-presence '+o.presence}>{queueLabels[o.presence]}</small>}</td>
             <td>{o.arrivalTime || (o.firstSeen?stamp(o.firstSeen):'—')}<small className="sf-arrival">{o.arrivalTime?'TitleVision':'First seen · IST'}</small></td>
             <td>{[o.county,o.state].filter(Boolean).join(', ')||'—'}</td><td><Badge status={o.status}/></td>
             <td className="sf-comments">

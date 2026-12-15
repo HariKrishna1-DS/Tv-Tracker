@@ -1,5 +1,18 @@
 import { DOCUMENT_TYPES, getRequiredDocumentTypes } from "../config/documentMappings.js";
 
+// A claim about the pages of the plat attachment can be checked independently.
+// Claims comparing the plat with the completed report still need that report.
+function isPlatAttachmentPageClaim(issue, requiredDocs) {
+    if (issue.issueType !== "PLAT_MAP_DISCREPANCY" || requiredDocs.includes("VENDOR_MANAGEMENT")) return false;
+    const claim = issue.claim || "";
+    const comparesOtherContent = /\b(?:typed report|typing assistant|report notes|legal description|vesting|acreage|parcel)\b/i.test(claim);
+    const mentionsPlat = /\bplat\b/i.test(claim);
+    const describesPageCount = /\b(?:sheets?|pages?)\s+\d+\s*(?:of|\/)\s*\d+\b/i.test(claim) ||
+        /\b(?:missing|incomplete|omitted)\s+(?:(?:plat|map)\s+)?(?:sheets?|pages?)\b/i.test(claim) ||
+        /\bonly\s+(?:\d+|one|two|a single)\s+(?:sheets?|pages?)\b/i.test(claim);
+    return mentionsPlat && describesPageCount && !comparesOtherContent;
+}
+
 export function guessDocumentType(name) {
     if (!name || typeof name !== "string") return "";
     const words = name.toUpperCase().replace(/[^A-Z0-9]+/g, " ");
@@ -100,6 +113,14 @@ export class DocumentSelectionService {
                 requiredDocs = issue.requiredDocuments.filter(docType => DOCUMENT_TYPES.includes(docType));
             } else if (issue.issueType) {
                 requiredDocs = getRequiredDocumentTypes(issue.issueType);
+            }
+
+            if (isPlatAttachmentPageClaim(issue, requiredDocs)) {
+                requiredDocs = ["MAP"];
+                // A listed search package can include the other plat sheet.
+                if (availableAttachments.some(file => guessDocumentType(file.name || file.fileName) === "SEARCH_PACKAGE")) {
+                    requiredDocs.push("SEARCH_PACKAGE");
+                }
             }
 
             // Deduplicate and ensure TA is included when TYPED_REPORT is requested for comparison

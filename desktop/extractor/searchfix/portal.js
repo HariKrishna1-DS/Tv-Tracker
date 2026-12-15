@@ -12,6 +12,8 @@ import storage from './storage.cjs';
 const origin='https://tv.datatracetitle.com';
 const grid='#ctl00_ContentPlaceHolder1_pnlResults';
 const timeout=90000;
+const queueTimeout=30000;
+const retryQueue=message=>Object.assign(new Error(message),{queueRetry:true});
 const idOf = url => [...new URL(url).searchParams].find(([key])=>/^publicorderid$/i.test(key))?.[1];
 function trusted(url) {
   const target = new URL(url);
@@ -24,12 +26,21 @@ async function navigate(page,url) {
   if (page.url()!==url) throw pause('TitleVision redirected the order. Check the session and resume.');
 }
 
-export async function signIn(page, settings, refreshQueue, progress, {direct=false}={}) {
+async function openQueuePage(page,url) {
+  const response=await page.goto(url,{waitUntil:'domcontentloaded',timeout:queueTimeout});
+  if(response && !response.ok()) {
+    const status=response.status();
+    if(status===401 || status===403) throw pause('TitleVision denied access to the task queue (HTTP '+status+'). Check your account access before resuming.');
+    throw Object.assign(new Error('TitleVision could not open the task queue.'),{status});
+  }
+}
+
+async function authenticate(page, settings, progress) {
   const queue = trusted(settings.queueUrl);
   if (!/^\/Queues\.aspx$/i.test(queue.pathname) || queue.searchParams.get('qid')!=='23656')
     throw pause('Select the All Active and Available Tasks queue (qid 23656) in Connections & settings.');
   progress('Signing in to TitleVision');
-  await page.goto(queue.href,{waitUntil:'domcontentloaded',timeout});
+  await openQueuePage(page,queue.href);
   await page.waitForFunction(selector=>document.querySelector(selector+', #signInName, #txtUserName, [name*="UserName"], [id$="currentlyLoggedinn0"]'),{timeout,polling:300},grid);
   const login = await page.evaluate(({username,password})=>{
     const user=document.querySelector('#signInName,#txtUserName,[name*="UserName"]');
@@ -50,20 +61,55 @@ export async function signIn(page, settings, refreshQueue, progress, {direct=fal
     return true;
   }, {username:settings.username,password:settings.password});
   if (login) {
-    if (settings.headless && login==='interactive') throw pause('TitleVision needs your attention. Turn Headless off and retry sign-in.');
-    progress(settings.headless?'Waiting for TitleVision sign-in':'Waiting for TitleVision. Complete any sign-in prompt in the browser.');
+    progress('Waiting for TitleVision sign-in. If prompted, open the SearchFix Chrome window from the taskbar.');
     await page.waitForFunction(host => location.origin===host && !document.querySelector('#signInName,#txtUserName,[name*="UserName"]'),
-      {timeout:settings.headless?60000:180000,polling:500},origin).catch(()=>{
-        throw pause('TitleVision sign-in was not confirmed. Check your login or turn Headless off and retry.');
+      {timeout:180000,polling:500},origin).catch(()=>{
+        throw pause('TitleVision sign-in was not confirmed. Check your connection and retry. Open the SearchFix Chrome window if TitleVision needs your attention.');
       });
   }
-  if (login || page.url()!==queue.href) await page.goto(queue.href,{waitUntil:'domcontentloaded',timeout});
+  if (login || page.url()!==queue.href) await openQueuePage(page,queue.href);
+  return queue.href;
+}
+
+async function openQueue(page,url,refreshQueue,progress,direct=false) {
   progress(direct?'Checking the TitleVision account':'Opening All Active and Available Tasks');
-  if(direct) trusted(page.url());
-  await openQueueFromRvsi(page,queue.href,timeout,grid,direct);
+  trusted(page.url());
+  await openQueueFromRvsi(page,url,queueTimeout,grid,direct);
   if(direct) return;
-  await page.waitForFunction(sel=>document.querySelector(sel)?.getClientRects().length,{timeout,polling:300},grid);
-  await refreshQueue(page,grid,timeout);
+  await page.waitForFunction(sel=>document.querySelector(sel)?.getClientRects().length,{timeout:queueTimeout,polling:300},grid);
+  progress('Refreshing the TitleVision task queue');
+  await refreshQueue(page,grid,queueTimeout,{polling:300});
+}
+
+export async function signIn(page,settings,refreshQueue,progress,{direct=false}={}) {
+  const url=await authenticate(page,settings,progress);
+  await openQueue(page,url,refreshQueue,progress,direct);
+}
+
+export async function readQueue(page,settings,refreshQueue,progress,check,{wait=sleep}={}) {
+  const url=await authenticate(page,settings,progress);
+  const attempts=3;
+  for(let attempt=1;attempt<=attempts;attempt++) {
+    check();
+    try {
+      if(attempt>1) await openQueuePage(page,url);
+      await openQueue(page,url,refreshQueue,progress);
+      return await scan(page,progress,check);
+    } catch(error) {
+      check();
+      if(page.isClosed()) throw pause('SearchFix Chrome was closed. Resume to reopen TitleVision.');
+      if(error.status===401 || error.status===403)
+        throw pause('TitleVision denied access while refreshing the task queue (HTTP '+error.status+'). Check your account access before resuming.');
+      const transient=error.queueRetry || error.name==='TimeoutError' ||
+        [408,500,502,503,504].includes(error.status) ||
+        /Execution context was destroyed|Refresh View was not found|Queue refresh failed|net::ERR_(?:TIMED_OUT|CONNECTION_RESET|NETWORK_CHANGED)/.test(error.message);
+      if(error.pause || !transient) throw error;
+      if(attempt===attempts)
+        throw pause('Could not verify the complete TitleVision queue after '+attempts+' attempts. SearchFix kept the last successful queue check. Resume to try again.');
+      progress('Retrying the TitleVision queue · attempt '+(attempt+1)+' of '+attempts);
+      await wait(attempt*1500);
+    }
+  }
 }
 
 export async function scan(page, progress, check) {
@@ -81,14 +127,14 @@ export async function scan(page, progress, check) {
         current:Number(panel.querySelector('.rgCurrentPage')?.textContent?.trim())};
     });
     const data=await page.evaluate(readOrderPage,DEFAULT_SETTINGS);
-    if (!data.scanDiagnostics.queueTables) throw pause('Could not identify the task and order columns. Check the queue view.');
+    if (!data.scanDiagnostics.queueTables) throw retryQueue('Could not identify the task and order columns.');
     if (i===1) {
       total=info.pages ?? (data.pager?.totalPages>1 ? data.pager.totalPages : null);
       expected=info.rows;
     }
     if (seen.has(info.text) || (info.current && i!==info.current) ||
         (info.pages!=null && (total!==info.pages || expected!==info.rows)))
-      throw pause('The queue changed during scanning. Resume to scan again.');
+      throw retryQueue('The queue changed during scanning.');
     seen.add(info.text);
     rows+=data.scanDiagnostics.renderedRows;
     for (const task of data.tasks) {
@@ -97,10 +143,10 @@ export async function scan(page, progress, check) {
     }
     progress('Scanned page '+i+(total?' of '+total:'')+' · '+found.size+' SearchFix orders');
     if (total!==null ? i>=total : !info.next) {
-      if (expected!==null && rows!==expected) throw pause('The queue row count changed. Resume to retry the full scan.');
+      if (expected!==null && rows!==expected) throw retryQueue('The queue row count changed.');
       return [...found.values()];
     }
-    if (!info.next) throw pause('The queue did not expose the next page. Resume to scan again.');
+    if (!info.next) throw retryQueue('The queue did not expose the next page.');
     await page.$eval(grid,panel=>{
       const next=panel.querySelector('.rgPageNext,[title="Next Page"]');
       if (next.type==='submit' && next.form && next.name) {
@@ -118,7 +164,7 @@ export async function scan(page, progress, check) {
     await page.waitForFunction((selector,before)=>{
       const panel=document.querySelector(selector);
       return panel && panel.innerText!==before && /Task\s*Name/i.test(panel.innerText);
-    },{timeout,polling:300},grid,info.text);
+    },{timeout:queueTimeout,polling:300},grid,info.text);
     await page.waitForNetworkIdle({idleTime:600,timeout:6000}).catch(()=>{});
   }
   throw pause('Queue pagination did not end. Check the queue view.');
@@ -135,22 +181,71 @@ async function backgroundTab(browser) {
   } finally {await session.detach();}
 }
 
-// A CDP-created tab has no opener. Chromium can refuse window.close() on
-// such a tab after a form POST. TA needs a real script-opened child so the
-// portal can finish its Save and Close sequence itself.
-async function assistantTab(page) {
-  const marker='about:blank#'+randomUUID();
-  const browser=page.browser();
-  const session=await page.createCDPSession();
-  try {
-    const {windowId,bounds}=await session.send('Browser.getWindowForTarget');
-    await page.evaluate(url=>{ window.open(url,'_blank'); },marker);
-    const target=await browser.waitForTarget(t=>t.url()===marker && t.opener()===page.target(),{timeout:15000});
-    if (bounds.windowState==='minimized') {
-      await session.send('Browser.setWindowBounds',{windowId,bounds:{windowState:'minimized'}});
+// Opening the TA tab with window.open can restore Chrome and take focus.
+// In an inactive tab, close our own tab only after the verified site's
+// Save and Close POST succeeds and the portal requests window.close.
+async function saveAndConfirmAssistant(tab,view) {
+  const expected=trusted(view.pageUrl);
+  const closeBinding='searchFixClose'+randomUUID().replaceAll('-','');
+  const closedByPortal=Promise.withResolvers();
+  const watchClose=(name,site)=>{
+    if(window===window.top && location.origin===site) {
+      const original=window.close;
+      window.close=()=>globalThis[name](location.href);
+      globalThis[name+'Restore']=()=>{
+        window.close=original;
+        delete globalThis[name+'Restore'];
+      };
     }
-    return await target.page();
-  } finally {await session.detach();}
+  };
+  let subscription, bridge;
+  const abort=new AbortController();
+  try {
+    await tab.exposeFunction(closeBinding,url=>{
+      try {if(trusted(url).origin===expected.origin) closedByPortal.resolve();} catch { /* Ignore unrelated documents. */ }
+    });
+    subscription=await tab.evaluateOnNewDocument(watchClose,closeBinding,expected.origin);
+    await tab.evaluate(watchClose,closeBinding,expected.origin);
+    bridge=tab.waitForResponse(async response=>{
+      const request=response.request();
+      if(!response.ok() || request.frame()!==tab.mainFrame()) return false;
+      try {
+        const destination=trusted(response.url());
+        if(/login|signin/i.test(destination.pathname)) return false;
+        const post=[...request.redirectChain(),request].find(entry=>entry.method()==='POST');
+        if(!post) return false;
+        const source=trusted(post.url());
+        if(source.pathname.toLowerCase()!==expected.pathname.toLowerCase() ||
+          (idOf(source) && idOf(source).toLowerCase()!==idOf(expected)?.toLowerCase())) return false;
+        const controls=new URLSearchParams(await post.fetchPostData());
+        return controls.getAll('btnSaveAndClose').length===1 && controls.get('btnSaveAndClose')==='Save and Close';
+      } catch { return false; }
+    },{timeout:12000,signal:abort.signal});
+    const verified=Promise.all([bridge,closedByPortal.promise]);
+    // The POST may destroy the old script context even when the save succeeds.
+    verified.catch(()=>{});
+    await tab.evaluate(saveAndCloseTypingAssistant,view.pageUrl,view.formState).catch(error=>{
+      if(!/context was destroyed/i.test(error.message)) throw error;
+    });
+    const acknowledged=await Promise.race([verified.then(()=>true),sleep(12000,false,{ref:false})]);
+    if(!acknowledged || tab.isClosed()) return false;
+    await tab.close();
+    return true;
+  } finally {
+    abort.abort();
+    if(!tab.isClosed()) {
+      if(subscription) await tab.removeScriptToEvaluateOnNewDocument(subscription.identifier).catch(()=>{});
+      // Manual Save and Close remains available if automatic confirmation failed.
+      await tab.evaluate(name=>globalThis[name+'Restore']?.(),closeBinding).catch(()=>{});
+      await tab.removeExposedFunction(closeBinding).catch(()=>{});
+    }
+  }
+}
+
+function reportAccessError(kind,status) {
+  const source = kind === 'tasks' ? 'the order’s Tasks page' : 'the Typing Module';
+  const details = status ? ` (HTTP ${status})` : '';
+  return Object.assign(Error(`TitleVision denied access to ${source}${details}.`), {code:'REPORT_ACCESS_DENIED'});
 }
 
 // A redirect to an unavailable report is a problem with this order only.
@@ -159,7 +254,8 @@ async function reportPage(tab,target,kind) {
   const response=await tab.goto(target.href,{waitUntil:'domcontentloaded',timeout:30000});
   const actual=trusted(tab.url());
   if(/login|signin/i.test(actual.pathname)) throw pause('TitleVision sign-in expired. Resume to sign in again.');
-  if([401,403].includes(response?.status())) throw Error('Typing Module access blocked (HTTP '+response.status()+').');
+  const status = response?.status();
+  if ([401,403].includes(status)) throw reportAccessError(kind,status);
   if(response?.status()>=400) throw Error('Typed Report unavailable.');
   if(actual.href===target.href) return;
   const value=(url,name)=>[...url.searchParams].find(([k])=>k.toLowerCase()===name)?.[1]?.toLowerCase();
@@ -309,6 +405,7 @@ export class Portal {
           if(!reportText(view)) throw Error('Typing Module is loading or empty.');
           return {fileName:'Typed Report (Typing Module)',fileType:'TYPED_REPORT',inlineText:view.text};
         } catch(error) {
+          if (kind==='exam' && error.message==='Typing Module access blocked.') throw reportAccessError(kind);
           if (error.pause || i===attempts-1 || !/loading|empty|cannot confirm|not an identifiable/i.test(error.message)) throw error;
           if(kind==='exam' && i%10===0) this.progress('Waiting for the Typing Module report · '+(20-i/2)+'s left');
           await sleep(500);
@@ -334,7 +431,7 @@ export class Portal {
     const {url}=await this.page.evaluate(openSupportingLink,'ta',this.task.url);
     if(!/^\/TypingAssistant\.aspx$/i.test(trusted(url).pathname) ||
        idOf(url)?.toLowerCase()!==idOf(this.task.url).toLowerCase()) throw Error('Unverified Typing Assistant link.');
-    const tab=await assistantTab(this.page);
+    const tab=await backgroundTab(this.page.browser());
     this.ta=tab;
     let view;
     // No cancellation checks or model calls while a TA lock may be held.
@@ -365,15 +462,9 @@ export class Portal {
     if(!tab) return;
     if (view?.formState && !tab.isClosed()) {
       try {
-        const closed=new Promise(resolve=>tab.once('close',resolve));
-        await tab.evaluate(saveAndCloseTypingAssistant,view.pageUrl,view.formState).catch(error=>{
-          if (!/closed|context was destroyed/i.test(error.message)) throw error;
-        });
-        if (!tab.isClosed()) await Promise.race([closed,sleep(12000,null,{ref:false})]);
-        if (tab.isClosed()) this.ta=null;
+        if (await saveAndConfirmAssistant(tab,view)) {this.ta=null;this.taView=null;}
       } catch { /* Never force-close an unconfirmed TA form. */ }
     }
-    if (tab.isClosed()) {this.ta=null;this.taView=null;}
   }
   async documents(issues) {
     const required=[...new Set(issues.flatMap(issue=>issue.requiredDocuments))];
@@ -404,9 +495,8 @@ export class Portal {
           uploaded.push(await this.support('exam',tasks.typingModuleUrl));
         } catch(error) {
           if(error.pause) throw error;
-          const blocked=/^Typing Module access blocked/.test(error.message);
-          failed.push(blocked ? 'Typed Report · TitleVision blocked access to the Typing Module'+
-            (error.message.includes('403')?' (HTTP 403)':'')+'. Recheck with an authorized local report or contact your TitleVision administrator.'
+          failed.push(error.code==='REPORT_ACCESS_DENIED' ?
+            'Typed Report · '+error.message+' Recheck with an authorized local report or contact your TitleVision administrator.'
             : 'Typed Report unavailable in attachments and the Typing Module');
         }
       }

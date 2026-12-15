@@ -1,16 +1,23 @@
 // Intercept every browser request. This test never connects to the portal or Gemini.
 const assert=require('node:assert/strict');
-const puppeteer=require('./extractor/node_modules/puppeteer-core');
 const {browserOptions}=require('../gsheet_dashboard/browser_options.cjs');
 const {refreshQueue}=require('../gsheet_dashboard/refresh_queue.cjs');
 const {test}=require('node:test');
 
-test('SearchFix sign-in, pagination, safe links and mandatory TA release', {timeout:60000}, async t=>{
-  const {Portal,scan,signIn}=await import('./extractor/searchfix/portal.js');
+test('minimized Chrome reads the queue and the Typed Report and releases Typing Assistant', {timeout:90000}, async t=>{
+  const {Portal,readQueue,signIn}=await import('./extractor/searchfix/portal.js');
+  const {launchSearchFixBrowser}=await import('./extractor/searchfix/browser.js');
   const options=browserOptions();
-  const browser=await puppeteer.launch({...options,headless:true,args:['--host-resolver-rules=MAP * ~NOTFOUND']});
+  const {browser,page}=await launchSearchFixBrowser(options.executablePath,[
+    '--host-resolver-rules=MAP * ~NOTFOUND','--disable-background-networking','--no-proxy-server'
+  ]);
+  // Minimized windows can stop delivering animation frames entirely.
+  await page.evaluateOnNewDocument(()=>{window.requestAnimationFrame=()=>0;});
+  if(process.env.TV_SEARCHFIX_FOCUS_CHECK==='1') console.log('OWNED_CHROME_PID='+browser.process().pid);
   t.after(()=>browser.close());
-  const page=(await browser.pages())[0];
+  const mainWindow=await page.windowId();
+  const minimized=async()=>assert.equal((await browser.getWindowBounds(mainWindow)).windowState,'minimized');
+  await minimized();
   const base='https://tv.datatracetitle.com';
   const target='/Queues.aspx?qid=23656';
   const form='<form method="post"><input name="refresh" type="submit" value="Refresh View"></form>';
@@ -23,22 +30,31 @@ test('SearchFix sign-in, pagination, safe links and mandatory TA release', {time
       '</table>4 items in 2 pages <span class="rgCurrentPage">'+i+'</span><a class="rgPageNext" href="/page2">Next</a></div>';
   }
   let report="preview",previewRequests=0;
-  let gridAvailable=true,loggedIn=false,refreshed=false,claimed=false,opened=0,released=0,empty=false;
+  let gridAvailable=true,loggedIn=false,refreshed=false,claimed=false,opened=0,released=0,empty=false,saveDenied=false;
+  let refreshAttempts=0,loginAttempts=0,wrongCount=false,refreshDenied=false;
   function respond(req) {
     const url=new URL(req.url());
     const html=body=>req.respond({contentType:'text/html',body});
     if(url.pathname==='/Claim') claimed=true;
     if(url.pathname==='/login') {
+      loginAttempts++;
       loggedIn=req.postData().includes('user=test') && req.postData().includes('password=fixture');
       return html(queue(1));
     }
     if(url.pathname==='/Queues.aspx') {
       if(!loggedIn)return html('<form method="post" action="/login"><input id="signInName" name="user"><input type="password" id="password" name="password"><button id="next">Login</button></form>');
-      if(req.method()==='POST') refreshed=true;
+      if(req.method()==='POST') {
+        refreshAttempts++;
+        if(refreshDenied) return req.respond({status:403,contentType:'text/html',body:'Access denied'});
+        if(refreshAttempts===1) return req.respond({status:503,contentType:'text/html',body:'Try again'});
+        refreshed=true;
+        wrongCount=refreshAttempts===2;
+        if(wrongCount) return html(queue(1).replace('4 items','5 items'));
+      }
       if(!gridAvailable) return html('<span id="currentlyLoggedinn0">ADS SP2 - Test</span>');
       return html(queue(1));
     }
-    if(url.pathname==='/page2')return html(queue(2));
+    if(url.pathname==='/page2')return html(wrongCount?queue(2).replace('4 items','5 items'):queue(2));
     if(url.pathname==='/OrderOverview.aspx')return html(
       '<div data-order-number="TEST-1"></div><table id="ctl00_OrderCommentControl1_dgComments">'+
       '<tr><td>Flag</td><td>TimeStamp<select><option>All</option></select></td><td>User</td><td></td></tr>'+
@@ -61,6 +77,8 @@ test('SearchFix sign-in, pagination, safe links and mandatory TA release', {time
       return req.respond({contentType:id.endsWith('5')?'text/plain':'application/pdf',body:id.endsWith('5')?'TA fixture':'%PDF-1.7\nfixture'});
     }
     if(url.pathname==='/Attachments.aspx') return html('<h1>Attachments</h1><a href="/Tax.pdf">Tax.pdf</a>');
+    if(url.pathname==='/Tasks.aspx' && report==='tasks-blocked')
+      return req.respond({status:401,contentType:'text/html',body:'<h1>Access denied</h1>'});
     if(url.pathname==='/Tasks.aspx' && report==='word')
       return html("<h1>Tasks</h1><table><tr><td>TypingModule</td><td><a onclick=\"gotoTask('workflow','944','123','678',true)\">Open</a></td></tr></table>");
     if(url.pathname==='/Tasks.aspx') return html('<h1>Tasks</h1><table><tr><td>Typing Module Task</td><td><a href="/Exam?id=workflow&amp;wfttid=944">Open</a></td></tr></table>');
@@ -83,6 +101,7 @@ test('SearchFix sign-in, pagination, safe links and mandatory TA release', {time
     if(url.pathname==='/TypingAssistant.aspx') {
       if(req.method()==='POST') {
         assert.match(req.postData(),/btnSaveAndClose=Save\+and\+Close/);
+        if(saveDenied) return req.respond({status:403,contentType:'text/html',body:'<script>window.close()</script>'});
         released++;
         return html('<script>window.close()</script>');
       }
@@ -105,15 +124,24 @@ test('SearchFix sign-in, pagination, safe links and mandatory TA release', {time
     return goto.apply(this,args);
   };
   const noop=()=>{};
-  await signIn(page,{queueUrl:base+target,username:'test',password:'fixture'},refreshQueue,noop);
+  const settings={queueUrl:base+target,username:'test',password:'fixture'};
+  const stages=[];
+  const tasks=await readQueue(page,settings,refreshQueue,stage=>stages.push(stage),noop,{wait:async()=>{}});
   assert.ok(loggedIn && refreshed);
-  const tasks=await scan(page,noop,noop);
+  assert.equal(loginAttempts,1);
+  assert.equal(refreshAttempts,3);
+  assert.equal(stages.filter(stage=>stage.startsWith('Retrying the TitleVision queue')).length,2);
   assert.deepEqual(tasks.map(task=>task.orderNumber),['TEST-1','TEST-3','TEST-4']);
   assert.equal(tasks[2].url,null);
+  await minimized();
+  refreshDenied=true;
+  await assert.rejects(readQueue(page,settings,refreshQueue,noop,noop,{wait:async()=>{}}),/denied access.*403/);
+  assert.equal(refreshAttempts,4);
+  refreshDenied=false;
   // Direct saved-order restarts still verify the account even when the grid is unavailable.
   gridAvailable=false;
   refreshed=false;
-  await signIn(page,{queueUrl:base+target,username:'test',password:'fixture'},refreshQueue,noop,{direct:true});
+  await signIn(page,settings,refreshQueue,noop,{direct:true});
   assert.equal(refreshed,false);
   gridAvailable=true;
   const portal=new Portal(page,noop,noop);
@@ -142,6 +170,7 @@ test('SearchFix sign-in, pagination, safe links and mandatory TA release', {time
   await manager.cleanup();
   const typed=()=>portal.documents([{requiredDocuments:['TYPED_REPORT']}]);
   const preview=await typed();
+  await minimized();
   assert.equal(preview.uploaded[0]?.fileType,'TYPED_REPORT');
   assert.ok(preview.uploaded[0].bytes);
   assert.equal(previewRequests,1);
@@ -158,9 +187,13 @@ test('SearchFix sign-in, pagination, safe links and mandatory TA release', {time
   for(report of ['blocked','challenge']) {
     const result=await typed();
     assert.equal(result.uploaded.length,0);
-    assert.match(result.failed[0],/blocked access/);
+    assert.match(result.failed[0],/denied access to the Typing Module/);
     if(report==='blocked') assert.match(result.failed[0],/403/);
   }
+  report='tasks-blocked';
+  const blockedTasks=await typed();
+  assert.equal(blockedTasks.uploaded.length,0);
+  assert.match(blockedTasks.failed[0],/denied access to the order’s Tasks page \(HTTP 401\)/);
   assert.equal(previewRequests,2);
   report='word';
   const word=await typed();
@@ -168,12 +201,14 @@ test('SearchFix sign-in, pagination, safe links and mandatory TA release', {time
   assert.equal(previewRequests,3);
   assert.equal((await browser.pages()).length,2);
   assert.equal(await portal.typingAssistant(),'Vesting: fixture');
+  await minimized();
   assert.equal(released,1);
   // A pause arrives after the popup has opened. The critical section
   // must still submit Save and Close before honoring cancellation.
   portal.check=()=>{if (opened>1) throw Error('pause');};
   empty=true;
   assert.equal(await portal.typingAssistant(),'');
+  await minimized();
   assert.equal(released,2);
   assert.equal(opened,2);
   assert.equal(claimed,false);
@@ -188,8 +223,15 @@ test('SearchFix sign-in, pagination, safe links and mandatory TA release', {time
   await assert.rejects(portal.typingAssistant(),e=>e.pause && /Save and Close/.test(e.message));
   assert.equal(released,2);
   assert.ok(!portal.ta.isClosed());
-  await portal.ta.evaluate(()=>document.querySelector('#btnSaveAndClose').click());
-  await new Promise(resolve=>setTimeout(resolve,400));
+  proto.evaluate=original;
+  await portal.ta.evaluate(()=>{document.querySelector('textarea').value='Vesting: fixture';});
+  await portal.releaseAssistant();
   assert.equal(released,3);
+  assert.equal(portal.ta,null);
+  saveDenied=true;
+  await assert.rejects(portal.typingAssistant(),e=>e.pause && /Save and Close/.test(e.message));
+  assert.equal(released,3);
+  assert.ok(!portal.ta.isClosed());
+  await minimized();
   await portal.cleanup();
 });

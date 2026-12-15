@@ -61,6 +61,7 @@ test('SearchFix accepts standard and dotted Gemini keys, preserves saved keys an
   const options={folder,settings:()=>({username:'tester'}),safeStorage,workerRoot:path.resolve(__dirname,'../extractor/searchfix')};
   const app=createSearchFix(options);
   const save=key=>app.handle('save',{...defaults,key});
+  assert.equal(Object.hasOwn(app.handle('state').watch,'headless'),false);
   assert.throws(()=>save(''),/complete Gemini API key/);
   const dotted='AQ.TEST_ONLY.'+'aB0_-'.repeat(70);
   for (const key of ['AIza'+'X'.repeat(35),'AQ.'+'a'.repeat(50),dotted]) {
@@ -229,12 +230,17 @@ test('auto trigger checks on launch, never overlaps, skips restored results and 
   first.activate();
   assert.equal(timers.size,0);
   first.handle('save',{key,rpm:2});
-  first.handle('watch',{minutes:9,headless:true,enabled:true});
+  first.handle('watch',{minutes:9,enabled:true});
   first.stop();
+  const savedAccount=path.join(folder,require('../extractor/searchfix/storage.cjs').digest('tester'));
+  const savedKey=fs.readFileSync(path.join(folder,'searchfix.key'),'utf8');
+  const savedStore=store(savedAccount,savedKey);
+  savedStore.write('config',{...savedStore.read('config'),headless:true});
   const app=createSearchFix(options);
   app.activate();
   const initial=tick(0);
-  assert.equal(initial.sent[0].settings.headless,true);
+  assert.equal(Object.hasOwn(initial.sent[0].settings,'headless'),false);
+  assert.equal(app.handle('state').watch.minutes,9);
   assert.equal(initial.sent[0].config.rpm,2);
   assert.throws(()=>app.handle('start'),/Wait/);
   const old=finish(initial,[a,a],key);
@@ -265,15 +271,13 @@ test('auto trigger checks on launch, never overlaps, skips restored results and 
   assert.equal(restart.handle('details',{id:old.id,index:0}).reason,'ONE');
   const replacement=key+'2';
   restart.handle('save',{key:replacement});
-  restart.handle('watch',{minutes:4,enabled:true,headless:false});
-  const visible=tick(4*60000);
-  assert.equal(visible.sent[0].settings.headless,false);
-  finish(visible,[{...a,id:'third'}],replacement);
-  restart.handle('watch',{minutes:10,enabled:false,headless:true});
+  restart.handle('watch',{minutes:4,enabled:true});
+  finish(tick(4*60000),[{...a,id:'third'}],replacement);
+  restart.handle('watch',{minutes:10,enabled:false});
   restart.activate();
   assert.equal(timers.size,0);
   restart.handle('save',{clear:true});
-  restart.handle('watch',{minutes:10,enabled:true,headless:true});
+  restart.handle('watch',{minutes:10,enabled:true});
   const lookup=tick(0);
   assert.equal(lookup.sent[0].canAnalyze,false);
   const newTask={...b,id:'pending'};
@@ -389,6 +393,78 @@ test('a blocked report skips Gemini for that claim while a separate supported is
   assert.equal(result.issues[1].decision,'ACCEPTED');
   assert.match(result.issues[0].reason,/skipped/);
 });
+
+test('a plat attachment page-count claim uses the map even if the classifier asks for the blocked Typed Report',async t=>{
+  const {analyze}=await import('../extractor/searchfix/analysis.js');
+  const {documentSelectionService}=await import('../extractor/searchfix/services/documentSelection.service.js');
+  const {geminiService}=await import('../extractor/searchfix/services/gemini.service.js');
+  const {PDFDocument}=require('../extractor/node_modules/pdf-lib');
+  const mapIssue={issueType:'PLAT_MAP_DISCREPANCY',
+    claim:'Plat map copy shows sheet 1 of 2 but only one page was provided.',
+    requiredDocuments:['MAP','SEARCH_PACKAGE','TYPED_REPORT','TA']};
+  const reportIssue={issueType:'REPORT_COMMENT_DISCREPANCY',claim:'Check the unsupported alias in the Typed Report.',
+    requiredDocuments:['SEARCH_PACKAGE','TYPED_REPORT','TA']};
+  const comments=[{date:'2026-12-15',time:'09:30',text:mapIssue.claim+' '+reportIssue.claim,author:'Client'}];
+  const files=[{name:'Plat Map.pdf'},{name:'Search Package.pdf'}];
+  const pdf=async text=>{
+    const doc=await PDFDocument.create();
+    doc.addPage().drawText(text);
+    return Buffer.from(await doc.save());
+  };
+  const mapBytes=await pdf('SHEET 1 OF 2');
+  const packageBytes=await pdf('Reference: Plat Book 5');
+  const portal={open:async()=>({comments}),unchanged(){},files,manifestVerified:true,
+    documents:async issues=>{
+      assert.deepEqual(issues.map(issue=>issue.requiredDocuments),[
+        ['MAP','SEARCH_PACKAGE'],['SEARCH_PACKAGE','TYPED_REPORT','TA']]);
+      return {uploaded:[
+        {fileName:'Plat Map.pdf',fileType:'MAP',bytes:mapBytes},
+        {fileName:'Search Package.pdf',fileType:'SEARCH_PACKAGE',bytes:packageBytes},
+        {fileName:'Typing Assistant text',fileType:'TA',inlineText:'Draft notes only.'}
+      ],failed:['Typed Report · TitleVision denied access to the Typing Module (HTTP 403).']};
+    }};
+  const previousMethods={...geminiService};
+  t.after(()=>{
+    for(const key of ['generateJSON','generateContentWithFiles']) delete geminiService[key];
+    Object.assign(geminiService,previousMethods);
+  });
+  geminiService.generateJSON=async(_,prompt,stage)=>{
+    if(stage==='documents'){
+      const {issueType,requiredDocuments,evidence}=JSON.parse(prompt);
+      assert.equal(issueType,'PLAT_MAP_DISCREPANCY');
+      assert.deepEqual(requiredDocuments,['MAP','SEARCH_PACKAGE']);
+      assert.equal(evidence[0].sourcePageCount,1);
+      return {decision:'ACCEPTED',reason:'The attached PDF has one page labeled sheet 1 of 2.'};
+    }
+    return {selectedRole:'CLIENT',selectedCommentId:'C1',roleReason:'Client',selectionReason:'Latest',
+      contextCommentIds:[],disposition:'ANALYZE',issues:[mapIssue,reportIssue]};
+  };
+  geminiService.generateContentWithFiles=async(_,prompt,parts)=>{
+    assert.match(prompt,/PLAT_MAP_DISCREPANCY/);
+    assert.equal(parts.length,4);
+    assert.match(parts[0].text,/original PDF contains 1 pages/);
+    assert.match(parts[2].text,/Search Package\.pdf/);
+    return {evidence:[
+      {document:'Plat Map.pdf',page:1,quotedText:'SHEET 1 OF 2',finding:'The supplied sheet is labeled SHEET 1 OF 2.'},
+      {document:'Search Package.pdf',page:1,quotedText:'Plat Book 5',finding:'This page references the plat.'}
+    ]};
+  };
+  const result=await analyze(portal,{},()=>{},()=>{});
+  assert.equal(result.status,'REVIEW_REQUIRED');
+  assert.deepEqual(result.issues.map(issue=>issue.decision),['ACCEPTED','REVIEW_REQUIRED']);
+  assert.equal(result.issues[0].evidence[0].page,1);
+  assert.match(result.issues[1].reason,/TYPED_REPORT/);
+  assert.match(result.reason,/403/);
+
+  const comparingReport={...mapIssue,claim:mapIssue.claim+' Check the legal description in the Typed Report.'};
+  const vmClaim={...mapIssue,requiredDocuments:['MAP','VENDOR_MANAGEMENT','TYPED_REPORT']};
+  const [standalone,reportComparison,vendorComparison]=documentSelectionService.selectRequiredDocuments(
+    [mapIssue,comparingReport,vmClaim],[files[0]]);
+  assert.deepEqual(standalone.requiredDocuments,['MAP']);
+  assert.ok(reportComparison.requiredDocuments.includes('TYPED_REPORT'));
+  assert.ok(vendorComparison.requiredDocuments.includes('VENDOR_MANAGEMENT'));
+});
+
 test('an approved local Typed Report is read only, used for its one issue and skips remote module retrieval',async()=>{
   const {Portal,localTypedReport}=await import('../extractor/searchfix/portal.js');
   const doc=path.join(__dirname,'fixtures','typed-report.docx');
@@ -516,4 +592,92 @@ test('a fresh active scan deduplicates within the queue, counts only new arrival
   assert.equal(app.handle('state',{id:active}).current.restart,'active');
   store(folder,input.secret).write('usage',{...usage(),rpd:80});
   assert.throws(()=>app.handle('restart',{scope:'active'}),/Daily/);
+});
+
+test('only complete scans update queue presence and a scheduled Needs review recheck is saved once',async t=>{
+  const {planCheck,processQueue}=await import('../extractor/searchfix/worker.js');
+  let now=Date.parse('2026-12-14T04:30Z'),timer,job,input;
+  const options={folder:workspace(t),clock:()=>now,
+    settings:()=>({username:'tester',password:'mock',browserPath:process.execPath}),
+    safeStorage:{isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
+    workerRoot:path.resolve(__dirname,'../extractor/searchfix'),
+    after(fn,wait){return timer={fn,wait};},cancel(){timer=null;},
+    launch(){job=new EventEmitter();job.send=data=>{input=data;};return job;}};
+  const check=()=>{
+    const {fn,wait}=timer;
+    now+=wait;
+    fn();
+  };
+  function scan(tasks) {
+    const db=store(input.folder,input.secret);
+    const run=db.read('run-'+input.id);
+    const plan=planCheck(tasks,input.known,input.canAnalyze,now,false,run.automatic?run.id:undefined);
+    Object.assign(run,{orders:plan.orders,scanned:true,scan:plan.scan});
+    db.write('run-'+run.id,run);
+    job.emit('message',{type:'scan',scan:plan.scan,activeIds:plan.activeIds});
+    return {db,run};
+  }
+  function end({db,run},state='complete') {
+    Object.assign(run,{state,message:state});
+    db.write('run-'+run.id,run);
+    job.emit('close',0);
+  }
+  const task=id=>({id,orderNumber:id,url:'https://tv.datatracetitle.com/OrderOverview.aspx?PublicOrderId='+id});
+  const tasks=['one','two','three','manual'].map(task);
+  let app=createSearchFix(options);
+  t.after(()=>app.stop());
+  app.handle('save',{key:'synthetic-key-for-scheduled-retry'});
+  app.handle('start');
+  const original=scan(tasks);
+  for(const [index,row] of original.run.orders.entries()) {
+    Object.assign(row,{status:'REVIEW_REQUIRED',record:'result-'+original.run.id+'-'+index});
+    original.db.write(row.record,{status:row.status});
+  }
+  end(original);
+  const presence=()=>Object.fromEntries(app.handle('state').history.map(row=>[row.id,row.presence]));
+  assert.deepEqual(presence(),{one:'active',two:'active',three:'active',manual:'active'});
+  app.handle('recheck',{id:original.run.id,index:3});
+  const direct=original.db.read('run-'+input.id);
+  direct.orders[0].status='REVIEW_REQUIRED';
+  direct.orders[0].record='result-'+direct.id+'-0';
+  original.db.write(direct.orders[0].record,{status:'REVIEW_REQUIRED'});
+  end({db:original.db,run:direct});
+  app.handle('start');
+  // A failure can happen before the worker has a complete list.
+  const db=store(input.folder,input.secret);
+  end({db,run:db.read('run-'+input.id)},'paused');
+  assert.deepEqual(presence(),{one:'active',two:'active',three:'active',manual:'active'});
+  app.handle('start');
+  const manual=scan(tasks.slice(0,2));
+  assert.equal(manual.run.orders.length,0);
+  end(manual);
+  assert.deepEqual(presence(),{one:'active',two:'active',three:'absent',manual:'absent'});
+  check();
+  const interrupted=scan(tasks.slice(0,2));
+  assert.equal(interrupted.run.scan.added,0);
+  assert.deepEqual(interrupted.run.orders.map(row=>row.reviewRetryId),[interrupted.run.id,interrupted.run.id]);
+  end(interrupted,'paused');
+  app.stop();
+  app=createSearchFix(options);
+  app.activate();
+  assert.deepEqual(presence(),{one:'active',two:'active',three:'absent',manual:'absent'});
+  check();
+  const recheck=scan(tasks.slice(0,2));
+  const config={};
+  await processQueue({...recheck,config,portal:{async cleanup(){}},check(){},progress(){},save(){},
+    async analyzeOrder(_portal,row) {
+      assert.equal(config.restartId,interrupted.run.id);
+      return {status:row.id==='one'?'ACCEPTED':'REVIEW_REQUIRED'};
+    }});
+  end(recheck);
+  assert.equal(app.handle('state').history.find(row=>row.id==='one').status,'ACCEPTED');
+  assert.equal(app.handle('details',{id:original.run.id,index:0}).status,'REVIEW_REQUIRED');
+  check();
+  const next=scan(tasks);
+  assert.deepEqual(next.run.orders.map(row=>row.id),['three']);
+  end(next,'paused');
+  check();
+  const empty=scan([]);
+  end(empty);
+  assert.deepEqual(presence(),{one:'absent',two:'absent',three:'absent',manual:'absent'});
 });

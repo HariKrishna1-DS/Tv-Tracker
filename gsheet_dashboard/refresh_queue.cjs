@@ -1,5 +1,5 @@
 /** Run the portal query even when a previously rendered table is present. */
-async function refreshQueue(page, selector, timeout) {
+async function refreshQueue(page, selector, timeout, {polling = 'raf'} = {}) {
     const refresh = await page.$('input[value="Refresh View"]');
     if (!refresh) throw new Error('Refresh View was not found; refusing to capture potentially stale queue results.');
     const nativeSubmit = await page.evaluate(el => el.type === 'submit' && !!el.name && !!el.form, refresh);
@@ -31,7 +31,8 @@ async function refreshQueue(page, selector, timeout) {
             refresh.click(),
         ]);
     }
-    if (!response || !response.ok()) throw new Error('Queue refresh failed; existing results were not captured.');
+    if (!response || !response.ok()) throw Object.assign(
+        new Error('Queue refresh failed; existing results were not captured.'), {status: response?.status()});
     console.log('[+] Refresh View response received; waiting for the updated queue grid');
     // Portal telemetry may keep connections open after the query has returned.
     // The refresh response is mandatory; global network idleness is best effort.
@@ -42,7 +43,7 @@ async function refreshQueue(page, selector, timeout) {
             const headers = [...row.cells].map(cell => cell.textContent.trim().replace(/\s+/g, ' '));
             return headers.includes('Arrival Time') && headers.includes('Task Status');
         });
-    }, {timeout}, selector);
+    }, {timeout, polling}, selector);
 }
 
 module.exports = {refreshQueue};

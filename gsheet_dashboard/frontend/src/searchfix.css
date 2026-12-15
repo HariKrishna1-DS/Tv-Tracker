@@ -35,7 +35,7 @@
 .sf-progress progress {display:block;width:100%;height:6px;margin:12px 0 6px;appearance:none}
 .sf-progress progress::-webkit-progress-bar {background:color-mix(in srgb,var(--accent) 15%,transparent);border-radius:4px}
 .sf-progress progress::-webkit-progress-value {background:var(--accent);border-radius:4px}
-.sf select,.sf-search,.sf-body input {border-radius:8px;border:1px solid var(--line);background:var(--surface);height:35px;color:var(--ink);padding:0 10px;font-size:13px}
+.sf select,.sf-search,.sf input[type=date],.sf-body input {border-radius:8px;border:1px solid var(--line);background:var(--surface);height:35px;color:var(--ink);padding:0 10px;font-size:13px}
 .sf-search {min-width:260px;max-width:100%;color:var(--muted)}
 .sf .sf-search input {padding:0;min-height:0;border:0;background:none;height:30px;flex:1;color:var(--ink);font-size:13px;box-shadow:none}
 .sf table {width:100%;table-layout:fixed;min-width:0;border-collapse:collapse;font-size:13px;background:transparent}
@@ -88,6 +88,8 @@ dialog.sf-modal {width:min(645px,92vw);overflow:auto;max-height:88vh}
 .sf-switch[aria-checked=true] span::before {transform:translateX(13px)}
 .sf-switch:disabled {opacity:.65;cursor:default}
 .sf .sf-arrival {display:block;font-size:11px}
+.sf .sf-presence {display:block;margin-top:3px;font-size:11px}
+.sf .sf-presence.active {color:var(--positive)}
 .sf-key-label {margin:4px 0 8px}
 .sf-key-label a {display:flex;align-items:center;gap:4px;font-weight:500;color:var(--accent);font-size:13px;text-decoration:none}
 .sf-key-label a:hover {text-decoration:underline}
