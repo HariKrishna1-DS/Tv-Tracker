@@ -13,7 +13,7 @@ app.setPath('userData', process.env.DATATRACE_TEST_USER_DATA || path.join(app.ge
 const root = path.resolve(__dirname, '..');
 let window, tray, backend, backendUrl = '', settings, vault, pendingAccount;
 let quitting = false, restarting = false, quitRequested = false;
-let updates, stopUpdateChecks;
+let updates, stopUpdateChecks, searchFix;
 const token = crypto.randomBytes(32).toString('hex');
 const icon = path.join(__dirname, 'assets', 'icon.png');
 const dataPath = path.join(app.getPath('userData'), 'workspace');
@@ -140,6 +140,12 @@ function focusWindow() { if (window) { if (window.isMinimized()) window.restore(
 function sendCommand(command) { focusWindow(); window?.webContents.send('desktop:command', command); }
 async function requestQuit() {
   if (quitRequested || quitting) return;
+  if (searchFix?.running()) {
+    searchFix.handle('pause',{closing:true});
+    await dialog.showMessageBox(window, {type:'info', message:'SearchFix is pausing safely.',
+      detail:'Keep Tv Tracker open until the current request and any Typing Assistant Save and Close finish. Then quit again. You can minimize the window while you wait.'});
+    return;
+  }
   quitRequested = true;
   try {
     const state = backendUrl && backend?.exitCode === null ? await (await engineRequest('/api/health')).json().catch(() => ({})) : {};
@@ -154,10 +160,50 @@ async function requestQuit() {
   } catch (error) { log(error); quitting = true; await stopBackend(true); app.quit(); }
   finally { quitRequested = false; }
 }
+function searchFixService() {
+  const extractor=app.isPackaged ? path.join(process.resourcesPath,'extractor') : path.join(__dirname,'extractor');
+  searchFix ??= require('./searchfix.cjs').createSearchFix({
+    folder:path.join(app.getPath('userData'),'searchfix'), workerRoot:path.join(extractor,'searchfix'),
+    refreshPath:path.join(app.isPackaged ? extractor : path.join(root,'gsheet_dashboard'),'refresh_queue.cjs'),
+    safeStorage,settings:()=>settings,detectBrowser,
+    canRun:()=>!quitting && !quitRequested && !restarting && updates.state().status!=='installing',
+    notify:badge=>{
+      if(window && !window.isDestroyed()) window.webContents.send('desktop:searchfix-update',badge);
+    }
+  });
+  return searchFix;
+}
+function activateSearchFix() {
+  // An unavailable optional feature must never block the workspace.
+  try {searchFixService().activate();}
+  catch {log('Could not initialize SearchFix.');}
+}
 function registerIpc() {
   const handle = (channel, handler) => ipcMain.handle(channel, async (event, payload) => {
     if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || new URL(event.senderFrame.url).origin !== backendUrl) throw Error('This request is not from the trusted application window.');
     try { return await handler(payload); } catch (error) { throw Error(safeError(error)); }
+  });
+  handle('desktop:searchfix', async ({action,input}) => {
+    if (quitting || quitRequested || updates.state().status==='installing') throw Error('Tv Tracker is closing.');
+    if(action==='get-key') return shell.openExternal('https://aistudio.google.com/api-keys');
+    searchFixService();
+    if(input?.useLocalReport && ['resume','recheck'].includes(action)) {
+      const order=searchFix.reportOrder(action,input);
+      const login=settings.username;
+      const choice=await dialog.showOpenDialog(window,{title:'Select the Typed Report for '+order,
+        properties:['openFile'],filters:[{name:'Typed Report',extensions:['pdf','docx','doc']}]});
+      if(choice.canceled) return {cancelled:true};
+      const [file]=choice.filePaths;
+      const confirmation=await dialog.showMessageBox(window,{type:'question',
+        message:'Use this Typed Report for '+order+'?',
+        detail:path.basename(file)+'\n\nConfirm that this file belongs to this order and is approved for analysis with Gemini. SearchFix reads the file without editing it or uploading it to TitleVision.',
+        buttons:['Cancel','Use report'],defaultId:0,cancelId:0});
+      if(confirmation.response!==1) return {cancelled:true};
+      if(quitting || quitRequested || updates.state().status==='installing' || login!==settings.username ||
+        searchFix.reportOrder(action,input)!==order) throw Error('The active account or order changed. Choose the report again.');
+      return searchFix.handle(action,input,file);
+    }
+    return searchFix.handle(action,input);
   });
   handle('desktop:settings', () => publicState());
   handle('desktop:preferences', () => settings.uiPreferences || {theme:'system', orderViews:[]});
@@ -188,6 +234,7 @@ function registerIpc() {
     const health = await (await engineRequest('/api/health')).json();
     if (health.running) throw Error('Wait for the current extraction or sync to finish before changing connections.');
     const next = validateSettings(input, settings);
+    if (searchFix?.running() && next.username!==settings.username) throw Error('Pause SearchFix before switching TitleVision accounts.');
     if (pendingAccount) next.serviceAccount = pendingAccount;
     if (input.clearServiceAccount === true) next.serviceAccount = '';
     if (vault.status()?.status === 'locked') next.connectionRepairPending = true;
@@ -196,11 +243,13 @@ function registerIpc() {
       const confirmation = await dialog.showMessageBox(window, {type: 'warning', message: 'Save these as your new connections?', detail: 'The original encrypted settings and their encryption metadata will be retained in connection-backups. Saved captures are unchanged.', buttons: ['Cancel', 'Save connections'], defaultId: 0, cancelId: 0});
       if (confirmation.response !== 1) throw Error('Connections were not replaced. Your original settings are preserved.');
     }
+    const loginChanged=next.username!==settings.username || next.password!==settings.password;
     vault.write(next, {replaceUnreadable: true}); settings = next; pendingAccount = undefined;
     configureStartup();
     restarting = true;
     try { await stopBackend(); await startBackend(); configureSession(); }
     finally { restarting = false; }
+    if(loginChanged && !searchFix?.running()) activateSearchFix();
     // Reply before navigating so the invoking renderer receives its result.
     setTimeout(() => window?.loadURL(backendUrl), 250);
     return publicState();
@@ -236,6 +285,7 @@ async function launch() {
     releaseBuild: require('./build-info.json').releaseBuild,
     notify: state => { if (window && !window.isDestroyed()) window.webContents.send('desktop:update-state', state); },
     prepareInstall: async () => {
+      if (searchFix?.running()) throw Error('Pause SearchFix before installing an update.');
       if (restarting || quitRequested) throw Error('Wait for the app to finish restarting before installing.');
       // Preserve both encrypted connections and their profile key before replacing binaries.
       vault.backup();
@@ -274,13 +324,14 @@ async function launch() {
   tray.setContextMenu(Menu.buildFromTemplate([{label: 'Open Tv Tracker', click: focusWindow}, {label: 'Connections & settings', click: () => sendCommand('settings')}, {type: 'separator'}, {label: 'Quit', click: requestQuit}]));
   tray.on('double-click', focusWindow);
   await window.loadURL(backendUrl);
+  activateSearchFix();
   if (app.isPackaged) stopUpdateChecks = scheduleUpdateChecks(updates);
 }
 app.on('second-instance', focusWindow);
 app.on('activate', focusWindow);
 app.on('before-quit', event => { if (!quitting) { event.preventDefault(); requestQuit(); } });
 app.on('window-all-closed', () => { if (quitting) app.quit(); });
-app.on('will-quit', () => stopUpdateChecks?.());
+app.on('will-quit', () => {searchFix?.stop(); stopUpdateChecks?.();});
 if (gotLock) app.whenReady().then(launch).catch(async error => {
   quitting = true;
   await stopBackend(true);
