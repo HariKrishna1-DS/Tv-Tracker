@@ -350,8 +350,11 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
                     return jsonify(error=str(error)), 400
                 except OSError:
                     return jsonify(error='Could not save the refresh interval.'), 503
+            available = portal.can_schedule()
+            next_scan = (round((clock.time() + max(0, portal.due - clock.monotonic())) * 1000)
+                         if available and portal.schedule['minutes'] and not portal.on_hold and not portal.busy else None)
             return jsonify(label=portal.summary, busy=portal.active, schedule=portal.schedule,
-                           held=portal.on_hold, available=portal.can_schedule())
+                           held=portal.on_hold, available=available, next_scan_at=next_scan)
 
     @app.post('/api/desktop/eta')
     def eta_command():

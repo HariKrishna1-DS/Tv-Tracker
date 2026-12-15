@@ -83,6 +83,7 @@ export function ActivityPanel({etaView=false,onOpenEta,busy,title,error,cancelle
   const Icon=failed||showEta&&etaAlert?AlertCircle:showExtraction&&stopped?X:active?LoaderCircle:error&&!showExtraction?AlertCircle:Check;
   const rows=Number(result.rows)||0;
   const saved=!!(result.preview_name||result.saved_locally||result.preview_id);
+  if (etaView) return null;
   return <aside className={`workspace-activity ${expanded?'is-expanded':'is-collapsed'} ${active?'is-active':''} ${failed||error&&!active||showEta&&etaAlert?'has-error':''}`} aria-label="Workspace activity">
     <button type="button" className="activity-toggle" onClick={()=>setExpanded(value=>!value)} aria-expanded={expanded} aria-controls="workspace-activity-details" title={expanded?'Minimize activity':'Expand activity'}>
       <span className="activity-status-icon"><Icon size={18} className={active&&!failed&&!stopped?'spin':''}/></span>

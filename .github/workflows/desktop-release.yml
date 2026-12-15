@@ -188,12 +188,13 @@ jobs:
           foreach ($asset in $assets) { if (!(Test-Path -LiteralPath $asset)) { throw "Missing release asset: $asset" } }
           $notes = "docs/TV_TRACKER_$($version.Replace('.', '_'))_RELEASE.md"
           $body = if (Test-Path -LiteralPath $notes) { Get-Content -LiteralPath $notes -Raw } else { "Tv Tracker $version" }
-          @($body, '', "Download Tv-Tracker-$version-x64.exe from Assets to install on Windows x64.", 'When replacing a 2.x installation with 1.0.x, install manually because the updater prevents downgrades.', 'Local captures and encrypted connections are retained.', '', $signingNote, 'Installer SHA-512 is verified against latest.yml; SHA256SUMS.txt covers all downloadable files.', '', "Build source commit: $env:GITHUB_SHA") | Set-Content release-notes.txt
+          $buildPrefix = if ($env:REUPDATE -eq 'true') { "Tv-Tracker-$version-build-$env:GITHUB_RUN_NUMBER" } else { "Tv-Tracker-$version" }
+          $checksumName = if ($env:REUPDATE -eq 'true') { "$buildPrefix-SHA256SUMS.txt" } else { 'SHA256SUMS.txt' }
+          @($body, '', "Download $buildPrefix-x64.exe from Assets to install on Windows x64.", 'When replacing a 2.x installation with 1.0.x, install manually because the updater prevents downgrades.', 'Local captures and encrypted connections are retained.', '', $signingNote, "Installer SHA-512 is verified against latest.yml. Use $checksumName to verify the downloads for this build.", '', "Build source commit: $env:GITHUB_SHA") | Set-Content release-notes.txt
           if ($env:REUPDATE -eq 'true') {
             # Keep the previous installer usable until the new manifest is uploaded.
             $manifest = "$folder/latest.yml"
             $prefix = "Tv-Tracker-$version"
-            $buildPrefix = "$prefix-build-$env:GITHUB_RUN_NUMBER"
             $newAssets = foreach ($asset in $assets | Where-Object { (Split-Path $_ -Leaf).StartsWith($prefix) }) {
               $name = (Split-Path $asset -Leaf).Replace($prefix, $buildPrefix)
               $destination = Join-Path $folder $name
@@ -202,7 +203,7 @@ jobs:
             }
             $manifestText = (Get-Content -LiteralPath $manifest -Raw).Replace("$prefix-x64.exe", "$buildPrefix-x64.exe")
             Set-Content -LiteralPath $manifest -Value $manifestText -NoNewline
-            $checksum = "$folder/$buildPrefix-SHA256SUMS.txt"
+            $checksum = "$folder/$checksumName"
             @($newAssets) + @($manifest) | ForEach-Object {
               "$((Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)"
             } | Set-Content -LiteralPath $checksum

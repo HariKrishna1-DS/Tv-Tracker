@@ -1,4 +1,5 @@
 import { runCounts, runOutcome } from './lib/run-records.js';
+import { retryableRunRecords } from './lib/workspace-results.js';
 import { Site } from './lib/site.js';
 import { Engine, Stopped } from './lib/engine.js';
 import { Journal, readImport, blocked } from './lib/journal.js';
@@ -385,7 +386,9 @@ async function handle(message, automatic = false) {
   if (type === 'retry-run') {
     assert(state.previewId && state.runLog?.previewId === state.previewId, 'Start a fresh preview after restarting.');
     assert(message.confirmed === true && state.runLog?.id === message.runId, 'Choose the current run to retry.');
-    const prior = structuredClone(state.runLog), chosen = prior.records.filter(r => message.pending ? runOutcome(r) === 'pending' : ['failed', 'uncertain'].includes(runOutcome(r)));
+    const prior = structuredClone(state.runLog);
+    const chosen = retryableRunRecords(prior, message.pending === true);
+    assert(Array.isArray(message.ids) && sameExcelScope(message.ids, chosen.map(record => record.id)), 'The retry changed. Review the remaining products again.');
     assert(chosen.length, 'There are no matching orders to retry.');
     return run('applying', async () => {
       const retry = []; let freshRunId = '';
@@ -508,6 +511,19 @@ async function handle(message, automatic = false) {
     delete restored.manual_original;
     state.rows = state.rows.map(item => item.id === row.id ? restored : item);
     await persist(); return workspaceState();
+  }
+  if (type === 'draft-eta') {
+    assert(completedWorkspace() && message.previewId === state.previewId && message.revision === state.revision,
+      'This preview changed. Reopen the product before saving its draft.');
+    assert(!excelReview && !excelUploadBlocked, 'Finish the open batch review before editing a separate product.');
+    const row = state.rows.find(item => item.id === message.id);
+    assert(readyExcelRow(row) && row.plan.account === state.account, 'This product needs a fresh preview.');
+    assert(!blocked(await journal.all(), row.plan), 'An earlier attempt blocks this update. Check History.');
+    assert(message.revision === state.revision && readyExcelRow(row), 'This preview changed. Reopen the draft.');
+    row.plan = reviewETA(row.plan, message, {reviewer: state.account, source: 'manual'});
+    state.approvalContext = null;
+    await persist();
+    return workspaceState();
   }
   if (type === 'review-comment' || type === 'review-values') {
     assert(completedWorkspace(), 'Finish this preview before editing its updates.');
