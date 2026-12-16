@@ -26,12 +26,12 @@ test('minimized Chrome reads the queue and the Typed Report and releases Typing 
       (link?'<a href="/OrderOverview.aspx?PublicOrderId=order'+n+'">Overview</a>':'')+'</td></tr>';
     return '<span id="currentlyLoggedinn0">ADS SP2 - Test</span>'+form+
       '<div id="ctl00_ContentPlaceHolder1_pnlResults"><table><tr><th>Arrival Time</th><th>Task Status</th><th>Task Name</th><th>Order Number</th><th>Overview</th></tr>'+
-      (i===1?row(1,'SearchFix')+row(2,'Search'):row(3,'Search Fix')+row(4,'SearchFix',false))+
+      (i===1?row(1,'SearchFix')+row(2,'Search'):row(newArrival?5:3,'Search Fix')+row(4,'SearchFix',false))+
       '</table>4 items in 2 pages <span class="rgCurrentPage">'+i+'</span><a class="rgPageNext" href="/page2">Next</a></div>';
   }
   let report="preview",previewRequests=0;
   let gridAvailable=true,loggedIn=false,refreshed=false,claimed=false,opened=0,released=0,empty=false,saveDenied=false;
-  let refreshAttempts=0,loginAttempts=0,wrongCount=false,refreshDenied=false;
+  let refreshAttempts=0,loginAttempts=0,wrongCount=false,refreshDenied=false,newArrival=false;
   function respond(req) {
     const url=new URL(req.url());
     const html=body=>req.respond({contentType:'text/html',body});
@@ -149,6 +149,12 @@ test('minimized Chrome reads the queue and the Typed Report and releases Typing 
   await assert.rejects(readQueue(page,settings,refreshQueue,noop,noop,{wait:async()=>{}}),/denied access.*403/);
   assert.equal(refreshAttempts,4);
   refreshDenied=false;
+  // A new check must refresh every page, including after a failed scan.
+  newArrival=true;
+  const updated=await readQueue(page,settings,refreshQueue,noop,noop,{wait:async()=>{}});
+  assert.equal(refreshAttempts,5);
+  assert.deepEqual(updated.map(task=>task.orderNumber),['TEST-1','TEST-5','TEST-4']);
+  await minimized();
   // Direct saved-order restarts still verify the account even when the grid is unavailable.
   gridAvailable=false;
   refreshed=false;

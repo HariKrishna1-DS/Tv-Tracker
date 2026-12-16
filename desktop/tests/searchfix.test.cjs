@@ -5,7 +5,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {EventEmitter}=require('node:events');
 const {createSearchFix}=require('../searchfix.cjs');
-const {store,defaults,usage}=require('../extractor/searchfix/storage.cjs');
+const {store,geminiBudget,defaults,usage}=require('../extractor/searchfix/storage.cjs');
 const workspace=t=>{
   const folder=fs.mkdtempSync(path.join(os.tmpdir(),'tv-searchfix-test-'));
   t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
@@ -135,7 +135,7 @@ test('real PDF chunking and comment to evidence to decision preserve page refere
   const comments=[{date:'2026-12-14',time:'08:30',text:'Check the tax amount',author:'Outsource'}];
   const portal={open:async()=>({comments}),unchanged(){},files:[],manifestVerified:true,
     documents:async()=>({uploaded:[{fileName:'tax.pdf',fileType:'TAX',bytes}],failed:[]})};
-  geminiService.generateJSON=async(_,prompt,stage)=>stage==='documents'?{decision:'DISPUTED',reason:'Tax matches'}:
+  geminiService.generateJSON=async(_,prompt,stage)=>stage==='documents'?{decision:'DISPUTED',supportingIds:['E1'],reason:'Tax matches'}:
     {selectedRole:'CLIENT',selectedCommentId:'C1',roleReason:'Client',selectionReason:'Latest',contextCommentIds:[],disposition:'ANALYZE',
       issues:[{issueType:'TAX_DISCREPANCY',claim:comments[0].text,requiredDocuments:['TAX']}]};
   geminiService.generateContentWithFiles=async(_,prompt,parts)=>{
@@ -196,10 +196,10 @@ test('auto trigger checks on launch, never overlaps, skips restored results and 
     assert.equal(input.config.key,undefined);
     const db=store(input.folder,input.secret);
     const run=db.read('run-'+input.id);
-    const {orders,scan,commentOrders}=planCheck(tasks,input.known,input.canAnalyze,now);
+    const {orders,scan,activeIds,commentOrders}=planCheck(tasks,input.known,input.canAnalyze,now);
     Object.assign(run,{orders,scanned:true,scan,day:'2026-12-14'});
     db.write('run-'+run.id,run);
-    child.emit('message',{type:'scan',scan});
+    child.emit('message',{type:'scan',scan,activeIds});
     const commentIndex=new Map(db.read('comment-index',[]));
     for(const task of commentOrders) {
       const snapshot={commentsVisible:true,comments:[
@@ -286,10 +286,100 @@ test('auto trigger checks on launch, never overlaps, skips restored results and 
   assert.equal(restart.handle('comments',{id:checkedWithoutKey.id,index:0}).comments[1].text,'Check TWO pending');
   assert.equal(finish(tick(600000),[newTask],null).orders.length,0);
   restart.handle('save',{key});
-  const pending=finish(tick(600000),[newTask],key);
+  const pending=finish(tick(0),[newTask],key);
   assert.equal(pending.orders.length,1);
   assert.equal(pending.scan.added,0);
   assert.equal(restart.handle('state').history.length,4);
+});
+
+test('replacing an exhausted key retries every active queued order using the saved replacement',async t=>{
+  const {planCheck,processQueue}=await import('../extractor/searchfix/worker.js');
+  const {client}=await import('../extractor/searchfix/services/gemini.service.js');
+  const folder=workspace(t);
+  const oldKey='synthetic-gemini-key-first',newKey='synthetic-gemini-key-replacement';
+  let now=Date.parse('2026-12-16T10:00:00Z'),timer,child;
+  const app=createSearchFix({folder,clock:()=>now,settings:()=>({username:'tester',password:'fixture',browserPath:process.execPath}),
+    safeStorage:{isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
+    workerRoot:path.resolve(__dirname,'../extractor/searchfix'),
+    after(fn,wait){return timer={fn,wait};},cancel(){timer=null;},
+    launch(){child=new EventEmitter();child.sent=[];child.send=data=>child.sent.push(data);return child;}});
+  t.after(()=>app.stop());
+  const rows=['done','pending-1','pending-2'].map(id=>({id,orderNumber:id,url:'https://example.invalid/'+id}));
+  function scan() {
+    const input=child.sent[0];
+    const db=store(input.folder,input.secret);
+    const run=db.read('run-'+input.id);
+    const plan=planCheck(rows,input.known,input.canAnalyze,now,false,run.id);
+    Object.assign(run,{orders:plan.orders,scanned:true,scan:plan.scan});
+    db.write('run-'+run.id,run);
+    child.emit('message',{type:'scan',scan:plan.scan,activeIds:plan.activeIds});
+    return {db,run,input};
+  }
+  function finish(db,run,state='complete') {
+    Object.assign(run,{state,message:state,finished:now});
+    db.write('run-'+run.id,run);
+    child.emit('close',0);
+  }
+  app.handle('save',{key:oldKey});
+  const secret=fs.readFileSync(path.join(folder,'searchfix.key'),'utf8');
+  const legacy=store(folder,secret);
+  legacy.write('usage',{...usage(null,now),rpd:80});
+  assert.equal(app.handle('state').usage.rpd,0);
+  app.handle('start');
+  const initial=scan();
+  const done=initial.run.orders[0];
+  Object.assign(done,{record:'result-'+initial.run.id+'-0',status:'ACCEPTED'});
+  initial.db.write(done.record,{status:'ACCEPTED'});
+  finish(initial.db,initial.run,'paused');
+  const used={...usage(null,now),rpd:80,blocked:now+3600000,
+    models:{'gemini-3.5-flash-lite':{blocked:now+3600000,kind:'quota'}}};
+  geminiBudget(folder,secret,oldKey).write('usage',used);
+
+  app.handle('start');
+  const waiting=scan();
+  assert.equal(waiting.input.canAnalyze,false);
+  assert.equal(waiting.run.orders.length,0);
+  assert.equal(waiting.run.scan.pending,2);
+  finish(waiting.db,waiting.run);
+  const held=app.handle('state');
+  assert.equal(held.current.analysisWaiting,true);
+  assert.match(held.current.message,/2 orders awaiting analysis.*Waiting for Gemini quota/);
+  assert.ok(held.warning.includes('local daily request allowance'));
+  assert.equal(held.history.filter(row=>row.status==='QUEUED').length,2);
+  assert.equal(app.handle('save',{key:oldKey}).usage.rpd,80);
+  assert.equal(timer.wait,15*60000);
+
+  const changed=app.handle('save',{key:' '+newKey+' '});
+  assert.equal(changed.usage.rpd,0);
+  assert.equal(timer.wait,0);
+  app.handle('start');
+  assert.equal(timer,null);
+  const ready=scan();
+  assert.equal(ready.input.canAnalyze,true);
+  assert.equal(ready.run.scan.added,0);
+  assert.deepEqual(ready.run.orders.map(row=>row.id),['pending-1','pending-2']);
+  assert.equal(ready.input.config.key,undefined);
+  child.emit('message',{type:'analysis-key'});
+  const {key}=child.sent.at(-1);
+  assert.equal(key,newKey);
+  const config={...ready.input.config,key};
+  const budget=geminiBudget(folder,secret,key);
+  const seen=[];
+  const api=client({db:ready.db,budget,config,now:()=>now,wait:async delay=>{now+=delay;},check(){},progress(){},
+    send:async(_url,options)=>{
+      assert.equal(options.headers['x-goog-api-key'],newKey);
+      seen.push(config.order);
+      return Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:'{"decision":"DISPUTED"}'}]}}]});
+    }});
+  await processQueue({...ready,config,portal:{async cleanup(){}},check(){},progress(){},save(){},async analyzeOrder(){
+    return {status:(await api.generateJSON('fixture system','fixture comment')).decision};
+  }});
+  finish(ready.db,ready.run);
+  assert.deepEqual(seen,['pending-1','pending-2']);
+  assert.deepEqual(app.handle('state').history.map(row=>row.status).sort(),['ACCEPTED','DISPUTED','DISPUTED']);
+  assert.equal(app.handle('state').usage.rpd,2);
+  assert.equal(app.handle('save',{key:oldKey}).usage.rpd,80);
+  assert.equal(legacy.read('usage').rpd,80);
 });
 
 test('Gemini key rejection gives actionable advice without exposing the key or retrying',async t=>{
@@ -376,7 +466,7 @@ test('a blocked report skips Gemini for that claim while a separate supported is
     documents:async()=>({uploaded:[{fileName:'tax.pdf',fileType:'TAX',bytes},{fileName:'Typing Assistant text',fileType:'TA',inlineText:'fixture notes'}],
       failed:['Typed Report blocked (HTTP 403)']})};
   geminiService.generateJSON=async(_,prompt,stage)=>{
-    if(stage==='documents'){calls.push('decide');return {decision:'ACCEPTED',reason:'Mismatch'};}
+    if(stage==='documents'){calls.push('decide');return {decision:'ACCEPTED',supportingIds:['E1'],reason:'Mismatch'};}
     calls.push('claim');
     return {selectedRole:'CLIENT',selectedCommentId:'C1',roleReason:'Client',selectionReason:'Latest',contextCommentIds:[],disposition:'ANALYZE',
       issues:[{issueType:'VESTING_DISCREPANCY',claim:'Check vesting',requiredDocuments:['TYPED_REPORT']},
@@ -391,7 +481,7 @@ test('a blocked report skips Gemini for that claim while a separate supported is
   assert.deepEqual(calls,['claim','evidence','decide']);
   assert.equal(result.status,'REVIEW_REQUIRED');
   assert.equal(result.issues[1].decision,'ACCEPTED');
-  assert.match(result.issues[0].reason,/skipped/);
+  assert.match(result.issues[0].reason,/Could not obtain.*Typed Report/);
 });
 
 test('a plat attachment page-count claim uses the map even if the classifier asks for the blocked Typed Report',async t=>{
@@ -434,7 +524,7 @@ test('a plat attachment page-count claim uses the map even if the classifier ask
       assert.equal(issueType,'PLAT_MAP_DISCREPANCY');
       assert.deepEqual(requiredDocuments,['MAP','SEARCH_PACKAGE']);
       assert.equal(evidence[0].sourcePageCount,1);
-      return {decision:'ACCEPTED',reason:'The attached PDF has one page labeled sheet 1 of 2.'};
+      return {decision:'ACCEPTED',supportingIds:['E1','E2'],reason:'The attached PDF has one page labeled sheet 1 of 2.'};
     }
     return {selectedRole:'CLIENT',selectedCommentId:'C1',roleReason:'Client',selectionReason:'Latest',
       contextCommentIds:[],disposition:'ANALYZE',issues:[mapIssue,reportIssue]};
@@ -453,7 +543,7 @@ test('a plat attachment page-count claim uses the map even if the classifier ask
   assert.equal(result.status,'REVIEW_REQUIRED');
   assert.deepEqual(result.issues.map(issue=>issue.decision),['ACCEPTED','REVIEW_REQUIRED']);
   assert.equal(result.issues[0].evidence[0].page,1);
-  assert.match(result.issues[1].reason,/TYPED_REPORT/);
+  assert.match(result.issues[1].reason,/Typed Report/);
   assert.match(result.reason,/403/);
 
   const comparingReport={...mapIssue,claim:mapIssue.claim+' Check the legal description in the Typed Report.'};
@@ -525,6 +615,8 @@ test('manual restart of saved orders checks only verified references, preserves 
   child.emit('close',0);
   assert.deepEqual(app.handle('comments',{id,index:0}),{
     comments:[{author:'Client',text:'Review vesting'}],previousAssessment:true});
+  const previousReview={id,index:1,orderId:'item1',reviewCount:0,status:'DISPUTED',reason:'Test review of the first assessment'};
+  assert.equal(app.handle('review',previousReview).history.find(row=>row.id==='item1').status,'DISPUTED');
   const startSaved=(...indices)=>app.handle('restart',{scope:'saved',rows:indices.map(index=>({id,index,url:'https://invalid.test/'}))});
   assert.throws(()=>app.handle('restart',{}),/Choose which/);
   assert.throws(()=>startSaved(),/at least one/);
@@ -554,14 +646,24 @@ test('manual restart of saved orders checks only verified references, preserves 
   const pending=db.read('run-'+retry.id);
   const checked=[];
   await processQueue({run:pending,db,portal:{async cleanup(){}},config:{},progress(){},check(){},save(){},
-    async analyzeOrder(portal,task){checked.push(task.id);return {status:'DISPUTED'};}});
+    async analyzeOrder(portal,task){checked.push(task.id);return {status:'IGNORED'};}});
   assert.deepEqual(checked,['item1']);
   pending.state='complete';
   db.write('run-'+retry.id,pending);
   child.emit('close',0);
   assert.deepEqual(db.read('run-'+id),run);
   assert.equal(app.handle('details',{id,index:1}).status,'IGNORED');
-  assert.equal(app.handle('state').history.find(o=>o.id==='item1').status,'DISPUTED');
+  assert.equal(app.handle('state',{id}).current.orders[1].status,'DISPUTED');
+  const result=app.handle('state',{id:retry.id});
+  for(const row of [result.current.orders[1],result.history.find(row=>row.id==='item1')]) {
+    assert.equal(row.status,'IGNORED');
+    assert.equal(row.review,undefined);
+  }
+  assert.deepEqual(app.handle('details',{id:retry.id,index:1}).reviews.map(edit=>edit.status),['DISPUTED']);
+  assert.throws(()=>app.handle('review',previousReview),/result changed/);
+  const rereview=app.handle('review',{id:retry.id,index:1,orderId:'item1',reviewCount:0,status:'ACCEPTED',reason:'Latest review'});
+  assert.equal(rereview.history.find(row=>row.id==='item1').status,'ACCEPTED');
+  assert.equal(app.handle('state',{id}).current.orders[1].status,'DISPUTED');
   const single=startSaved(1);
   assert.equal(single.current.orders.length,1);
   assert.equal(single.current.orders[0].id,'item1');
@@ -572,7 +674,7 @@ test('a fresh active scan deduplicates within the queue, counts only new arrival
   const tasks=[{id:'ABC'},{id:'new'},{id:'abc'}];
   const known=[['abc',{ready:true,firstSeen:100}]];
   const fresh=planCheck(tasks,known,true,200,true);
-  assert.deepEqual(fresh.scan,{at:200,total:2,added:1,skipped:0});
+  assert.deepEqual(fresh.scan,{at:200,total:2,added:1,skipped:0,pending:0});
   assert.deepEqual(fresh.orders.map(row=>row.firstSeen),[100,200]);
   assert.deepEqual(planCheck(tasks,known,true,200).orders.map(o=>o.id),['new']);
   const folder=workspace(t);
@@ -590,11 +692,11 @@ test('a fresh active scan deduplicates within the queue, counts only new arrival
   db.write('run-'+active,{...current,state:'complete',scanned:true});
   child.emit('close',0);
   assert.equal(app.handle('state',{id:active}).current.restart,'active');
-  store(folder,input.secret).write('usage',{...usage(),rpd:80});
-  assert.throws(()=>app.handle('restart',{scope:'active'}),/Daily/);
+  geminiBudget(folder,input.secret,'synthetic-key-for-order-restart').write('usage',{...usage(),rpd:80});
+  assert.throws(()=>app.handle('restart',{scope:'active'}),/daily/i);
 });
 
-test('only complete scans update queue presence and a scheduled Needs review recheck is saved once',async t=>{
+test('Start analysis and the timer refresh presence and share a single Needs review retry across interruptions',async t=>{
   const {planCheck,processQueue}=await import('../extractor/searchfix/worker.js');
   let now=Date.parse('2026-12-14T04:30Z'),timer,job,input;
   const options={folder:workspace(t),clock:()=>now,
@@ -611,7 +713,7 @@ test('only complete scans update queue presence and a scheduled Needs review rec
   function scan(tasks) {
     const db=store(input.folder,input.secret);
     const run=db.read('run-'+input.id);
-    const plan=planCheck(tasks,input.known,input.canAnalyze,now,false,run.automatic?run.id:undefined);
+    const plan=planCheck(tasks,input.known,input.canAnalyze,now,false,run.id);
     Object.assign(run,{orders:plan.orders,scanned:true,scan:plan.scan});
     db.write('run-'+run.id,run);
     job.emit('message',{type:'scan',scan:plan.scan,activeIds:plan.activeIds});
@@ -648,11 +750,21 @@ test('only complete scans update queue presence and a scheduled Needs review rec
   end({db,run:db.read('run-'+input.id)},'paused');
   assert.deepEqual(presence(),{one:'active',two:'active',three:'active',manual:'active'});
   app.handle('start');
-  const manual=scan(tasks.slice(0,2));
+  // A fresh manual check supersedes the old error even with no new work.
+  const manual=scan(tasks.slice(3));
   assert.equal(manual.run.orders.length,0);
   end(manual);
-  assert.deepEqual(presence(),{one:'active',two:'active',three:'absent',manual:'absent'});
-  check();
+  assert.equal(app.handle('state').lastQueueAt,manual.run.scan.at);
+  assert.deepEqual(presence(),{one:'absent',two:'absent',three:'absent',manual:'active'});
+  assert.match(app.handle('state').current.message,/Queue checked/);
+  assert.equal(app.handle('state').warning,'');
+  assert.equal(app.handle('state').current.scan.total,1);
+  assert.equal(app.handle('state').watch.nextCheck,now+15*60000);
+  const fresh=app.handle('start');
+  assert.equal(fresh.current.scanned,false);
+  assert.equal(fresh.current.automatic,false);
+  assert.equal(timer,null);
+  assert.throws(()=>app.handle('start'),/Wait/);
   const interrupted=scan(tasks.slice(0,2));
   assert.equal(interrupted.run.scan.added,0);
   assert.deepEqual(interrupted.run.orders.map(row=>row.reviewRetryId),[interrupted.run.id,interrupted.run.id]);
@@ -663,6 +775,7 @@ test('only complete scans update queue presence and a scheduled Needs review rec
   assert.deepEqual(presence(),{one:'active',two:'active',three:'absent',manual:'absent'});
   check();
   const recheck=scan(tasks.slice(0,2));
+  assert.equal(recheck.run.automatic,true);
   const config={};
   await processQueue({...recheck,config,portal:{async cleanup(){}},check(){},progress(){},save(){},
     async analyzeOrder(_portal,row) {
@@ -672,13 +785,16 @@ test('only complete scans update queue presence and a scheduled Needs review rec
   end(recheck);
   assert.equal(app.handle('state').history.find(row=>row.id==='one').status,'ACCEPTED');
   assert.equal(app.handle('details',{id:original.run.id,index:0}).status,'REVIEW_REQUIRED');
-  check();
+  now+=30000;
+  app.handle('start');
   const next=scan(tasks);
   assert.deepEqual(next.run.orders.map(row=>row.id),['three']);
   end(next,'paused');
   check();
   const empty=scan([]);
   end(empty);
+  assert.equal(app.handle('state').lastQueueAt,empty.run.scan.at);
+  assert.match(app.handle('state').current.message,/No active SearchFix/);
   assert.deepEqual(presence(),{one:'absent',two:'absent',three:'absent',manual:'absent'});
   const ref={id:original.run.id,index:2,orderId:'three',reviewCount:0};
   const edit={...ref,status:'DISPUTED',reason:' Reviewed locally '};
@@ -709,6 +825,11 @@ test('only complete scans update queue presence and a scheduled Needs review rec
   end(final);
   assert.equal(app.handle('state').trend[0].total,4);
   assert.equal(app.handle('details',ref).checks.length,3);
+  const recent=app.handle('state').history.find(row=>row.id==='one');
+  app.handle('review',{id:recent.runId,index:recent.index,orderId:'one',reviewCount:0,status:'DISPUTED',reason:'Later decision'});
+  const prior=app.handle('state',{id:original.run.id});
+  assert.equal(prior.current.orders[0].status,'REVIEW_REQUIRED');
+  assert.equal(prior.history.find(row=>row.id==='one').status,'DISPUTED');
 });
 
 test('comment history retains earlier rows and repeated identical entries across partial checks',async t=>{

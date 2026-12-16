@@ -56,7 +56,7 @@ const os=require('node:os');
     await button('Add Gemini key').click();
     const testKey='AQ.TEST_ONLY.'+'aB0_-'.repeat(8);
     await page.getByLabel('Gemini API key').fill(testKey);
-    await button('Save settings').click();
+    await button('Save key').click();
     await page.getByText('Chrome starts minimized',{exact:true}).waitFor();
     assert.equal(await page.getByRole('switch',{name:'Headless',exact:true}).count(),0);
     await button('Start analysis').click();

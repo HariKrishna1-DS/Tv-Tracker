@@ -31,18 +31,28 @@ export class DocumentAnalysisService {
     const result=typeof raw==='string'?JSON.parse(raw):raw;
     if(!Array.isArray(result?.evidence))throw Error('AI returned no readable evidence.');
     const coveredSources=new Set();
+    const citationProblems=new Map();
     for(const item of result.evidence){
-     const source=current.find(c=>c.file.fileName===item.document);
+     const source=current.find(c=>c.file.fileName===item?.document);
      if(!source || typeof item.finding!=='string' || !item.finding.trim())continue;
      const localPage=Number.isInteger(item.page)&&item.page>0&&item.page<=source.pageCount?item.page:null;
      const page=source.text?null:localPage===null?null:localPage+source.pageOffset;
      const quotedText=typeof item.quotedText==='string'?item.quotedText:'';
      // Text quotes must belong to the named source, not the adjacent TA/report.
      const normalize=text=>text.replace(/\s+/g,' ').trim();
-     if(source.text && quotedText.trim() && !normalize(source.text).includes(normalize(quotedText)))continue;
-     const documentTypes=Array.isArray(item.documentTypes) && quotedText.trim() && (source.text || page!==null)
+     if(source.text && quotedText.trim() && !normalize(source.text).includes(normalize(quotedText))){
+      citationProblems.set(source,'The quoted text could not be found in the source.');
+      continue;
+     }
+     if(!source.text && localPage===null && (quotedText.trim() || item.page!=null)){
+      citationProblems.set(source,'The cited page could not be verified in the file.');
+      continue;
+     }
+     const evidenceStatus=item.evidenceStatus || (quotedText.trim()?'CITED':'NO_MATCH');
+     if(!['CITED','NO_MATCH','UNREADABLE','CONFLICTING'].includes(evidenceStatus)) continue;
+     const documentTypes=Array.isArray(item.documentTypes) && evidenceStatus==='CITED' && quotedText.trim() && (source.text || page!==null)
       ?item.documentTypes.filter(type=>DOCUMENT_TYPES.includes(type)&&!['TA','TYPED_REPORT'].includes(type)):[];
-     evidence.push({document:source.file.fileName,page,sourcePageCount:source.totalPages,field:typeof item.field==='string'?item.field:'',value:typeof item.value==='string'?item.value:'',finding:item.finding.trim(),quotedText,confidence:typeof item.confidence==='number'?item.confidence:0.9,documentTypes});
+     evidence.push({document:source.file.fileName,sourceType:source.file.fileType,evidenceStatus,page,sourcePageCount:source.totalPages,field:typeof item.field==='string'?item.field:'',value:typeof item.value==='string'?item.value:'',finding:item.finding.trim(),quotedText,confidence:typeof item.confidence==='number'?item.confidence:0.9,documentTypes});
      coveredSources.add(source);
     }
     for(const source of current){
@@ -51,10 +61,10 @@ export class DocumentAnalysisService {
       // Recheck only the omitted TA segment; retain the other source findings.
       // The usual Gemini quota guard also applies to this one retry.
       batch=[source];await flush(false);
-     }else failed(source.file,'AI did not return findings for this source segment. Its contents remain unverified.');
+     }else failed(source.file,citationProblems.get(source)||'Gemini returned no findings for this part of the file.');
     }
    }catch(error){if(error.pause)throw error;
-    for(const source of current)failed(source.file,`Source analysis failed: ${error.message}`);
+    for(const source of current)failed(source.file,'Gemini did not return readable evidence for this file.');
    }
   };
   for(const file of files){
@@ -63,7 +73,9 @@ export class DocumentAnalysisService {
      if(batch.length && (bytes+chunk.bytesLength>PDF_BATCH_BYTES || pages+chunk.pageCount>PDF_BATCH_PAGES || characters+(chunk.text?.length||0)>40000 || batch.some(c=>c.file.fileName===file.fileName)))await flush();
      batch.push(chunk);bytes+=chunk.bytesLength;pages+=chunk.pageCount;characters+=chunk.text?.length||0;
     }
-   }catch(error){if(error.pause)throw error;failed(file,`The source could not be read: ${error.message}`);}
+   }catch(error){if(error.pause)throw error;
+    failed(file,/exceeds Gemini/.test(error.message)?'A PDF page was too large to analyze.':'The file could not be opened or its text could not be read.');
+   }
   }
   await flush();
   return evidence;

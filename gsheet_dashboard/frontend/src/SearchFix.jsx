@@ -2,14 +2,14 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Activity, CheckCircle2, RotateCcw, CircleAlert, Copy, FileSearch, History, KeyRound, LoaderCircle, Pause, Play, Scale, Search, Clock3, Eye, EyeOff, ExternalLink, Pencil, Download} from 'lucide-react';
 import {Dialog} from './DesktopExperience';
 import {saveBlob} from './workspaceUtils';
-import {firstDay,labels,title,stamp,totals,findings} from './searchfixReport';
+import {exportReport} from './searchfixExport';
+import {firstDay,labels,queueLabels,savedReason,title,stamp,totals,findings} from './searchfixReport';
 import './searchfix.css';
 
 const call=(action,input)=>window.desktop.searchFix(action,input);
 const errorMessage=error=>error.message.replace(/^Error invoking remote method .*?: Error: /,'');
 const clock=time=>new Date(time).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit',timeZone:'Asia/Kolkata'});
 const triggerDefaults={enabled:false,minutes:15};
-const queueLabels={active:'Active in TitleVision',absent:'Not in last queue check'};
 const previousDay=date=>new Date(Date.parse(date)-86400000).toISOString().slice(0,10);
 
 function Review({order,save,close}) {
@@ -27,7 +27,7 @@ function Review({order,save,close}) {
         <option value="">Choose status</option><option value="ACCEPTED">Accepted</option><option value="DISPUTED">Disputed</option>
       </select></label>
       <label>Review note (optional)<textarea rows={3} maxLength={2000} value={reason} onChange={e=>setReason(e.target.value)}/></label>
-      <small>This decision stays on this computer across rechecks. The original analysis is kept. Nothing is posted to TitleVision.</small>
+      <small>Your decision applies to this assessment. A fresh analysis gets its own status. Earlier reviews are available in local history.</small>
       {error&&<p role="alert">{error}</p>}
       <div className="sf-actions"><button className="secondary" type="button" onClick={close}>Cancel</button>
         <button className="primary" disabled={busy||!status}>Save status</button></div>
@@ -43,24 +43,21 @@ function Settings({data,save,close}) {
     try {await save({key,clear});close();}
     catch(e){setError(errorMessage(e));setBusy(false);}
   }
-  return <Dialog title="Gemini settings" className="sf-modal" onClose={close} initialFocus="#sf-key">
-    <form className="sf-body" onSubmit={event=>{event.preventDefault();submit();}}>
-      <h3>Gemini 3.5 Flash-Lite</h3>
-      <p>SearchFix uses Gemini only to analyze orders. Queue checks and history searches use no Gemini requests.</p>
+  return <Dialog title="Gemini settings" className="sf-modal sf-key-settings" onClose={close} initialFocus="#sf-key">
+    <form className="sf-body" onSubmit={event=>{event.preventDefault();if(key.trim()&&!busy) submit();}}>
       <div>
         <div className="sf-line sf-key-label"><label htmlFor="sf-key">Gemini API key</label>
           <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noreferrer" onClick={e=>{
             e.preventDefault();call('get-key').catch(()=>setError('Could not open Google AI Studio. Visit aistudio.google.com/api-keys.'));
           }}>Get Gemini API key <ExternalLink size={13}/></a></div>
         <div className="sf-key">
-          <input id="sf-key" autoComplete="off" spellCheck="false" type={visible?'text':'password'} value={key} onChange={e=>{setKey(e.target.value);setError('');}} required={!data.hasKey} placeholder={data.hasKey?'Saved · paste a new key to replace it':'Paste your API key'}/>
+          <input id="sf-key" autoComplete="off" spellCheck="false" type={visible?'text':'password'} value={key} onChange={e=>{setKey(e.target.value);setError('');}} required placeholder={data.hasKey?'Saved · paste a new key to replace it':'Paste your API key'}/>
           <button type="button" aria-label={visible?'Hide new key':'Show new key'} onClick={()=>setVisible(!visible)}>{visible?<EyeOff size={16}/>:<Eye size={16}/>}</button>
         </div>
       </div>
-      <small>{data.hasKey?'Your saved key stays in use until you replace or remove it. ':'Save once to reuse this key for future orders. '}Encrypted for this Windows user and TitleVision login.</small>
-      <p>Analysis sends recent comments, filenames and selected document contents to Google. Use an approved project. Keep sensitive, personal or confidential information out of unpaid services.</p>
+      <small>Gemini 3.5 Flash-Lite handles text and documents. Use an approved project for order data sent to Google.</small>
       {error&&<p role="alert">{error}</p>}
-      <div className="sf-actions">{data.hasKey&&<button type="button" className="secondary" disabled={busy} onClick={()=>submit(true)}>Remove key</button>}<button className="primary" disabled={busy}>Save settings</button></div>
+      <div className="sf-actions">{data.hasKey&&<button type="button" className="secondary" disabled={busy} onClick={()=>submit(true)}>Remove key</button>}<button className="primary" disabled={busy||!key.trim()}>Save key</button></div>
     </form>
   </Dialog>;
 }
@@ -159,37 +156,52 @@ function Assessment({detail,close,retry,restart,disabled}) {
   const {order,result}=detail;
   const [copied,setCopied]=useState(false);
   const comment=result.commentAnalysis?.selectedComment;
+  const analysisReason=savedReason(result);
+  const reason=order.review ? order.review.reason||'Status set by manual review.' :
+    analysisReason||'The saved assessment has no recorded reason.';
+  const briefReason=reason.length>420?reason.slice(0,420).replace(/\s+\S*$/,'').trimEnd()+'…':reason;
+  const savedAt=order.review?.at||order.finished;
+  const localRetry=retry&&(/typed[ _]report/i.test(analysisReason)||result.issues?.some(issue=>issue.requiredDocuments?.includes('TYPED_REPORT')));
+  const hasDetails=briefReason!==reason||comment||order.review||order.firstSeen||order.linked===false||localRetry||result.suggestion||
+    [result.issues,result.documents,result.nextSteps,result.modelStages,result.checks,result.reviews].some(items=>items?.length);
   const issueOutcomes=['ACCEPTED','DISPUTED','REVIEW_REQUIRED'].map(status=>{
     const count=result.issues?.filter(issue=>issue.decision===status).length;
     return count ? count+' '+labels[status].toLowerCase() : '';
   }).filter(Boolean);
   return <Dialog title={'Order '+order.orderNumber} className="sf-modal" onClose={close}>
     <div className="sf-body">
-      <div className="sf-line">
-        <div><Badge status={order.status}/> <small> · Saved {stamp(order.review?.at||order.finished)} IST</small></div>
-        <button className="primary" disabled={disabled} onClick={restart}><RotateCcw size={16}/>Restart analysis</button>
+      <div className="sf-line sf-verdict">
+        <Badge status={order.status}/>
+        {savedAt&&<small>Saved {stamp(savedAt)} IST</small>}
       </div>
+      <div className="sf-reason"><h3>Reason</h3><p>{briefReason}</p></div>
+      <div className="sf-actions">
+        {retry&&<button className="primary" onClick={()=>retry(false)}>Recheck this order</button>}
+        <button className="secondary" disabled={disabled} onClick={restart}><RotateCcw size={16}/>Restart analysis</button>
+      </div>
+      {hasDetails&&<details className="sf-supporting"><summary>Supporting details</summary><div className="sf-supporting-body">
+      {briefReason!==reason&&<div><h3>Full reason</h3><p>{reason}</p></div>}
+      {localRetry&&<button className="secondary" onClick={()=>retry(true)}>Recheck with local Typed Report</button>}
       {order.firstSeen&&<small>First seen {stamp(order.firstSeen)} IST</small>}
+      {!!result.modelStages?.length&&<details><summary>Gemini models used</summary>
+        {result.modelStages.map(({stage,model,cached},i)=><p key={i}>{stage} · {model}{cached?' · Reused':''}</p>)}</details>}
       {!!result.checks?.length&&<details><summary>Seen in queue ({result.checks.length} checks)</summary>
         {result.checks.map(time=><p key={time}>{stamp(time)} IST</p>)}</details>}
       {!!result.reviews?.length&&<section><h3>Local review history</h3>
         {result.reviews.map((edit,i)=><blockquote key={i}><strong>{labels[edit.status]}</strong> · {stamp(edit.at)} IST
           {edit.reason&&<p>{edit.reason}</p>}</blockquote>)}
-        <h3>Original analysis · {labels[result.status]}</h3></section>}
+        </section>}
+      {order.review&&<div>
+        <h3>Original analysis · {labels[result.status]}</h3>
+        {analysisReason&&<p>{analysisReason}</p>}
+      </div>}
       {order.linked===false&&<small>No saved order link. Use Restart analysis on the SearchFix page to scan active orders.</small>}
       {issueOutcomes.length>1&&<p aria-label="Claim outcomes">{issueOutcomes.join(' · ')}</p>}
-      <p>{result.reason}</p>
-      {retry&&<div><div className="sf-actions">
-        <button className="secondary" onClick={()=>retry(false)}>Recheck this order</button>
-        {(/typed[ _]report/i.test(result.reason||'') || result.issues?.some(issue=>issue.requiredDocuments?.includes('TYPED_REPORT')))&&
-          <button className="secondary" onClick={()=>retry(true)}>Recheck with local Typed Report</button>}
-        </div>
-        <p>Recheck can reuse matching Gemini answers. Restart analysis reads the order again and requests fresh answers.</p></div>}
       {comment&&<><h3>Comment reviewed</h3><blockquote>{comment.text}<small>{comment.author} · {comment.date} {comment.time}</small></blockquote>
         <p>{result.commentAnalysis.selectionReason} {result.commentAnalysis.roleReason}</p></>}
       {result.issues?.map((issue,i)=><section key={i}>
         <h3>{title(issue.issueType)} · {labels[issue.decision]}</h3>
-        <p>{issue.claim}</p>{issue.reason!==result.reason&&<p>{issue.reason}</p>}
+        <p>{issue.claim}</p>{issue.reason!==reason&&<p>{issue.reason}</p>}
         {issue.evidence?.map((item,j)=><blockquote key={j}><strong>{item.document}{item.page?' · Page '+item.page:''}</strong>
           {item.quotedText&&<p>“{item.quotedText}”</p>}<p>{item.finding}</p></blockquote>)}
         {issue.nextSteps?.map((s,k)=><p key={k}>• {s}</p>)}
@@ -198,7 +210,7 @@ function Assessment({detail,close,retry,restart,disabled}) {
       {!!result.nextSteps?.length&&<div><h3>Next steps</h3>{result.nextSteps.map((s,i)=><p key={i}>• {s}</p>)}</div>}
       {result.suggestion&&<div><h3>Suggested comment</h3>{result.suggestion.needsCompletion&&<p>Complete and verify the correction before using this draft.</p>}
         <blockquote>{result.suggestion.text}</blockquote><button className="secondary" onClick={async()=>{try{await navigator.clipboard.writeText(result.suggestion.text);setCopied('Copied');}catch{setCopied('Select the text to copy');}}}><Copy size={15}/>{copied||'Copy draft'}</button></div>}
-      <small>AI assessment for human review. No decision or comment was posted to TitleVision.</small>
+      </div></details>}
     </div>
   </Dialog>;
 }
@@ -227,7 +239,7 @@ export default function SearchFix() {
   const [data,setData]=useState(),[selected,setSelected]=useState(''),[error,setError]=useState('');
   const [show,setShow]=useState(''),[detail,setDetail]=useState(null),[busy,setBusy]=useState(false);
   const [query,setQuery]=useState(''),[filter,setFilter]=useState(''),[limit,setLimit]=useState(50);
-  const [dateFilter,setDateFilter]=useState('today'),[customDate,setCustomDate]=useState('');
+  const [view,setView]=useState(null),[customDate,setCustomDate]=useState('');
   const [restart,setRestart]=useState(null);
   const [commentsOrder,setCommentsOrder]=useState(null);
   const [reviewOrder,setReviewOrder]=useState(null);
@@ -265,7 +277,10 @@ export default function SearchFix() {
       version.current++;
       accept(next);
       if(action==='recheck' || action==='restart' || (action==='resume' && next.current.restart)) choose(next.current.id);
-      else if(action==='start'||action==='resume') choose('');
+      else if(action==='start'||action==='resume') {
+        choose('');
+        if(action==='start' && view!=='all') setView(null);
+      }
     } catch(e){setError(errorMessage(e));}
     finally {setBusy(false);}
   }
@@ -276,6 +291,8 @@ export default function SearchFix() {
   }
   if (!data) return <p role="status">{error||'Opening SearchFix…'}</p>;
   const watch=data.watch||triggerDefaults, last=data.lastCheck;
+  const orderView=view ?? (data.lastQueueAt ? 'queue' : 'today');
+  const queueView=!selected && orderView==='queue';
   const run=data.current;
   const orders=run?.orders||[];
   const done=orders.filter(o=>o.ready||o.status==='SKIPPED').length;
@@ -288,11 +305,11 @@ export default function SearchFix() {
     data.history.map(row=>(row.linked && live.get(row.id.toLowerCase()))||row) : data.history;
   const restartDisabled=busy || !!data.active || !data.hasKey || !data.connected;
   const restartOne=order=>setRestart({single:true,rows:[order]});
-  const wantedDate=selected || dateFilter==='all' ? '' :
-    dateFilter==='yesterday' ? previousDay(data.today) : dateFilter==='custom' ? customDate || data.today : data.today;
+  const wantedDate=selected || queueView || orderView==='all' ? '' :
+    orderView==='yesterday' ? previousDay(data.today) : orderView==='custom' ? customDate || data.today : data.today;
   const matches=rows.map((order,index)=>({...order,index:order.index??index,runId:order.runId||run?.id,
       status:active && run.current===(order.index??index) && (!order.runId||order.runId===run.id)?'ACTIVE':order.status}))
-    .filter(o=>!wantedDate || firstDay(o)===wantedDate)
+    .filter(o=>queueView ? o.presence==='active' : !wantedDate || firstDay(o)===wantedDate)
     .filter(o=>(!filter||filter===o.status)&&[o.orderNumber,o.county,o.state,o.reason,o.arrivalTime,...(o.categories||[]).map(title)].join(' ').toLowerCase().includes(query.toLowerCase().trim()))
     .sort((a,b)=>Number(b.presence==='active')-Number(a.presence==='active') ||
       Number(b.status==='ACTIVE')-Number(a.status==='ACTIVE') || b.firstSeen-a.firstSeen);
@@ -307,8 +324,7 @@ export default function SearchFix() {
   async function download() {
     setExporting(true);setError('');
     try {
-      const {exportReport}=await import('./searchfixExport');
-      const period=selected?'run-'+selected:wantedDate||'all-dates';
+      const period=selected?'run-'+selected:queueView?'active-queue':wantedDate||'all-dates';
       const blob=await exportReport(matches,format,call,period);
       saveBlob(blob,'SearchFix-'+period+'.'+format);
     } catch(e){setError('Export failed. '+errorMessage(e));}
@@ -320,13 +336,13 @@ export default function SearchFix() {
     catch(e){setError(errorMessage(e));}
   }
   return <div className="sf">
-    <div className="sf-line sf-heading"><div><h1>SearchFix</h1><p>Start analysis skips orders with saved results.</p></div>
+    <div className="sf-line sf-heading"><div><h1>SearchFix</h1><p>Start analysis checks the live queue for new orders and retries active Needs review orders once.</p></div>
       <div className="sf-actions">
         <button className="secondary" disabled={!!data.active||!data.connected} onClick={()=>setShow('key')}><KeyRound size={16}/>{data.hasKey?'Gemini settings':'Add Gemini key'}</button>
         {data.active ? active?<button className="secondary" disabled={busy||data.stopping||run.state==='paused'} onClick={()=>act('pause')}><Pause size={16}/>{data.stopping?'Pausing…':'Pause'}</button>:
           <button className="primary" onClick={()=>choose("")}>View active run</button>:
           <>{run?.state==='paused'&&<button className="secondary" disabled={busy||!data.hasKey||!data.connected} onClick={()=>act('resume',{useLocalReport:!!run.localReport})}>Resume</button>}
-          <button className="secondary" disabled={restartDisabled} onClick={()=>setRestart({rows:saved,filtered:!!(selected||filter||query.trim()||['yesterday','custom'].includes(dateFilter))})}>
+          <button className="secondary" disabled={restartDisabled} onClick={()=>setRestart({rows:saved,filtered:!!(selected||filter||query.trim()||['yesterday','custom'].includes(orderView))})}>
             <RotateCcw size={16}/>Restart analysis</button>
           <button className="primary" disabled={busy||!data.connected} onClick={()=>act('start')}><Play size={16}/>{data.hasKey?'Start analysis':'Check now'}</button></>}
       </div>
@@ -343,46 +359,49 @@ export default function SearchFix() {
         {(data.active||watch.nextCheck)&&<small>{data.active?'· In progress':'Next check '+clock(watch.nextCheck)+' IST'}</small>}
       </div>
     </div>
-    {(error||data.warning)&&<div className="notice error" role="alert">{error||data.warning}</div>}
+    {(error||(data.warning&&!(run?.analysisWaiting&&run.message===data.warning)))&&
+      <div className="notice error" role="alert">{error||data.warning}</div>}
     {!data.connected&&<div className="notice warning">Add your TitleVision login to start. <button className="secondary" onClick={()=>window.dispatchEvent(new Event('datatrace:settings'))}>Connections &amp; settings</button></div>}
     {data.connected&&!data.hasKey&&<div className="notice warning">Checks work without Gemini. Add a key once to analyze new orders automatically.</div>}
     <div className="sf-line">
       <div className="sf-actions">
-        <h2>First seen <small>· IST</small></h2>
-        <select aria-label="Filter by first seen date" value={selected?'run':dateFilter} onChange={e=>{
+        <h2>Order view <small>· IST</small></h2>
+        <select aria-label="Filter SearchFix orders" value={selected?'run':orderView} onChange={e=>{
           if(selected) choose('');
-          setDateFilter(e.target.value);setLimit(50);
+          setView(e.target.value);setLimit(50);
         }}>
           {selected&&<option value="run">Selected run</option>}
+          <option value="queue" disabled={!data.lastQueueAt}>Active in TitleVision</option>
           <option value="today">Today</option><option value="yesterday">Yesterday</option>
           <option value="custom">Choose date…</option><option value="all">All dates</option>
         </select>
-        {!selected&&dateFilter==='custom'?<input type="date" aria-label="Choose first seen date" max={data.today} value={customDate||data.today}
-          onChange={e=>{setCustomDate(e.target.value);setLimit(50);}}/>:<small>{wantedDate}</small>}
+        {!selected&&orderView==='custom'?<input type="date" aria-label="Choose first seen date" max={data.today} value={customDate||data.today}
+          onChange={e=>{setCustomDate(e.target.value);setLimit(50);}}/>:
+          <small>{wantedDate?'First seen '+wantedDate:''}</small>}
         <small>{['ignored','pending','skipped'].filter(key=>counts[key]).map(key=>counts[key]+' '+key).join(' · ')}</small>
       </div>
       <div className="sf-actions">
         <select aria-label="Export format" value={format} onChange={e=>setFormat(e.target.value)} disabled={exporting}>
           <option value="xlsx">Excel (.xlsx)</option><option value="docx">Word (.docx)</option><option value="txt">Text (.txt)</option>
         </select>
-        <button className="secondary" disabled={exporting||!matches.length} onClick={download} title="Save all matching orders, comments and findings locally">
+        <button className="secondary" disabled={exporting||!matches.length} onClick={download} title="Save a summary, matching orders and error findings">
           <Download size={16}/>{exporting?'Exporting…':'Export ('+matches.length+')'}</button>
       </div>
     </div>
     <Totals data={data} counts={counts} end={wantedDate||data.today}/>
     <section className="sf-panel">
       <div className="sf-line sf-pad">
-        <h2>{selected?'Analysis queue':'All orders'} <small>({matches.length})</small></h2>
+        <h2>{selected?'Analysis queue':queueView?'Active orders':'All orders'} <small>({matches.length})</small></h2>
         <div className="sf-history"><History size={16}/>Run history
           <select aria-label="Run history" value={selected} onChange={e=>choose(e.target.value)}>
             <option value="">All orders</option>{data.runs.filter(r=>r.count||r.restart||r.state==='paused').map(r=><option key={r.id} value={r.id}>{r.restart?'Restart · ':''}{stamp(r.created)} IST · {r.count} {r.count===1?'order':'orders'}</option>)}
           </select>
         </div>
       </div>
-      {run?<div className={'sf-progress '+(run.state==='paused'?'sf-warn':'')} role="status">
-        <div className="sf-line"><strong>{active&&run.state==='running'?<Activity size={17}/>:run.state==='paused'?<CircleAlert size={17}/>:<CheckCircle2 size={17}/>}
+      {run?<div className={'sf-progress '+(run.state==='paused'||run.analysisWaiting?'sf-warn':'')} role="status">
+        <div className="sf-line"><strong>{active&&run.state==='running'?<Activity size={17}/>:run.state==='paused'||run.analysisWaiting?<CircleAlert size={17}/>:<CheckCircle2 size={17}/>}
           {run.restart?'Manual restart · ':''}{current?current.orderNumber+' · ':''}{run.message}{run.until&&active?' · '+Math.max(0,Math.ceil((run.until-Date.now())/1000))+'s':''}</strong>
-          <b>{done} of {orders.length} processed</b></div>
+          <b>{!orders.length && run.state==='complete' && run.scan ? run.scan.total+' found' : done+' of '+orders.length+' processed'}</b></div>
         {!!orders.length&&<progress value={done} max={orders.length}/>}
         <small>Started {stamp(run.created)} IST · {active?'Leave the SearchFix Chrome window open while the run finishes.':
           run.state==='paused' && !done?'No orders processed in this run.'+(!selected && rows.some(row=>row.ready)?' Saved results below are from earlier runs.':''):
@@ -413,13 +432,17 @@ export default function SearchFix() {
                 </button>:
                 <small>{o.commentCount===0?'No comments':'Not captured'}</small>}
             </td>
-            <td className="sf-assessment"><span title={o.reason}>{o.categories?.length?o.categories.map(title).join(', '):o.reason||(o.status==='ACTIVE'?run.message:'Awaiting analysis')}</span>
+            <td className="sf-assessment"><span title={o.review?.reason||o.reason}>{o.review?(o.review.reason||'Status set by manual review.'):
+              o.reason||(o.status==='ACTIVE'?run.message:o.ready?o.categories?.map(title).join(', ')||'Open assessment':'Awaiting analysis')}</span>
+              {!o.ready&&!!o.modelStages?.length&&<small className="sf-arrival">Saved {o.modelStages.at(-1).stage.toLowerCase()} · {o.modelStages.at(-1).model}</small>}
               {o.ready&&o.finished&&<small className="sf-arrival">Saved {stamp(o.review?.at||o.finished)} IST</small>}</td>
             <td>{o.ready&&<button className="sf-again" disabled={restartDisabled||o.linked===false} title={o.linked===false?'No saved link. Restart active orders instead.':'Restart this order'} aria-label={'Restart '+o.orderNumber}
               onClick={e=>{e.stopPropagation();restartOne(o);}}><RotateCcw size={16}/></button>}</td></tr>)}</tbody></table>
-        {!matches.length&&<p className="sf-pad">No orders match the filters.</p>}
         {matches.length>limit&&<button className="secondary sf-more" onClick={()=>setLimit(limit+50)}>Show more ({matches.length-limit})</button>}
       </>}
+      {!matches.length&&(queueView||!!rows.length)&&<p className="sf-pad">
+        {queueView&&!filter&&!query.trim()?'No active SearchFix orders in the last queue check.':'No orders match the filters.'}
+      </p>}
     </section>
     <section className="sf-panel sf-findings">
       <div className="sf-pad"><h2>Error findings</h2>

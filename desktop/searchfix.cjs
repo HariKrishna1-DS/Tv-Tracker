@@ -23,7 +23,7 @@ function preferredBrowser(settings, fallback) {
 
 function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,detectBrowser,launch=fork,
     notify=()=>{},canRun=()=>true,clock=Date.now,after=setTimeout,cancel=clearTimeout}) {
-  const {atomic,store,defaults,digest,day,limits,usage,identity,commentKey}=require(path.join(workerRoot,'storage.cjs'));
+  const {atomic,store,geminiBudget,defaults,digest,day,limits,usage,identity,commentKey}=require(path.join(workerRoot,'storage.cjs'));
   let child, active, stopping, key, account, db, lastError='', timer, nextCheck, monitor, config;
   let summaries, catalog, changed, commentIndex, reviews, version=0;
   function open() {
@@ -104,9 +104,9 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
     const run=db.read('run-'+id);
     if(!run) {summaries.delete(id);return;}
     const {created,state,day:date}=run;
-    const orders=run.orders.map(({id:orderId,record,url,orderNumber,county,state,status,arrivalTime,firstSeen,finished,categories,reason,reviewRetryId},index)=>({
+    const orders=run.orders.map(({id:orderId,record,url,orderNumber,county,state,status,arrivalTime,firstSeen,finished,categories,reason,reviewRetryId,modelStages},index)=>({
       id:orderId,orderNumber,county,state,status,arrivalTime,firstSeen:firstSeen||run.scan?.at||created,
-      finished,categories,reason,reviewRetryId,ready:!!record,linked:!!url,runId:id,index
+      finished,categories,reason,reviewRetryId,modelStages:record?undefined:modelStages,ready:!!record,linked:!!url,runId:id,index
     }));
     summaries.set(id,{id,created,state,date,orders,restart:run.restart,reviewRetriesIndexed:true});
   }
@@ -116,10 +116,10 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
     return comments ? {...row,commentCount:comments.count,commentPreview:comments.preview,
       commentsIncomplete:comments.incomplete} : row;
   }
-  // A final review belongs to the order. Its automated assessments remain immutable.
+  // A manual review applies to the assessment it was saved against.
   function reviewed(row) {
     if(!row.ready) return row;
-    const edits=reviews.get(identity(row));
+    const edits=reviews.get(identity(row))?.filter(edit=>edit.runId===row.runId && edit.index===row.index);
     if(!edits?.length) return row;
     return {...row,analysisStatus:row.status,status:edits.at(-1).status,review:edits.at(-1),reviewCount:edits.length};
   }
@@ -205,7 +205,10 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
   function state(id,since) {
     const {runs,trend,history,decorate,version}=index();
     const {rpm,tpm,rpd,enabled,minutes}=config;
-    const runId=id || active || runs[0]?.id;
+    // Empty scans don't create history rows. Keep the latest successful
+    // check visible instead of resurfacing a previous run's error.
+    const empty=!id && !active && monitor.emptyCheck;
+    const runId=id || active || (!empty ? runs[0]?.id : undefined);
     if(runId && !runs.some(r=>r.id===runId)) throw Error('Unknown SearchFix run.');
     const current=runId ? db.read('run-'+runId) : null;
     if(current) {
@@ -217,12 +220,17 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       current.orders=summaries.get(runId).orders.map(decorate);
       delete current.commentsPending;
     }
-    const counts=usage(store(folder,key).read('usage'));
-    return {current,runs,trend,today:day(clock()),active:child?active:null,stopping,
+    const counts=geminiUsage();
+    return {current:current||empty||null,runs,trend,today:day(clock()),active:child?active:null,stopping,
       warning:lastError || monitor.keyError || monitor.blocked || monitor.problem || '',
-      lastCheck:monitor.lastCheck,watch:{enabled,minutes,nextCheck,blocked:!!monitor.blocked},
+      lastCheck:monitor.lastCheck,lastQueueAt:monitor.queuePresence?.at,watch:{enabled,minutes,nextCheck,blocked:!!monitor.blocked},
       connected:connected(),hasKey:!!config.key,history:since===version?undefined:history,version,
-      config:{rpm,tpm,rpd},caps:limits(config),usage:{rpm:counts.rpm,tpm:counts.tpm,rpd:counts.rpd}};
+      config:{rpm,tpm,rpd},
+      caps:limits(config),usage:{rpm:counts.rpm,tpm:counts.tpm,rpd:counts.rpd}};
+  }
+  function geminiUsage() {
+    const saved=config.key ? geminiBudget(folder,key,config.key).read('usage') : null;
+    return usage(saved,clock());
   }
   function saveSettings(action,input) {
     if(!settings().username) throw Error('Save your TitleVision login first.');
@@ -243,9 +251,12 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
         next[name]=input[name];
       }
     }
-    const startNow=next.enabled && !config.enabled && action==='watch';
+    const keyChanged=next.key!==config.key;
+    const retryQueued=next.enabled && keyChanged && next.key &&
+      index().history.some(row=>row.presence==='active' && !row.ready);
+    const startNow=retryQueued || (next.enabled && !config.enabled && action==='watch');
     db.write('config',next);
-    if(next.key!==config.key) updateMonitor({keyError:null,problem:null});
+    if(keyChanged) updateMonitor({keyError:null,problem:null});
     if(action==='watch' && next.enabled && monitor.manualPause) updateMonitor({blocked:null,manualPause:false});
     config=next;
     if(!child) {schedule(startNow?0:undefined);lastError='';}
@@ -286,7 +297,7 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       if(target.origin!=='https://tv.datatracetitle.com' || target.username || target.password ||
           !/^\/OrderOverview\.aspx$/i.test(target.pathname) || ids.length!==1 || ids[0][1].toLowerCase()!==identity(row))
         throw Error('Cannot verify this saved order link. Check the active queue again.');
-      const {record,finished,categories,reason,reviewRetryId,...source}=row;
+      const {record,finished,categories,reason,reviewRetryId,modelStages,...source}=row;
       orders.set(identity(row),{...source,status:'QUEUED',firstSeen:row.firstSeen||run.scan?.at||run.created});
     }
     return [...orders.values()];
@@ -332,15 +343,22 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       known=[];
     }
     const {rpm,tpm,rpd}=config;
-    const budget=usage(store(folder,key).read('usage'),clock());
+    const budget=geminiUsage();
     const dailyLimit=budget.rpd>=limits(config).rpd;
+    const projectHold=budget.blocked>clock()+130000;
+    const quotaHold=dailyLimit
+      ? 'Waiting for Gemini quota. The local daily request allowance resets at midnight Pacific time.'
+      : projectHold ? 'Waiting for Gemini quota. Google restricted requests for this key’s project.' : '';
     if(run.restart) {
       if(!config.key || monitor.keyError) throw Error('Check Gemini settings before restarting analysis.');
-      if(dailyLimit) throw Error('Daily Gemini allowance reached. Restart after midnight Pacific time.');
+      if(quotaHold) throw Error(quotaHold);
     }
-    if(action!=='auto') updateMonitor({blocked:null,keyError:null,problem:null,manualPause:false});
-    const canAnalyze=!!config.key && !monitor.keyError && !dailyLimit;
-    const holdMessage=dailyLimit?'Daily Gemini allowance reached. Orders are saved for the next day.':monitor.keyError;
+    if(action!=='auto') updateMonitor({blocked:null,keyError:null,problem:null,manualPause:false,emptyCheck:null});
+    else if(monitor.emptyCheck) updateMonitor({emptyCheck:null});
+    const holdMessage=quotaHold || monitor.keyError ||
+      (!config.key ? 'Add a Gemini API key in Gemini settings to analyze queued orders.' : '');
+    const canAnalyze=!holdMessage;
+    const runGeminiKey=config.key;
     Object.assign(run,{state:'running',message:'Opening Chrome minimized',current:null,until:null,
       keyRejected:false,loginIssue:false,releasePending:false,releaseRecovered:false,automatic:action==='auto'});
     db.write('run-'+id,run);
@@ -357,7 +375,7 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
     job.on('message',message=>{
       if(child!==job) return;
       if(message?.type==='analysis-key') {
-        job.send({type:'analysis-key',key:canAnalyze && !stopping?config.key:null});
+        job.send({type:'analysis-key',key:canAnalyze && !stopping?runGeminiKey:null});
         return;
       }
       try {
@@ -398,19 +416,31 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
         if(latest.state==='paused' && !latest.keyRejected && !monitor.blocked)
           updateMonitor({problem:latest.message});
         if(latest.state==='complete') {
-          if(!latest.orders.length && !latest.restart) db.discardEmptyCheck(id);
+          let waiting=null;
+          if(!latest.orders.length && !latest.restart && latest.scanned) {
+            const {created,finished,automatic,scan}=latest;
+            if(holdMessage && scan?.pending) {
+              const label=scan.pending===1?'1 order':scan.pending+' orders';
+              waiting=label+' awaiting analysis. '+holdMessage;
+            }
+            updateMonitor({emptyCheck:{id,created,finished,automatic,scan,state:'complete',orders:[],
+              analysisWaiting:!!waiting,
+              message:waiting || (scan?.total ? 'Queue checked. No new orders to analyze.' : 'Queue checked. No active SearchFix orders.')}});
+            db.discardEmptyCheck(id);
+          }
           else {
             index();
             db.write('completed-rows',[...summaries].filter(([,run])=>run.state==='complete'));
           }
-          updateMonitor({problem:null});
+          updateMonitor({problem:waiting});
         }
       } catch {lastError='Could not update SearchFix history. Check local storage.';}
       schedule();
       broadcast();
     });
     job.send({folder:path.join(folder,account),secret:key,settings:{username,password,queueUrl,browser},
-      config:{rpm,tpm,rpd},known,canAnalyze,holdMessage,id,refreshPath,reportPath});
+      config:{rpm,tpm,rpd},
+      known,canAnalyze,holdMessage,id,refreshPath,reportPath});
     broadcast();
     return state(id);
   }
@@ -434,7 +464,7 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
         const result=db.read(name);
         const edits=reviews.get(identity(row));
         if(!result && row.ready) throw Error('The saved assessment could not be found.');
-        return {...result,reviews:edits,checks:db.read('checks-'+digest(identity(row)),[])};
+        return {...result,modelStages:result?.modelStages||row.modelStages,reviews:edits,checks:db.read('checks-'+digest(identity(row)),[])};
       }
       const captured=db.read(commentKey(row));
       if(captured?.comments.length || (captured && !captured.incomplete)) return captured;

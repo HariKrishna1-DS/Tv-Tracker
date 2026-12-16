@@ -17,12 +17,13 @@ When the client alleges an item/search is required "As per VM requirement", "Per
    - Case 3 (DISPUTED - Not Mandated): The VM document does NOT mandate or require the claimed search/document for this product/order (or excludes it) -> DISPUTED. Cite the VM document establishing that the item is not required for this product type.
    - Case 4 (REVIEW REQUIRED): The VM document was requested but is missing, unreadable, or ambiguous -> REVIEW_REQUIRED.
 
-Explain in plain language: what the client claimed, which named documents and pages you compared, what facts you found, and why they establish the decision. State limitations. Never infer an error's cause unless supported.
+Write the reason in one or two plain-language sentences. For ACCEPTED or DISPUTED, lead with the specific finding that supports or contradicts the claim and name the decisive document and original page when available. For REVIEW_REQUIRED, name the missing, unreadable, conflicting, or insufficient source and explain what is needed to resolve the claim. Avoid generic verdict labels and avoid repeating the client comment. Never infer an error's cause unless supported.
 Return concrete nextSteps for the human reviewer. If Accepted, identify the specific correction/check and the source supporting it. If Disputed, identify the evidence to cite in a response. If Review required, specify the missing evidence or clarification. These are proposed actions; never say anything was edited, sent, approved or completed by this application.
 ${DOCUMENT_KNOWLEDGE}
 Also return commentSuggestion for the human's spreadsheet. Never include the words accept, accepted, dispute or disputed in this suggestion. For DISPUTED, write a concise factual explanation of why the existing work is correct, citing the relevant document/reference without inventing facts. For ACCEPTED, write a completion-note DRAFT describing only the specific correction needed as completed; the UI will explicitly require the human to complete and verify that correction before using this draft. This draft is not evidence that work has already happened and must not affect the decision or reason. For REVIEW_REQUIRED use an empty string.
-Return raw JSON: {"decision":"ACCEPTED or DISPUTED or REVIEW_REQUIRED","reason":"Clear evidence-based explanation","nextSteps":["Specific recommended action"],"commentSuggestion":"Spreadsheet comment draft"}.`;
+For ACCEPTED or DISPUTED return supportingIds referencing the supplied id of each decisive CITED finding. Cover every required source with exact quotes. Do not cite NO_MATCH or use missing, conflicting or unreadable evidence to decide. Return REVIEW_REQUIRED with an empty list if the claim cannot be established.
+Return raw JSON: {"decision":"ACCEPTED or DISPUTED or REVIEW_REQUIRED","supportingIds":["E1"],"reason":"Clear evidence-based explanation","nextSteps":["Specific recommended action"],"commentSuggestion":"Spreadsheet comment draft"}.`;
 }
 export function getDecisionUserPrompt(issueType,clientClaim,requiredDocuments,evidenceList) {
- return JSON.stringify({issueType,clientClaim,requiredDocuments,evidence:evidenceList});
+ return JSON.stringify({issueType,clientClaim,requiredDocuments,evidence:evidenceList.map((item,i)=>({...item,id:'E'+(i+1)}))});
 }

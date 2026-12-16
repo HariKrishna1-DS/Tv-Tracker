@@ -64,6 +64,7 @@
 .sf-monitor b {color:var(--ink);margin-left:4px}
 .sf .sf-more {margin:12px 18px}
 dialog.sf-modal {width:min(645px,92vw);overflow:auto;max-height:88vh}
+dialog.sf-key-settings {width:min(500px,92vw)}
 .sf-body {display:grid;gap:14px;padding:20px 24px 24px;color:var(--ink);overflow-wrap:anywhere;overflow:auto}
 .sf-body label {display:grid;gap:6px;font-size:13px;font-weight:600}
 .sf-body input {min-width:0;width:100%;box-sizing:border-box}
@@ -105,6 +106,13 @@ dialog.sf-modal {width:min(645px,92vw);overflow:auto;max-height:88vh}
 .sf-key {position:relative}
 .sf-key input {padding-right:44px}
 .sf-key button {display:grid;place-items:center;border:none;background:none;color:var(--muted);position:absolute;right:0;top:0;height:100%;width:40px;cursor:pointer}
+.sf-verdict {justify-content:flex-start;gap:10px}
+.sf-reason {display:grid;gap:5px}
+.sf-reason p {white-space:pre-wrap}
+.sf-supporting {border-top:1px solid var(--line);padding-top:12px}
+.sf-supporting summary {cursor:pointer;font-size:13px;color:var(--muted)}
+.sf-supporting-body {display:grid;gap:12px;padding-top:12px}
+.sf-supporting-body > button {justify-self:start}
 dialog.sf-trigger {width:min(480px,92vw)}
 .sf-progress .sf-actions {margin-top:12px}
 .sf-history select {max-width:260px}

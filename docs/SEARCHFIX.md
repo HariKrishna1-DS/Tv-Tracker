@@ -1,66 +1,89 @@
-# SearchFix in Tv Tracker
+# SearchFix user guide
 
-## Start a review
+SearchFix checks the active TitleVision queue, captures order comments, and analyzes each outstanding SearchFix order. Use the order details to review the result and use the export controls to save a local report.
 
-1. Quit any older copy with **Workspace → Quit Tv Tracker**, including the tray app. Extract the preview to a separate folder and launch **Tv Tracker.exe**. Use the same Windows user and TitleVision login to see your existing history.
-2. In **Connections & settings**, save the TitleVision login and select All Active and Available Tasks (qid 23656). Chrome is preferred. The automation uses an isolated session.
-3. Open **SearchFix → Add Gemini key**. **Get Gemini API key** opens [Google AI Studio](https://aistudio.google.com/api-keys). Save the complete key once. A blank replacement field keeps the existing key. The app never displays the stored key. If Gemini rejects it, check project access or save a replacement, then choose **Resume**.
-4. **Auto trigger** can run a check at launch and again after each run ends. Choose 1 to 1,440 minutes. The default interval is 15 minutes. Turning off automatic checks also disables startup checks. Use **Check now** without a key, or **Start analysis** with a key. The app must be open or running in the tray to check. A full exit stops the timer.
-5. SearchFix opens a separate Chrome window minimized for manual and scheduled checks. Leave it open while SearchFix works. If TitleVision prompts for sign-in, restore the SearchFix Chrome window from the taskbar. The app processes one order at a time. **Pause** suspends automatic checks until you resume, start a new check, or re-enable the trigger.
-6. The sidebar counts new orders until you view SearchFix. The latest check shows the total and new counts. **All orders** searches the local history across runs. Select a run to inspect its original queue. The table displays the TitleVision arrival value as supplied. When missing, **First seen** uses the earliest local scan time in IST, approximated by the run start for older records. Orders that leave the queue between scans cannot be counted.
-7. Later scans skip completed public order IDs, including Needs review, even after restart. Unfinished orders still in the queue can continue. Use **Resume** for a specific interrupted list. A row without a verified overview link is flagged for review. The app never follows a task claim link.
-8. Open a completed order to check the comment, reasoning, evidence and suggested draft. Verify before acting. SearchFix does not post decisions or comments. If the Typed Report is missing from attachments, SearchFix checks Tasks and the Typing Module, looks for Preview Output and can read loaded report text if the download fails. An unavailable report requires review. Typing Assistant text is a separate source.
+## 1. Open the preview and set up your connections
 
-## Read order comments
+1. Close the previous TV Tracker with **Workspace → Quit Tv Tracker** or **Quit** from its system-tray menu. Open the new portable preview. Use the same Windows account and TitleVision login to see your saved history and queue.
+2. Open **Workspace → Connections & settings**. Save your TitleVision sign-in and use your team's **All Active and Available Tasks** queue. Chrome is the preferred browser for the background check.
+3. Open **SearchFix → Add Gemini key** or **Gemini settings**. **Get Gemini API key** opens [Google AI Studio](https://aistudio.google.com/api-keys).
+4. Paste a key from an approved project and click **Save key**. To replace it, paste the new key in the same field and save it. Both Gemini models use the last key you saved. **Remove key** leaves the queue and history available for browsing.
 
-During a queue check, SearchFix reads the visible TitleVision comments for each order with a verified overview link, including orders with a saved assessment. Click the **Comments** column to open the captured text, authors and TitleVision timestamps. SearchFix saves comments locally in the encrypted account history. Reading and displaying them uses zero Gemini requests.
+Analysis sends recent comments, filenames, and selected document content to Google. Use a project approved for your order data. The stored key stays masked, and the show button applies to the value you are currently entering.
 
-For older results, the previous assessment's chosen comment is available when it was saved. A successful check of the active order or a restart through its saved link captures the visible thread. System rows already visible in TitleVision are included in the thread.
+## 2. Check and analyze the queue
 
-## Run a fresh analysis
+- **Start analysis** refreshes TitleVision and processes active orders without a saved assessment, including orders already marked **Queued**. It can also retry an eligible active **Needs review** order once.
+- **Check now** appears when there is no saved key. It refreshes the queue and captures comments so the orders are available for analysis after you save a key.
+- **Auto trigger** lets you choose an interval. With automatic checks on, SearchFix checks at startup and schedules another check after each run finishes. Keep TV Tracker open or running in the system tray. SearchFix opens its Chrome window minimized.
+- **Pause** stops the run at a safe point. **Resume** picks up the unfinished orders in that run and reuses matching completed steps. If the main view has moved to a newer scan, find the paused run under **Run history**.
+- When an active order is waiting and automatic checks are on, saving a replacement key schedules a fresh check. With automatic checks off, use **Start analysis** when you are ready.
 
-**Start analysis** and automatic checks skip saved results. Opening a row only displays its saved assessment. The **Saved** timestamp shows when the assessment finished, separately from the order's arrival time.
+The latest check shows how many active orders were found and how many were seen for the first time. **0 new** means the orders were already known. A known order can still be **Queued** and waiting for analysis.
 
-- For a single order, open its row and choose **Restart analysis**, or use the circular arrow at the right of the row. Confirm **Restart 1 order**. This works for any completed status with a verified order link, including older runs.
-- For a group, filter **All orders** by status or search text, or select a run. Choose **Restart analysis** beside **Start analysis**, select **Saved results**, check the count, and confirm. This includes all matching saved orders with links, even beyond the rows currently displayed. SearchFix signs in and opens those orders directly without refreshing the queue.
-- To rescan TitleVision, choose **Restart analysis** and **All active orders**. This analyzes every active SearchFix order once, including previously checked orders. Table filters apply only to **Saved results**.
+## 3. Read the table and review the result
 
-Restarts read current online evidence and request fresh Gemini answers. They use your existing request limits. If paused, choose **Resume** to keep completed work from that run. Earlier assessments remain in **Run history**. A restart cannot grant access to blocked documents and does not reuse a manually selected file.
+| Status | What it means |
+| --- | --- |
+| Queued | SearchFix has recorded the order and is waiting to analyze it. |
+| Analyzing | The current run is working on the order. |
+| Accepted | The assessment supports the requested change or reported issue, or the saved manual review accepted it. |
+| Disputed | The assessment disputes the reported issue, or the saved manual review disputed it. |
+| Needs review | Someone needs to check the available information before deciding. Open the assessment for the reason. |
+| Ignored | The selected comment was classified as internal or otherwise outside the analysis scope. |
 
-## Recheck an incomplete assessment
+- **Active in TitleVision** is based on the last successful queue check. **Not in last queue check** marks saved orders that were absent from that scan.
+- **Today**, **Yesterday**, and **Choose date** filter by **First seen** in India Standard Time. **Arrival** shows the timestamp supplied by TitleVision. Use **All dates** to search older saved orders.
+- Click a completed **order number** to see the verdict and its reason. Open **Supporting details** for issue-by-issue findings, citations, model history, and any suggested wording. Click **Comments** for the captured thread with authors and timestamps.
+- Click **Edit status** to save an **Accepted** or **Disputed** manual review and an optional note. The review applies to that assessment. A later restart can produce a fresh status, and earlier reviews remain in history.
+- Verify the evidence before using a result or copying a suggested comment. Review decisions are stored locally. Posting a comment or updating an order in TitleVision is a separate manual action.
 
-Open the latest **Needs review** result in **All orders**. **Recheck this order** reads only that saved order again. It retains the previous assessment under **Run history** and reuses matching cached analysis steps. Normal automatic scans continue to skip completed order IDs.
+## 4. Recheck or restart an order
 
-SearchFix reads the order's primary Attachment Manager list even when Chrome has not laid out the background table. It verifies file links, chooses relevant sources and prefers a matching attached Typed Report. If unavailable it looks for the report through Tasks and the Typing Module. It does not click task actions, claim orders or use an access-denied page as evidence.
+- For a latest **Needs review** result, open the order and choose **Recheck this order**. A recheck can reuse matching cached steps.
+- If a Typed Report is missing or access is refused, choose **Recheck with local Typed Report** when shown. Select the matching PDF, DOCX, or DOC and confirm the order number. Use a file approved for Gemini. A paused local-file recheck requires selecting the file again.
+- For a fresh assessment of one order, use the circular arrow at the end of its row or **Restart analysis** inside its details.
+- For several orders, use the main **Restart analysis** button and choose **All active orders** or **Saved results**. The latter applies to the results matching your current view and filters. Restart reads current evidence and requests fresh analysis. The earlier assessment stays in **Run history**.
 
-If TitleVision refuses access, choose **Recheck with local Typed Report** on the affected result or request access from the TitleVision administrator. For a local report, select the matching PDF, DOCX or DOC and confirm the order number. Use only a report approved for Gemini. SearchFix reads this file for one order without changing it or posting it to TitleVision. The report path is not saved. If you pause and resume this recheck, select the file again.
+SearchFix checks attachments before trying to retrieve a missing Typed Report through the Typing Module. If it opens Typing Assistant, it uses **Save and Close** on the unchanged form to release the lock. If SearchFix reports an unconfirmed release, use **Retry Save and Close** as offered, or verify release in TitleVision before choosing **I verified release**.
 
-When an essential source cannot be replaced by evidence in a bundle, the affected issue is marked for review before file analysis. Separate issues with adequate sources continue. The comment analysis step may still use Gemini.
+## 5. Export the data you see
 
-## Typing Assistant
+1. Choose the order view or run, then apply any search or status filters.
+2. Select **Excel (.xlsx)**, **Word (.docx)**, or **Text (.txt)**.
+3. Click **Export (N)**. The number includes every matching order, even beyond **Show more**.
 
-SearchFix looks for a text attachment before opening Typing Assistant. When it opens TA in a background tab, it checks the order and form, reads the content and uses **Save and Close**. It closes the tab after TitleVision confirms the save and requests closure, even when the form is empty or a pause was requested. Do not type in the automation window or manually close a TA tab.
+| Table | Contents |
+| --- | --- |
+| Summary | Selection total and counts by first-seen date in IST. |
+| Orders | One row per order with first-seen and arrival times, location, queue presence, status, issue types, and the reason or review note. |
+| Findings | Counts of accepted, disputed, and needs-review orders by issue type. An order counts once per issue type. |
 
-If the form changes, the page cannot be verified or the site fails to close it, the run pauses. Use **Retry Save and Close** for a verified unchanged form, or restore the SearchFix Chrome window to inspect the form yourself. If necessary, verify release in TitleVision with your team before using **I verified release**. Closing a tab alone cannot establish that the server released the lock.
+Excel puts the tables on separate sheets. Word and text put the same tables in a single report. Full comment threads, evidence, and review history are available in the app. Exporting uses the saved local data.
 
-## Quota and data handling
+## 6. Understand Gemini and recover a paused run
 
-- [Gemini 3.5 Flash-Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite) is the only model. The app sends recent comments with authors, filenames, selected document text or PDF pages, and findings directly to Google. The extension's hosted server is not used.
-- [Google's terms](https://ai.google.dev/gemini-api/terms) prohibit submitting confidential, personal or sensitive information to unpaid services. Use synthetic or approved non-sensitive data for free-tier tests. For real title documents, obtain an approved project and data-handling arrangement first. This feature does not redact documents.
-- Queue discovery and local search make no Gemini calls. Rate controls run automatically. Defaults are local settings of 5 RPM, 150,000 input TPM and 100 RPD. The app normally uses 80% of those numbers, with a minimum of one. Confirm the actual [Google AI Studio limits](https://aistudio.google.com/rate-limit) for your project. Local usage is shared across SearchFix logins in this Windows profile. It cannot see other computers or other applications. A local budget cannot guarantee free service or prevent all provider throttling.
-- Each request reserves capacity before sending. Text is budgeted conservatively by UTF-8 size. PDF requests use a token count with headroom. Count calls and retries also consume local request slots. Minute limits wait automatically. Persistent throttling, key errors and the daily limit pause the run. Resume after resolving the issue or after [midnight Pacific time](https://ai.google.dev/gemini-api/docs/rate-limits) for the daily reset.
-- Completed assessments and successful model steps are saved locally. Identical requests for the same order can reuse a saved response. Closing to tray leaves the worker running. For a full exit use Pause, wait for TA cleanup, then quit. The app cannot analyze while fully closed.
-- Windows protects the encryption key. Account-specific data, model responses, settings and run records are stored under the SearchFix folder in the DataTrace Studio Windows profile. Source documents are processed in memory. Results can contain personal data including excerpts. The existing tracker backup does not include the separate SearchFix store. Removing an API key leaves history intact.
+SearchFix uses Gemini 3.5 Flash-Lite for comments, documents, and verdicts. If the model is unavailable after retries, the run pauses. **Resume** reuses matching completed Flash-Lite steps. Older completed assessments and their original model records remain in history.
 
-## Implementation and tests
+| What you see | What to do |
+| --- | --- |
+| Orders awaiting analysis | Read the reason in the progress banner. Save a usable key if requested, or continue after the quota hold ends. |
+| Waiting for Gemini quota | A daily local allowance or a Google project limit can pause analysis. Daily quotas reset at midnight Pacific time. Check your [Gemini project limits](https://aistudio.google.com/rate-limit) for the current project. |
+| Gemini key or access error | Check the key and its Google Cloud project access, or save a valid replacement, then use **Start analysis** or **Resume**. |
+| TitleVision sign-in problem | Check your saved TitleVision settings. Restore the SearchFix Chrome window if a sign-in prompt needs your input. |
+| Gemini service or connection interruption | Once service or connectivity is restored, use **Resume** to continue the saved work. |
 
-The SearchFix source under `desktop/extractor/searchfix` adapts the supplied AI-SearchFix extension readers, prompts, issue taxonomy, evidence selection and decision rules. A dedicated child process uses Puppeteer and a private browser session. The desktop IPC entry point is `desktop/searchfix.cjs`. The dashboard is `gsheet_dashboard/frontend/src/SearchFix.jsx`. The integration leaves the Python engine, existing queue extractor, saved captures, SLA classifications, report calculations and Sheets sync code unchanged.
+SearchFix records local usage separately for each saved key. This update starts fresh local counters because the older shared counter did not identify the key. Google enforces Gemini limits at the project level, so two keys attached to the same project share its Google quota. [Google’s Gemini rate limits](https://aistudio.google.com/docs/rate-limits)
 
-Use the repository desktop build script for packaging. The following additional checks use synthetic fixtures.
+## 7. Test the updated preview
 
-- `npm --prefix desktop test` checks storage, worker resume, rate limits, the model boundary and evidence handling.
-- `node --test desktop/searchfix-browser.cjs` checks portal sign-in, pagination, safe links, TA submission and changed forms in a browser with intercepted requests.
-- The desktop Playwright configuration includes `searchfix.spec.js`.
-- With DESKTOP_EXE pointing to the local packaged executable, `node desktop/searchfix-smoke.cjs` checks encrypted settings, automatic minimized Chrome startup after a full restart and a safe pause before portal navigation.
+1. Open the preview using your existing Windows and TitleVision profile. Open **Gemini settings** and confirm the key controls appear before the collapsed model details.
+2. Find an active **Queued** order. Click **Start analysis**, or open its paused run and click **Resume**. Verify the status changes to **Analyzing** and then to a saved result, or that the banner explains any hold.
+3. Open the result and check **Reason**. For a new run, **Supporting details → Gemini models used** shows Gemini 3.5 Flash-Lite for each model stage it completed.
+4. Apply a filter and export. Compare **Export (N)** with the **Selection total** and count the rows in **Orders**. Check the status and reason on a reviewed order and the counts in **Findings**.
 
-Before deploying, test on an approved non-sensitive order with the actual account and key. Confirm the live sign-in redirect, queue page count, TA release, returned citations, and the project's quota usage. TitleVision markup, model accuracy and live permissions cannot be validated by the synthetic tests.
+## Local history and support
+
+SearchFix stores settings, saved responses, and run history encrypted in the DataTrace Studio profile for the current Windows user. Use the same TitleVision login when switching previews. Closing to the tray keeps scheduled checks available. A full quit stops them. The tracker backup feature has a separate scope from the SearchFix vault.
+
+The preview is tested with simulated TitleVision and Gemini responses. Live access, quota availability, and the accuracy of individual verdicts should be checked with an approved order.

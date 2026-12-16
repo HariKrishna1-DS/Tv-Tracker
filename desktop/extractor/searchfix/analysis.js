@@ -1,7 +1,7 @@
 import {issueClassificationService} from './services/issueClassification.service.js';
 import {documentSelectionService} from './services/documentSelection.service.js';
 import {documentAnalysisService} from './services/documentAnalysis.service.js';
-import {missingEvidenceTypes,isBundle} from './services/evidenceCoverage.service.js';
+import {describeDocumentTypes,missingEvidenceTypes,isBundle} from './services/evidenceCoverage.service.js';
 import {attachmentFormat} from './services/documentSources.service.js';
 import {decisionEngine} from './services/decision.service.js';
 import {suggestedComment} from './core.js';
@@ -32,7 +32,7 @@ export async function analyze(portal,task,progress,check) {
     try {
       if(!file.inlineText) file.format=attachmentFormat(file);
       valid.push(file);
-    } catch {failed.push(file.fileName);}
+    } catch {failed.push(file.fileName+' could not be read as a PDF or Word document');}
   }
   await portal.unchanged();
   const findings=[];
@@ -48,7 +48,7 @@ export async function analyze(portal,task,progress,check) {
     if(unavailable.length) {
       incomplete=true;
       findings.push({...issue,evidence:[],decision:'REVIEW_REQUIRED',
-        reason:'Required source unavailable · '+unavailable.join(', ')+'. File analysis skipped for this issue.'});
+        reason:'Could not obtain the required evidence for this claim · '+describeDocumentTypes(unavailable)+'.'});
       continue;
     }
     const evidence=await documentAnalysisService.analyzeDocumentsForIssue(issue,valid);
@@ -57,13 +57,13 @@ export async function analyze(portal,task,progress,check) {
     if (evidence.some(item=>item.field==='documentAnalysisStatus')) incomplete=true;
     if (missing.length) incomplete=true;
     const verdict=missing.length
-      ? {decision:'REVIEW_REQUIRED',reason:'Missing evidence · '+missing.join(', ')}
+      ? {decision:'REVIEW_REQUIRED',reason:'The evidence supplied did not verify these required sources · '+describeDocumentTypes(missing)+'.'}
       : await decisionEngine.evaluateIssueDecision(issue,evidence);
     findings.push({...issue,...verdict,evidence});
   }
   await portal.unchanged();
   const status=incomplete?'REVIEW_REQUIRED':decisionEngine.calculateOverallDecision(findings);
-  const result={...base,status,issues:findings,reason:failed.length?'Could not verify · '+failed.join(', '):findings.find(i=>i.decision===status)?.reason,
+  const result={...base,status,issues:findings,reason:failed.length?'Could not verify the required evidence · '+failed.join(' · '):findings.find(i=>i.decision===status)?.reason,
     documents:[...valid.map(f=>({name:f.fileName,type:f.fileType})),...failed.map(name=>({name,type:'Unavailable'}))]};
   return {...result,suggestion:suggestedComment(result)};
 }

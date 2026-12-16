@@ -21,8 +21,10 @@ test('SearchFix saves settings, lists the active order and restores history acro
       if(action==='seen'){badge={unread:0};listener?.(badge);return badge;}
       if(action==='watch')data.watch=input;
       if(action==='get-key')window.keyPageRequested=true;
-      if(action==='save') data.hasKey=!!input.key;
+      if(action==='save')data.hasKey=input.clear?false:!!input.key||data.hasKey;
       if(action==='start'){
+        window.starts=(window.starts||0)+1;
+        current.state='running';current.current=3;
         data.lastCheck={at:current.created,total:7,added:6,skipped:1};
         data.history=[...orders.map((o,index)=>({...o,runId:'1',index})),{...orders[0],orderNumber:'OLD-987',runId:'2',index:0}];
         data.active=current.id;data.current=current;data.runs=[{id:'1',created:current.created,count:6}];
@@ -35,8 +37,11 @@ test('SearchFix saves settings, lists the active order and restores history acro
       if(action==='details'){
         const issues=[{claim:'Check deed',issueType:'MISSING_DEED',decision:'ACCEPTED',evidence:[{document:'Search package.pdf',page:7,finding:'Instrument found.'}]}];
         if(input.index===2) issues.push({claim:'Check the report comment',issueType:'REPORT_COMMENT_DISCREPANCY',
-          decision:'REVIEW_REQUIRED',reason:'Missing Typed Report'});
-        return {reason:input.id==='2'?'A previous assessment':input.index===2?'Typed Report · TitleVision denied access to the Typing Module (HTTP 403).':'The cited instrument needs review.',
+          decision:'REVIEW_REQUIRED',reason:'Missing Typed Report',evidence:[{document:'Typed Report',field:'documentAnalysisStatus',
+            finding:'TitleVision denied access to the Typing Module (HTTP 403).'}]});
+        const reasons=['Page 7 of Search package.pdf shows the recorded deed was omitted.',
+          'Page 7 of Search package.pdf confirms the deed is present.','The supplied evidence could not be processed.'];
+        return {reason:input.id==='2'?'A previous assessment':reasons[input.index],
           status:orders[input.index].status,issues};
       }
       if(action==='pause'){data.active=null;current.state='paused';current.current=null;current.message='Paused';}
@@ -58,6 +63,8 @@ test('SearchFix saves settings, lists the active order and restores history acro
   await expect(page.getByRole('switch',{name:'Headless'})).toHaveCount(0);
   await expect(page.getByText('Chrome starts minimized',{exact:true})).toBeVisible();
   await button('Add Gemini key').click();
+  await expect(button('Save key')).toBeDisabled();
+  await expect(page.getByText(/Gemini 3.5 Flash-Lite handles text and documents/)).toBeVisible();
   await expect(page.getByText('Project limits')).toHaveCount(0);
   const getKey=page.getByRole('link',{name:'Get Gemini API key'});
   await expect(getKey).toHaveAttribute('href','https://aistudio.google.com/api-keys');
@@ -65,8 +72,14 @@ test('SearchFix saves settings, lists the active order and restores history acro
   expect(await page.evaluate(()=>window.keyPageRequested)).toBe(true);
   await page.screenshot({path:'../../desktop/test-output/searchfix-settings.png'});
   await page.getByLabel('Gemini API key').fill('synthetic-key-for-test-only');
-  await button('Save settings').click();
+  await button('Save key').click();
+  await button('Gemini settings').click();
+  await expect(page.getByLabel('Gemini API key')).toHaveAttribute('placeholder',/Saved/);
+  await page.keyboard.press('Escape');
+  await page.getByLabel('Filter SearchFix orders').selectOption('yesterday');
   await button('Start analysis').click();
+  await expect(page.getByLabel('Filter SearchFix orders')).toHaveValue('today');
+  await expect(button('Start analysis')).toHaveCount(0);
   await expect(page.getByText('3 of 6 processed')).toBeVisible();
   await expect(page.locator('.sf-now')).toContainText('DEMO-1045');
   await page.screenshot({path:'../../desktop/test-output/searchfix-preview.png'});
@@ -80,7 +93,13 @@ test('SearchFix saves settings, lists the active order and restores history acro
   await page.keyboard.press('Escape');
   await page.getByRole('searchbox',{name:'Search orders'}).fill('');
   await button('DEMO-1042').click();
+  await expect(page.locator('.sf-reason')).toContainText('Page 7 of Search package.pdf shows the recorded deed was omitted.');
+  await expect(page.getByText('Search package.pdf · Page 7',{exact:true})).toBeHidden();
+  await page.getByText('Supporting details',{exact:true}).click();
   await expect(page.getByRole('dialog')).toContainText('Search package.pdf · Page 7');
+  await page.keyboard.press('Escape');
+  await button('DEMO-1043').click();
+  await expect(page.locator('.sf-reason')).toContainText('Page 7 of Search package.pdf confirms the deed is present.');
   await page.keyboard.press('Escape');
   await button('SLA Status').click();
   await button('SearchFix').click();
@@ -89,7 +108,14 @@ test('SearchFix saves settings, lists the active order and restores history acro
   await button('Pause').click();
   await button('Resume').click();
   await button('Pause').click();
+  await button('Start analysis').click();
+  await expect(page.locator('.sf-now')).toContainText('DEMO-1045');
+  expect(await page.evaluate(()=>window.starts)).toBe(2);
+  await button('Pause').click();
   await button('DEMO-1044').click();
+  await expect(page.locator('.sf-reason')).toHaveText(/Could not verify Typed Report.*HTTP 403/);
+  await expect(button('Recheck with local Typed Report')).toBeHidden();
+  await page.getByText('Supporting details',{exact:true}).click();
   await expect(page.getByRole('dialog').getByLabel('Claim outcomes')).toHaveText('1 accepted · 1 needs review');
   await expect(button('Recheck with local Typed Report')).toBeVisible();
   await button('Recheck this order').click();
@@ -184,7 +210,7 @@ test('manual restart separates old results, filtered saved orders and the live q
   expect(await page.locator('.sf').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
 });
 
-test('SearchFix uses first seen IST for filters, reviews, findings and saved exports',async({page})=>{
+test('SearchFix shows the full active queue and keeps first seen IST filters, reviews, findings and exports',async({page})=>{
   const fixture=workspaceFixture(3);
   await page.route('**/api/**',route=>route.fulfill({json:fixture.response(new URL(route.request().url()).pathname)}));
   await page.addInitScript(()=>{
@@ -193,18 +219,34 @@ test('SearchFix uses first seen IST for filters, reviews, findings and saved exp
       {orderNumber:'TODAY-OLD',arrivalTime:'12/15/2026 6:00 AM',presence:'absent'},
       {orderNumber:'YESTERDAY-ACTIVE',arrivalTime:'12/14/2026 5:50 PM',presence:'active'},
       {orderNumber:'TODAY-ACTIVE',arrivalTime:'12/08/2026 4:30 PM',presence:'active'},
-      {orderNumber:'HISTORY-ONLY',arrivalTime:'12/07/2026 2:00 PM',presence:'absent'},
+      {orderNumber:'HISTORY-ONLY',arrivalTime:'12/07/2026 2:00 PM',presence:'active'},
       {orderNumber:'FIRST-SEEN-ONLY'}
     ].map((row,index)=>({...row,firstSeen:firstSeen-(index===1?1:index===3?8:0)*86400000,index,id:String(index),
       runId:'1',ready:true,linked:true,status:'ACCEPTED',categories:['MISSING_DEED','MISSING_DEED']}));
-    const data={connected:true,hasKey:true,today:'2026-12-15',trend:[],runs:[],history};
+    const lastCheck={at:firstSeen+60000,total:3,added:0,skipped:3};
+    const data={connected:true,hasKey:true,today:'2026-12-15',trend:[],runs:[],history,lastQueueAt:lastCheck.at,lastCheck};
     window.desktop={onCommand:()=>()=>{},getSettings:async()=>({}),
+      onSearchFix:fn=>{
+        window.nextQueue=()=>{
+          const order=history[3];
+          order.presence='absent';
+          const seen=firstSeen+120000;
+          history.push({id:'5',index:5,runId:'2',orderNumber:'NEW-ORDER',firstSeen:seen,presence:'active',status:'QUEUED'});
+          data.lastQueueAt=seen;
+          data.lastCheck={at:seen,total:3,added:1,skipped:2,pending:1};
+          data.current={id:'2',created:seen,finished:seen,state:'complete',orders:[],analysisWaiting:true,scan:data.lastCheck,
+            message:'1 order awaiting analysis. Waiting for Gemini quota.'};
+          fn({unread:1});
+        };
+        return ()=>{};
+      },
       searchFix:async (action,input)=>{
         if(action==='badge'||action==='seen') return {unread:0};
         const order=history[input.index];
         if(action==='review') Object.assign(order,{analysisStatus:'ACCEPTED',status:input.status,reviewCount:1,
           review:{status:input.status,at:firstSeen,reason:input.reason}});
-        if(action==='details') return {status:'ACCEPTED',reason:'Original finding',checks:[order.firstSeen],
+        if(action==='details') return {status:'ACCEPTED',reason:'Original finding <verified> & saved',checks:[order.firstSeen],
+          modelStages:[{stage:'Verdict',model:'gemini-3.6-flash',cached:false}],
           reviews:order.review?[order.review]:[],issues:[{issueType:'MISSING_DEED',claim:'Check deed',decision:'ACCEPTED'}]};
         if(action==='comments') return {captured:firstSeen,comments:[{author:'Client',text:'=SUM(1,2) <test> & evidence'},
           {author:'Client',text:'Extended comment '+ 'a'.repeat(34000)+' end of comment'}]};
@@ -214,8 +256,13 @@ test('SearchFix uses first seen IST for filters, reviews, findings and saved exp
   await page.goto('/');
   await page.getByRole('button',{name:'SearchFix',exact:true}).click();
   const rows=page.getByRole('table',{name:'SearchFix orders'}).locator('tbody tr');
-  const filter=page.getByLabel('Filter by first seen date');
-  await expect(filter).toHaveValue('today');
+  const filter=page.getByLabel('Filter SearchFix orders');
+  await expect(filter).toHaveValue('queue');
+  await expect(page.getByRole('heading',{name:'Active orders (3)'})).toBeVisible();
+  await expect(rows).toHaveCount(3);
+  await expect(rows.last()).toContainText('HISTORY-ONLY');
+  await expect(rows.last()).toContainText('Active in TitleVision');
+  await filter.selectOption('today');
   await expect(rows).toHaveCount(3);
   await expect(rows.first()).toContainText('TODAY-ACTIVE');
   await expect(rows.first()).toContainText('Active in TitleVision');
@@ -239,9 +286,15 @@ test('SearchFix uses first seen IST for filters, reviews, findings and saved exp
   await expect(page.locator('.sf-disputed strong')).toHaveText('1');
   await expect(findings).toHaveText(['Missing deed','1','0','1','0']);
   await page.getByRole('button',{name:'HISTORY-ONLY',exact:true}).click();
+  await expect(page.locator('.sf-reason')).toContainText('Verified locally');
+  await page.getByText('Supporting details',{exact:true}).click();
   await expect(page.getByRole('dialog')).toContainText('Original analysis · Accepted');
   await expect(page.getByRole('dialog')).toContainText('Verified locally');
+  await page.getByText('Gemini models used').click();
+  await expect(page.getByText('Verdict · gemini-3.6-flash')).toBeVisible();
   await page.keyboard.press('Escape');
+  // Simulate the portable engine losing access to assets after the view loaded.
+  await page.route('**/assets/**',route=>route.abort());
   for(const ext of ['txt','docx','xlsx']) {
     await page.getByLabel('Export format').selectOption(ext);
     const pending=page.waitForEvent('download',{timeout:8000});
@@ -252,17 +305,28 @@ test('SearchFix uses first seen IST for filters, reviews, findings and saved exp
     if(ext==='xlsx') {
       const book=read(bytes,{type:'buffer'});
       const sheet=name=>utils.sheet_to_json(book.Sheets[name],{header:1});
+      expect(book.SheetNames).toEqual(['Summary','Orders','Findings']);
+      expect(sheet('Summary').slice(1)).toEqual([
+        ['Selection total',1,0,1,0,0,0,0],['2026-12-07',1,0,1,0,0,0,0]]);
       expect(sheet('Orders')).toHaveLength(2);
-      expect(sheet('Orders')[1]).toEqual(expect.arrayContaining(['HISTORY-ONLY','Disputed','Verified locally','Accepted','Original finding']));
+      expect(sheet('Orders')[1]).toEqual(expect.arrayContaining(['HISTORY-ONLY','Disputed','Active in TitleVision']));
+      expect(sheet('Orders')[1][7]).toContain('Review note · Verified locally');
+      expect(sheet('Orders')[1][7]).toContain('Original analysis · Accepted · Original finding <verified> & saved');
       expect(sheet('Findings')[1]).toEqual(['Missing deed',1,0,1,0]);
-      expect(book.Sheets.Comments.E2.t).toBe('s');
-      expect(book.Sheets.Comments.E2.f).toBeUndefined();
-      expect(sheet('Comments').slice(2).map(row=>row[4]).join('')).toBe('Extended comment '+ 'a'.repeat(34000)+' end of comment');
+      expect(book.Sheets.Orders.H2.t).toBe('s');
+      expect(book.Sheets.Orders.H2.f).toBeUndefined();
     } else {
       const text=ext==='txt'?bytes.toString('utf8'):Buffer.from(CFB.find(CFB.read(bytes,{type:'buffer'}),'/word/document.xml').content).toString('utf8');
       for(const value of ['HISTORY-ONLY','Verified locally','Original finding','Disputed','Missing deed','2026-12-07']) expect(text).toContain(value);
       expect(text).not.toContain('TODAY-ACTIVE');
-      expect(text).toContain('end of comment');
+      expect(text).not.toContain('Extended comment');
+      if(ext==='docx') {
+        expect(text.match(/<w:tbl>/g)).toHaveLength(3);
+        expect(text).toContain('&lt;verified&gt; &amp; saved');
+      } else {
+        expect(text).toMatch(/\| Order number\s+\|/);
+        expect(text).toMatch(/\| HISTORY-ONLY\s+\|/);
+      }
     }
     await file.saveAs('../../desktop/test-output/'+file.suggestedFilename());
   }
@@ -271,6 +335,16 @@ test('SearchFix uses first seen IST for filters, reviews, findings and saved exp
   await expect(rows.first()).toContainText('TODAY-ACTIVE');
   await expect(rows.nth(1)).toContainText('YESTERDAY-ACTIVE');
   await expect(findings).toHaveText(['Missing deed','5','4','1','0']);
+  await filter.selectOption('queue');
+  await page.evaluate(()=>window.nextQueue());
+  await expect(page.getByText('1 new',{exact:true})).toBeVisible();
+  await expect(page.locator('.sf-progress.sf-warn')).toContainText('1 order awaiting analysis. Waiting for Gemini quota.');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText('NEW-ORDER');
+  await expect(rows.first()).toContainText('Queued');
+  await expect(rows.filter({hasText:'HISTORY-ONLY'})).toHaveCount(0);
+  await filter.selectOption('all');
+  await expect(rows.filter({hasText:'HISTORY-ONLY'})).toContainText('Not in last queue check');
 });
 
 test('live IST counts update on checks and export includes rows beyond Show more',async({page})=>{
@@ -302,5 +376,7 @@ test('live IST counts update on checks and export includes rows beyond Show more
   const pending=page.waitForEvent('download',{timeout:8000});
   await page.getByRole('button',{name:'Export (51)'}).click();
   const file=await pending;
-  expect(await readFile(await file.path(),'utf8')).toContain('Order · CHECK-50');
+  const report=await readFile(await file.path(),'utf8');
+  expect(report).toMatch(/\| CHECK-50\s+\|/);
+  expect(report).toContain('Awaiting analysis');
 });

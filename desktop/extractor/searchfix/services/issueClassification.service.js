@@ -92,20 +92,26 @@ export class IssueClassificationService {
             };
         }
 
-        // Direct terminal decision (e.g. missing attachment claim resolved directly against availableAttachments)
-        if (['ACCEPTED', 'DISPUTED'].includes(parsed.disposition) && (!parsed.issues?.length || parsed.issues.every(i => i.decision))) {
-            const mappedIssues = (parsed.issues || []).map(i => ({
-                issueType: i.issueType && ISSUE_TYPES.includes(i.issueType) ? i.issueType : 'MISSING_DOCUMENT',
-                claim: (i.claim || chosen.text).trim(),
-                decision: ['ACCEPTED','DISPUTED'].includes(i.decision) ? i.decision : parsed.disposition,
-                reason: (i.reason || reason).trim(),
+        // Only a file-presence claim can bypass inspection of the documents.
+        if (['ACCEPTED', 'DISPUTED'].includes(parsed.disposition)) {
+            const names=new Set(availableAttachments.map(a=>a.fileName||a.name).filter(nonempty));
+            const verified=i=>i?.issueType==='MISSING_DOCUMENT' && !i.requiredDocuments?.length &&
+                nonempty(i.reason) && nonempty(i.claim) && Array.isArray(i.targetAttachmentNames) &&
+                (i.decision==='ACCEPTED' ? !i.targetAttachmentNames.length :
+                    i.decision==='DISPUTED' && i.targetAttachmentNames.length && i.targetAttachmentNames.every(name=>names.has(name)));
+            if(!Array.isArray(parsed.issues) || !parsed.issues.length || !parsed.issues.every(verified) ||
+                parsed.issues.some(i=>i.decision==='ACCEPTED')!==(parsed.disposition==='ACCEPTED'))
+                return review('The attachment list does not establish this decision. Check the requested files.');
+            const mappedIssues = parsed.issues.map(i => ({
+                issueType:i.issueType,claim:i.claim.trim(),decision:i.decision,reason:i.reason.trim(),
+                targetAttachmentNames:i.targetAttachmentNames,
                 requiredDocuments: []
             }));
             return {
                 commentAnalysis: analysis,
                 issues: mappedIssues,
                 terminal: parsed.disposition,
-                reason: reason || `Claim is ${parsed.disposition.toLowerCase()}.`,
+                reason: reason || mappedIssues.find(issue=>issue.decision===parsed.disposition).reason,
                 nextSteps: nextSteps.length ? nextSteps : [`Order verified: ${parsed.disposition.toLowerCase()}.`]
             };
         }

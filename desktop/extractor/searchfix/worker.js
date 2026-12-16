@@ -20,27 +20,28 @@ function requestAnalysisKey() {
 // This runs only after a full, validated scan. Nothing in discovery needs Gemini.
 const canRetryReview=previous=>previous?.ready && previous.status==='REVIEW_REQUIRED' && !previous.reviewRetryUsed;
 
-export function planCheck(tasks,known,canAnalyze=true,now=Date.now(),restart=false,automaticRunId) {
+export function planCheck(tasks,known,canAnalyze=true,now=Date.now(),restart=false,checkId) {
   const history=new Map(known);
   const current=new Map();
   const orders=[];
-  let added=0, skipped=0;
+  let added=0, skipped=0, pending=0;
   for(const task of tasks) {
     const id=storage.identity(task);
     if(current.has(id)) continue;
     const previous=history.get(id);
     if(!previous) added++;
+    if(!previous?.ready && task.url) pending++;
     const row={...task,firstSeen:previous?.firstSeen || task.firstSeen || now,status:'QUEUED'};
     current.set(id,row);
-    if(automaticRunId && canAnalyze && task.url && canRetryReview(previous))
-      orders.push({...row,reviewRetryId:previous.reviewRetryId || automaticRunId});
+    if(!restart && checkId && canAnalyze && task.url && canRetryReview(previous))
+      orders.push({...row,reviewRetryId:previous.reviewRetryId || checkId});
     else if(restart || (!previous?.ready && (canAnalyze || !previous))) orders.push(row);
     else if(previous?.ready) skipped++;
   }
-  // Give newly arrived orders first use of the shared Gemini quota.
+  // Analyze unfinished orders before optional retries of completed reviews.
   orders.sort((a,b)=>Number(!!a.reviewRetryId)-Number(!!b.reviewRetryId));
   return {orders,activeIds:[...current.keys()],commentOrders:[...current.values()].filter(task=>task.url),
-    scan:{at:now,total:current.size,added,skipped}};
+    scan:{at:now,total:current.size,added,skipped,pending}};
 }
 
 // Keep the rendered thread encrypted per order and expose only its summary
@@ -84,6 +85,7 @@ export async function processQueue({run,portal,config,db,check,progress,save,ana
     check();
     run.current=index;
     config.order=task.id;
+    task.modelStages=[];
     config.restartId=task.reviewRetryId || (run.restart ? run.id : undefined);
     progress((task.reviewRetryId?'Rechecking Needs review order ':'Opening order ')+(index+1)+' of '+run.orders.length);
     let result;
@@ -100,6 +102,7 @@ export async function processQueue({run,portal,config,db,check,progress,save,ana
       await portal.cleanup();
     }
     const record='result-'+run.id+'-'+index;
+    result={...result,modelStages:task.modelStages};
     db.write(record,result);
     Object.assign(task,{record,status:result.status,reason:result.reason,
       categories:[...new Set((result.issues||[]).map(issue=>issue.issueType))],finished:Date.now()});
@@ -137,7 +140,8 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
       check();
     } else {
       const tasks=await readQueue(page,settings,refreshQueue,progress,check);
-      const plan=planCheck(tasks,known,canAnalyze,Date.now(),run.restart==='active',run.automatic?run.id:undefined);
+      // Start analysis and the timer share one retry allowance per order.
+      const plan=planCheck(tasks,known,canAnalyze,Date.now(),run.restart==='active',run.id);
       run.orders=plan.orders;
       run.commentsPending=plan.commentOrders.map(({id,orderNumber,url})=>({id,orderNumber,url})).reverse();
       run.scanned=true;
@@ -185,7 +189,12 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
       config.key=await requestAnalysisKey();
       check();
       if(!config.key) throw pause('Add a Gemini key and resume.');
-      configureGemini({db,budget:storage.store(path.dirname(folder),secret),config,progress,check});
+      const budget=storage.geminiBudget(path.dirname(folder),secret,config.key);
+      configureGemini({db,budget,config,progress,check,
+        onStage(entry) {
+          run.orders[run.current].modelStages.push(entry);
+          save();
+        }});
     }
     await processQueue({run,portal,config,db,check,progress,save});
     run.state='complete';

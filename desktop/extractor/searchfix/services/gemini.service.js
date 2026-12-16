@@ -1,122 +1,121 @@
 import {setTimeout as sleep} from 'node:timers/promises';
 import storage from '../storage.cjs';
+import {ledger,restriction} from './geminiLimits.js';
 
-export const MODEL = 'gemini-3.5-flash-lite';
-export const pause = message => Object.assign(new Error(message), {pause:true});
-const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + MODEL + ':generateContent';
+export const MODEL='gemini-3.5-flash-lite';
+export const pause=message=>Object.assign(new Error(message),{pause:true});
+const quotaMessage='Waiting for Gemini quota. Completed work is saved.';
+const serviceMessage='Waiting for Gemini service. Completed work is saved. Resume when the service is available.';
+const timeoutMessage='Gemini response timed out. Completed work is saved. Resume to continue.';
+const connectionMessage='Gemini connection interrupted. Check the network and resume. Completed work is saved.';
+const tokenCountTimeout=30000;
+const generationTimeout=120000;
+const modelPause=kind=>pause(kind==='quota'?quotaMessage:kind==='timeout'?timeoutMessage:serviceMessage);
 
-// A worker processes one order at a time. Persist *before* each HTTP attempt,
-// including retries. A crash can overcount, but never resets the local budget.
-export function client({db, budget=db, config, progress, check, now=Date.now, wait=sleep, send=fetch}) {
-  const cap = storage.limits(config);
-  async function reserve(tokens) {
-    if (tokens > cap.tpm) throw pause('This request exceeds the local token budget. Check your project limits before resuming.');
-    while (true) {
-      check();
-      const time = now();
-      const state = storage.usage(budget.read('usage'),time);
-      if (state.rpd >= cap.rpd) throw pause('Daily request budget reached. Resume after midnight Pacific time.');
-      const {events} = state;
-      const until = Math.max(state.blocked,
-        events.length ? events.at(-1).at + Math.ceil(61000 / cap.rpm) : 0,
-        (state.rpm >= cap.rpm || state.tpm + tokens > cap.tpm) && events.length ? events[0].at + 61000 : 0);
-      if (until <= time) {
-        state.rpd++;
-        events.push({at:time,tokens});
-        budget.write('usage',state);
-        return state;
+function responseTimedOut(error,signal) {
+  const code=error?.cause?.code||error?.code;
+  return signal.aborted || error?.name==='TimeoutError' ||
+    code==='UND_ERR_HEADERS_TIMEOUT' || code==='UND_ERR_BODY_TIMEOUT';
+}
+
+export function client({db,budget=db,config,progress,check,now=Date.now,wait=sleep,send=fetch,onStage=()=>{}}) {
+  const limits=ledger({budget,config,now,progress,check,wait,pause});
+  async function request(method,payload,tokens,label) {
+    const model=MODEL;
+    const url='https://generativelanguage.googleapis.com/v1beta/models/'+model+':'+method;
+    for(let attempt=0; ;attempt++) {
+      const state=await limits.reserve(model,tokens);
+      const timeout=method==='countTokens'?tokenCountTimeout:generationTimeout;
+      progress(label+' · '+model,now()+timeout);
+      const signal=AbortSignal.timeout(timeout);
+      let response,json;
+      try {
+        response=await send(url,{method:'POST',redirect:'error',signal,
+          headers:{'x-goog-api-key':config.key,'Content-Type':'application/json'},body:payload});
+        json=await response.json();
+      } catch(error) {
+        if((!response || response.ok) && responseTimedOut(error,signal)) {
+          limits.record(state,model,{modelOnly:true,kind:'timeout',until:now()+60000});
+          throw modelPause('timeout');
+        }
+        // An HTTP error can have an empty or non-JSON body. Its status
+        // still determines whether to pause, retry or use another model.
+        if(!response || (response.ok && !(error instanceof SyntaxError))) throw pause(connectionMessage);
       }
-      progress('Waiting for Gemini quota', until);
-      await wait(Math.min(until-time, 1000));
+      if([404,408,429,500,502,503,504].includes(response.status)) {
+        const limit=restriction(response,json?.error,now(),attempt);
+        limits.record(state,model,limit,json?.usageMetadata?.promptTokenCount);
+        if(!limit.retry) throw modelPause(limit.kind);
+        while(now()<limit.until) {
+          check();
+          progress(limit.kind==='quota'?'Waiting for Gemini quota':'Retrying '+model,limit.until);
+          await wait(Math.min(1000,limit.until-now()));
+        }
+        continue;
+      }
+      if(!response.ok) {
+        const rejected=[401,403].includes(response.status) || /api.?key|unauthenticated/i.test(JSON.stringify(json?.error||{}));
+        if(rejected) throw Object.assign(pause('Gemini could not use this key. Check project access or replace the key in Gemini settings, then resume.'),{keyRejected:true});
+        throw pause('Gemini rejected the request ('+response.status+'). Check model access and the order documents before resuming.');
+      }
+      if(!json) throw pause(serviceMessage);
+      limits.record(state,model,null,json.usageMetadata?.promptTokenCount);
+      return json;
     }
   }
 
-  async function generate(system, prompt, parts=[], pages=0) {
+  async function generate(stage,system,prompt,parts=[],pages=0) {
     check();
-    const payload = JSON.stringify({
+    const payload=JSON.stringify({
       systemInstruction:{parts:[{text:system}]},
       contents:[{role:'user',parts:[{text:prompt},...parts]}],
       generationConfig:{responseMimeType:'application/json'}
     });
-    // Reuse matching work only within this restart, including a later resume.
-    // Token counts describe the input and can be shared across all runs.
-    const base = 'step-' + storage.digest(MODEL + config.order + payload);
-    const cache = config.restartId ? base + '-' + config.restartId : base;
-    const saved = db.read(cache);
-    if (saved) {
-      progress('Reusing matching analysis');
+    const input=storage.digest(JSON.stringify([stage,config.order,payload]));
+    const base='step-'+storage.digest(MODEL+':'+input);
+    const cache=config.restartId?base+'-'+config.restartId:base;
+    const saved=db.read(cache);
+    if(saved) {
+      progress('Reusing matching analysis · '+MODEL);
+      onStage({stage,model:MODEL,cached:true});
       return saved;
     }
-    // Text uses a conservative UTF-8 byte ceiling. Count multimodal inputs
-    // before generation, including the system text and every PDF part.
-    let tokens=512 + Buffer.byteLength(system + prompt) +
-      parts.reduce((n,p) => n + Buffer.byteLength(p.text || ''),0);
-    if (pages || tokens>cap.tpm) {
+    const previous=limits.read().models[MODEL];
+    if(previous?.blocked>now()) throw modelPause(previous.kind);
+    let tokens=512+Buffer.byteLength(system+prompt)+parts.reduce((n,p)=>n+Buffer.byteLength(p.text||''),0);
+    if(pages || tokens>limits.caps.tpm) {
       const countKey='count-'+base;
       let total=db.read(countKey);
-      if (!total) {
-        const body=JSON.stringify({contents:[{role:'user',parts:[{text:system},{text:prompt},...parts]}]});
-        const response=await request(endpoint.replace(':generateContent',':countTokens'),body,0,'Checking document token count');
-        total=response?.totalTokens;
-        if (!Number.isSafeInteger(total) || total<1) throw pause('Gemini could not count the input. Resume to retry.');
+      if(!total) {
+        const countBody=JSON.stringify({contents:[{role:'user',parts:[{text:system},{text:prompt},...parts]}]});
+        const count=await request('countTokens',countBody,0,'Checking document token count');
+        total=count.totalTokens;
+        if(!Number.isSafeInteger(total) || total<1) throw pause('Gemini could not count the input. Resume to retry.');
         db.write(countKey,total);
       }
       tokens=Math.ceil(total*1.1)+256;
     }
-    const json=await request(endpoint,payload,tokens,parts.length?'Checking evidence with Gemini':'Analyzing with Gemini');
-    const answer = json?.candidates?.[0];
+    const response=await request('generateContent',payload,tokens,stage);
+    const answer=response.candidates?.[0];
     let result;
     try {
-      if (answer?.finishReason !== 'STOP') throw Error();
-      result = JSON.parse(answer.content.parts.filter(p=>!p.thought).map(p=>p.text).join(''));
-      if (!result || typeof result!=='object' || Array.isArray(result)) throw Error();
+      if(answer?.finishReason!=='STOP') throw Error();
+      result=JSON.parse(answer.content.parts.filter(p=>!p.thought).map(p=>p.text).join(''));
+      if(!result || typeof result!=='object' || Array.isArray(result)) throw Error();
     } catch {
       throw Error('Gemini did not return a complete assessment. Review this order manually.');
     }
     db.write(cache,result);
+    onStage({stage,model:MODEL,cached:false});
     return result;
   }
-
-  async function request(url,payload,tokens,message) {
-    for (let attempt=0; attempt<3; attempt++) {
-      const state = await reserve(tokens);
-      progress(message);
-      let response;
-      try {
-        response = await send(url, {method:'POST', redirect:'error', signal:AbortSignal.timeout(180000),
-          headers:{'x-goog-api-key':config.key,'Content-Type':'application/json'}, body:payload});
-      } catch {
-        throw pause('Gemini connection interrupted. Check the network and resume.');
-      }
-      const json = await response.json().catch(()=>null);
-      if (response.status===429 || response.status>=500) {
-        const retry = json?.error?.details?.find(d=>d.retryDelay)?.retryDelay;
-        const seconds = parseFloat(retry || response.headers?.get('retry-after')) || 0;
-        const daily = /per.?day|daily/i.test(JSON.stringify(json?.error || {}));
-        state.blocked = now() + 1000*Math.max(seconds, 65*2**attempt);
-        budget.write('usage',state);
-        if (daily || attempt===2 || seconds>600)
-          throw pause('Gemini has limited requests. Check the project quota and resume later. Completed work is saved.');
-        continue;
-      }
-      if (!response.ok) {
-        const rejected=[401,403].includes(response.status) || /api.?key|unauthenticated/i.test(JSON.stringify(json?.error||{}));
-        if (rejected) throw Object.assign(pause('Gemini could not use this key. Check project access or replace the key in Gemini settings, then resume.'),{keyRejected:true});
-        throw pause('Gemini rejected the request ('+response.status+'). Check model access and the order documents before resuming.');
-      }
-      const reported = json?.usageMetadata?.promptTokenCount;
-      if (Number.isSafeInteger(reported) && reported>tokens) {
-        state.events.at(-1).tokens=reported;
-        budget.write('usage',state);
-      }
-      return json;
-    }
-  }
-  return {generateJSON:(system,prompt)=>generate(system,prompt), generateContentWithFiles:generate};
+  return {
+    generateJSON:(system,prompt,stage)=>generate(stage==='documents'?'Verdict':'Comments',system,prompt),
+    generateContentWithFiles:(system,prompt,parts,pages)=>generate('Evidence',system,prompt,parts,pages)
+  };
 }
 
-// These are the two methods used by the extension's classification services.
-export const geminiService = {};
+export const geminiService={};
 export function configureGemini(options) {
-  Object.assign(geminiService, client(options));
+  Object.assign(geminiService,client(options));
 }

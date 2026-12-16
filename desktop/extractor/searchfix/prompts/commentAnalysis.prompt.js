@@ -29,6 +29,7 @@ CRITICAL WORKFLOW RULES:
      * Do NOT include 'decision' on the issue (the decision will be evaluated in Step 2 against the VM document and attachments).
    - If CLIENT alleges a simple MISSING ATTACHMENT / MISSED TO ATTACH without referencing VM requirements (e.g. "Missed to attach PACER", "Tax not in attachments", "Deed missing from attachments"):
      * Check the supplied 'availableAttachments' list for this order.
+     * Only decide from the manifest for a simple file-presence claim. Use issueType MISSING_DOCUMENT, include a decision and reason for each issue, and set requiredDocuments to []. For DISPUTED include the exact existing filenames in targetAttachmentNames. For ACCEPTED use an empty targetAttachmentNames list. If file contents are needed, use ANALYZE.
      * If the claimed document is PRESENT in attachments -> mark disposition as DISPUTED, mark issue decision as DISPUTED, explain that the file is already attached in the order.
      * If the claimed document is ABSENT from attachments -> mark disposition as ACCEPTED, mark issue decision as ACCEPTED, explain that the file was missed and must be provided.
    - If CLIENT alleges a substantive discrepancy requiring document analysis (vesting error, mortgage discrepancy, legal description mismatch, typing error, tax discrepancy, etc.):
@@ -53,7 +54,7 @@ CRITICAL WORKFLOW RULES:
    - disposition: 'IGNORED' | 'TASK_ACCEPTED' | 'ANALYZE' | 'ACCEPTED' | 'DISPUTED' | 'REVIEW_REQUIRED'
    - reason: concise explanation of overall finding
    - nextSteps: array of plain-language actionable next step strings
-   - issues: array of [{ issueType: string, claim: string, requiredDocuments: Array<string>, targetAttachmentNames?: Array<string>, reason?: string }]
+   - issues: array of [{ issueType: string, claim: string, requiredDocuments: Array<string>, targetAttachmentNames?: Array<string>, reason?: string, decision?: string }]
 
 ALLOWED DISCREPANCY TYPES: ${JSON.stringify(ISSUE_TYPES.filter(t => !COMMENT_ONLY_TYPES.includes(t)))}
 ALLOWED GLOBAL DOCUMENT TYPES: ${JSON.stringify(DOCUMENT_TYPES)}

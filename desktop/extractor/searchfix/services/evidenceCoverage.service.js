@@ -1,4 +1,9 @@
 const separate = new Set(['TA','TYPED_REPORT']);
+const documentLabels={TA:'Typing Assistant text',THR:'THR',PA:'PA snapshot',PACER:'PACER results',
+ PATRIOT:'Patriot search results',TYPED_REPORT:'Typed Report',SEARCH_PACKAGE:'Search Package',TAX:'tax document'};
+export function describeDocumentTypes(types) {
+ return new Intl.ListFormat('en').format(types.map(type=>documentLabels[type]||type.toLowerCase().replaceAll('_',' ')));
+}
 export const isBundle=file=>['SEARCH_PACKAGE','PROPERTY_REPORT'].includes(file.fileType);
 export function relevantEvidenceFiles(issue,files){
  return files.filter(file=>issue.requiredDocuments.includes(file.fileType) || (isBundle(file) && issue.requiredDocuments.some(type=>!separate.has(type))));

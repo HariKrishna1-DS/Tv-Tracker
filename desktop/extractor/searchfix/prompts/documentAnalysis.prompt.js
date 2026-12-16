@@ -16,12 +16,14 @@ STRICT CONSTRAINTS:
 
 ${DOCUMENT_KNOWLEDGE}
 
+Mark a finding UNREADABLE if the source cannot be read, CONFLICTING for unresolved conflicting evidence about the same fact, NO_MATCH for a readable segment with no pertinent facts, or CITED for a fact with a verbatim quote. A difference between reported and recorded facts can establish a discrepancy and is not itself an unresolved conflict.
 REQUIRED JSON RESPONSE FORMAT:
 {
   "evidence": [
     {
       "documentTypes": ["<types actually found in this source, e.g. SEARCH_PACKAGE or INDEX>"],
       "document": "<fileName>",
+      "evidenceStatus": "CITED or NO_MATCH or UNREADABLE or CONFLICTING",
       "page": <pageNumber_or_null>,
       "field": "<fieldName>",
       "value": "<extractedValue>",

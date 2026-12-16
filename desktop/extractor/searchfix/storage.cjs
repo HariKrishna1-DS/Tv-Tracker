@@ -44,6 +44,14 @@ function store(folder, secret) {
   return {read, write, runs, discardEmptyCheck};
 }
 
+function geminiBudget(folder,secret,apiKey) {
+  // Earlier previews kept an unlabelled, shared counter. It cannot be
+  // attributed to a credential and stays in the old vault for rollback.
+  const scope=crypto.createHmac('sha256',Buffer.from(secret,'base64'))
+    .update('searchfix-gemini-quota\0').update(apiKey).digest('hex');
+  return store(path.join(folder,'gemini-budgets',scope),secret);
+}
+
 const formatters=new Map();
 function day(time, timeZone='Asia/Kolkata') {
   if(!formatters.has(timeZone)) formatters.set(timeZone,new Intl.DateTimeFormat('sv-SE', {
@@ -68,4 +76,4 @@ function identity(task) {
   return 'unlinked:'+JSON.stringify([task.orderNumber,task.state,task.county,task.arrivalTime]);
 }
 const commentKey = task => 'comments-'+digest(identity(task));
-module.exports = {identity, store, atomic, day, digest, defaults, limits, usage, commentKey};
+module.exports = {identity, store, geminiBudget, atomic, day, digest, defaults, limits, usage, commentKey};
