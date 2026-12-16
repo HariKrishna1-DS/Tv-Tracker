@@ -63,8 +63,18 @@ async function setup(page,{empty=false,comparison=false,duplicates=false}={}){
 
 test('captured rows and unique orders reconcile and repeated rows are inspectable',async({page})=>{
   const {errors}=await setup(page,{duplicates:true});
-  await expect(page.locator('.sla-status-workspace .section-heading').first()).toContainText('3 unique orders · 5 captured rows');
-  await expect(page.getByRole('combobox',{name:'SLA preview'}).locator('option:checked')).toContainText('5 captured rows · 3 unique orders');
+  const header=page.locator('.sla-status-header');
+  const preview=header.getByRole('combobox',{name:'SLA preview'});
+  await expect(header.getByRole('heading',{name:'SLA Status',exact:true})).toBeVisible();
+  await expect(header.getByText(/As of/)).toHaveCount(0);
+  await expect(page.getByRole('textbox',{name:'Search SLA Status orders'})).toHaveCount(0);
+  await expect(preview.locator('option:checked')).toContainText('5 captured rows · 3 unique orders');
+  const headerBounds=await header.boundingBox();
+  const pickerBounds=await header.locator('.sla-preview-picker').boundingBox();
+  expect(Math.abs(pickerBounds.x+pickerBounds.width/2-(headerBounds.x+headerBounds.width/2))).toBeLessThan(2);
+  const pathField=header.getByLabel('TV Search Production Report',{exact:true});
+  await expect(pathField).toBeVisible();
+  expect((await pathField.boundingBox()).y).toBeGreaterThan(pickerBounds.y+pickerBounds.height);
   await expect(page.locator('.sla-status-workspace').getByRole('status')).toContainText('5 captured rows − 2 repeated rows = 3 unique captured orders');
   await expect(page.getByRole('button',{name:'Grand Total 3',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'View 2 repeated Order Numbers',exact:true}).click();
@@ -79,8 +89,9 @@ test('captured rows and unique orders reconcile and repeated rows are inspectabl
   const repeated=page.getByRole('complementary',{name:'Repeated orders and applied conditions'});
   await expect(repeated).toContainText('Applied condition: Workflow is suspended');
   const entry=repeated.getByRole('button',{name:'Show repeated entries for preview3-0',exact:true});
-  const panelBounds=await repeated.boundingBox(),searchBounds=await page.getByLabel('Search SLA Status orders').boundingBox();
-  expect(panelBounds.x+panelBounds.width).toBeLessThanOrEqual(searchBounds.x);
+  const panelBounds=await repeated.boundingBox();
+  const currentHeader=await header.boundingBox();
+  expect(panelBounds.y).toBeGreaterThan(currentHeader.y+currentHeader.height);
   await entry.click();
   const conditions=page.getByRole('dialog',{name:'Repeated entries · preview3-0'});
   await expect(conditions.locator('tbody tr')).toHaveCount(2);
@@ -89,7 +100,11 @@ test('captured rows and unique orders reconcile and repeated rows are inspectabl
   await page.screenshot({path:'test-results/sla-repeated-conditions.png',fullPage:true});
   await page.setViewportSize({width:390,height:844});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await expect(preview).toBeVisible();
   await expect(repeated).toBeVisible();
+  expect(await header.evaluate(panel=>panel.scrollWidth<=panel.clientWidth)).toBe(true);
+  await header.evaluate(panel=>panel.scrollIntoView({block:'center'}));
+  await header.screenshot({path:'test-results/sla-controls-mobile.png'});
   await page.screenshot({path:'test-results/sla-repeated-conditions-mobile.png',fullPage:true});
   expect(errors).toEqual([]);
 });
@@ -114,13 +129,16 @@ test('preview selection updates SLA cards, statuses, detail rows and download wi
   await expect(dialog).toContainText('preview2-0');
   await expect(dialog).not.toContainText('preview3-0');
   await page.keyboard.press('Escape');
-  await page.getByRole('button',{name:'Refresh SLA Status',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Refresh SLA Status',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Refresh production data',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Refresh',exact:true})).toBeVisible();
   await expect(select).toBeEnabled();
-  expect(publications).toEqual([2,2]);
+  expect(publications).toEqual([2]);
   expect(refreshes).toEqual([]);
   await page.screenshot({path:'test-results/sla-preview-selector.png',fullPage:true,animations:'disabled'});
   await expect(page.getByRole('combobox',{name:'SLA preview'})).toHaveValue('2');
   await page.getByRole('button',{name:'Captures',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Refresh production data',exact:true})).toBeVisible();
   await expect(page.getByText('preview3',{exact:true}).first()).toBeVisible();
   expect(errors).toEqual([]);
 });

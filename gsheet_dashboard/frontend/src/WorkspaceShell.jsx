@@ -3,7 +3,6 @@ import {FileSearch, Activity, ArrowLeftRight, CalendarDays, Check, Clock3, Calen
 
 import {IconButton} from './workspaceUtils';
 import {useWorkspacePreference} from './useWorkspacePreference';
-import {LoadingScreen} from './LoadingExperience';
 
 const destinations=[['sla','SLA Status',Clock3],['eta','SLA/ETA Update',CalendarClock],['capacity','Capacity Report',FileSpreadsheet],['daily','Daily Orders',CalendarDays],['monthly','Monthly Orders',FileSpreadsheet],['changes','Changes',ArrowLeftRight]];
 const dateLabel=value=>value?new Date(value).toLocaleDateString(undefined,{day:'numeric',month:'short'}):'Date unavailable';
@@ -37,7 +36,7 @@ export function useSidebarState(){
   return useWorkspacePreference('sidebarCollapsed','tv-tracker-sidebar-collapsed',false,value=>typeof value==='boolean');
 }
 
-export function WorkspaceContext({production,view,preview,snapshot,reportMode,running,stage,pending,selected,sheetUrl,onRefresh,refreshing,refreshDisabled=false,sourceLabel}) {
+export function WorkspaceContext({production,view,preview,snapshot,reportMode,running,stage,pending,selected,sheetUrl,onRefresh,refreshing,refreshDisabled=false,sourceLabel,orderSearchRef}) {
   const report=['daily','monthly','capacity','sla'].includes(view);
   const updated=report||view==='audit'||view==='importChanges'?null:production?snapshot?.updated_at:preview?.created;
   let productionUrl;
@@ -45,36 +44,11 @@ export function WorkspaceContext({production,view,preview,snapshot,reportMode,ru
   return <div className="workspace-context" aria-label="Workspace context">
     <a className="context-source source-link" href={productionUrl||'https://docs.google.com/spreadsheets/'} target="_blank" rel="noopener noreferrer" title={productionUrl?'Open the production Google Sheet in your browser':'Open Google Sheets (no production spreadsheet configured)'}><Database size={14}/>Open Google Sheet<ExternalLink size={12}/></a>
     <span className="context-preview"><FileSpreadsheet size={14}/>{sourceLabel||(view==='importChanges'?'Imported order edits':(production||report)&&reportMode==='excel'?'Source: Excel report':(production||report)?'Source: Google Sheets':selected?(preview?.name||`preview${selected}`):'No capture selected')}</span>
-    <span className="context-freshness"><Clock3 size={14}/>{updated?`${production?'Refreshed':'Captured'} ${new Date(updated).toLocaleString(undefined,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}`:report?'Reporting period: see filters below':['audit','importChanges'].includes(view)?'Saved on this computer':'Freshness unavailable'}</span>
-    <button className="text-button context-refresh" onClick={onRefresh} disabled={refreshing||running||refreshDisabled} aria-label="Refresh production data"><RefreshCw size={14} className={refreshing?'spin':''}/>{refreshing?'Updating data…':'Refresh data'}</button>
+    {orderSearchRef?<div className="context-order-search" ref={orderSearchRef}/>:
+      <span className="context-freshness"><Clock3 size={14}/>{updated?`${production?'Refreshed':'Captured'} ${new Date(updated).toLocaleString(undefined,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}`:report?'Reporting period: see filters below':['audit','importChanges'].includes(view)?'Saved on this computer':'Freshness unavailable'}</span>}
+    {view!=='sla'&&<button className="text-button context-refresh" onClick={onRefresh} disabled={refreshing||running||refreshDisabled} aria-label="Refresh production data"><RefreshCw size={14} className={refreshing?'spin':''}/>{refreshing?'Updating data…':'Refresh data'}</button>}
     <span className={`context-job ${running?'is-running':pending?'is-pending':''}`} role="status">{running?<i className="job-pulse"/>:<Check size={14}/>}<span>{running?stage||'Working…':pending?`${pending} awaiting sync`:'Ready to use'}</span></span>
   </div>;
-}
-
-const capacityTabs=[['capacity','Capacity'],['production','Production Report']];
-
-export function CapacityReportTabs({selected,onSelect,capacity,production}) {
-  function moveFocus(event){
-    let next;
-    if(event.key==='Home')next='capacity';
-    else if(event.key==='End')next='production';
-    else if(event.key==='ArrowLeft'||event.key==='ArrowRight')next=selected==='capacity'?'production':'capacity';
-    else return;
-    event.preventDefault();
-    onSelect(next);
-    event.currentTarget.querySelector(`#capacity-tab-${next}`)?.focus();
-  }
-  return <>
-    <div className="sheet-segments segmented" role="tablist" aria-label="Capacity report views" onKeyDown={moveFocus}>
-      {capacityTabs.map(([id,label])=><button key={id} type="button" role="tab" id={`capacity-tab-${id}`}
-        aria-selected={selected===id} tabIndex={selected===id?0:-1} aria-controls={`capacity-panel-${id}`}
-        onClick={()=>onSelect(id)}>{label}</button>)}
-    </div>
-    {capacityTabs.map(([id,label])=><div key={id} role="tabpanel" id={`capacity-panel-${id}`} aria-labelledby={`capacity-tab-${id}`}
-      hidden={selected!==id} tabIndex={0}>{selected===id&&<React.Suspense fallback={<LoadingScreen title={`Loading ${label.toLowerCase()}…`}/>}>
-        {id==='capacity'?capacity:production}
-      </React.Suspense>}</div>)}
-  </>;
 }
 
 export function CapturePicker({previews,selected,onSelect,onDelete,busy}){

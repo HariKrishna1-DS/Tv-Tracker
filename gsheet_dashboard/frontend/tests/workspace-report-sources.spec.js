@@ -118,12 +118,14 @@ test('modern navigation provides settings, theme switch and a capture card archi
 });
 
 test('Refresh reads the workbook path against the selected queue each time',async({page})=>{
-  const fixture=workspaceFixture(4), requests=[], productionChecks=[];
+  const fixture=workspaceFixture(264), requests=[], productionChecks=[];
   await page.route('**/api/**',async route=>{
     const request=route.request(), url=new URL(request.url());
     let body=fixture.response(url.pathname);
-    if(url.pathname==='/api/sla-status')body={...body,preview_id:31,preview_name:'preview31',previews:fixture.previews};
+    if(url.pathname==='/api/sla-status')body={...body,preview_id:31,preview_name:'preview31',previews:fixture.previews,captured_order_count:252};
     if(url.pathname==='/api/production-report')body={folder:'C:\\Previous',previews:fixture.previews,selected_preview_id:31};
+    if(url.pathname==='/api/capacity-report/refresh')body={columns:['Date','Received','Completed'],monthly:[],daily:[],
+      month:'2026-10',capacity:700,extended_capacity:750,source:'TV Search Production Report.xlsx',workbook_token:'capacity-test'};
     if(url.pathname==='/api/production-report/check'){
       const payload=request.postDataJSON();
       productionChecks.push(payload);
@@ -150,18 +152,22 @@ test('Refresh reads the workbook path against the selected queue each time',asyn
     await expect(page.getByText('TV Search Production Report '+n+'.xlsx',{exact:true})).toBeVisible();
   }
   expect(requests).toEqual([['31',path],['31',path]]);
+  const header=page.locator('.sla-status-header');
+  await expect(header.getByLabel('TV Search Production Report',{exact:true})).toHaveAttribute('title',path);
+  await header.screenshot({path:'test-results/sla-controls.png'});
   await page.getByRole('button',{name:'Back to queue'}).click();
   await expect(page.getByRole('table',{name:'SLA status summary',exact:true})).toBeVisible();
   await page.reload();
   await expect(page.getByLabel('TV Search Production Report',{exact:true})).toHaveValue(path);
   await openProductionReport(page);
+  const production=page.getByRole('region',{name:'Production Report',exact:true});
   await expect(page.getByLabel('Production report path',{exact:true})).toHaveValue(path);
   await page.getByRole('button',{name:'Check folder & orders',exact:true}).click();
-  await expect(page.getByRole('alert')).toContainText('older folder-only Production Report');
+  await expect(production.getByRole('alert')).toContainText('older folder-only Production Report');
   await page.getByRole('button',{name:'Check folder & orders',exact:true}).click();
-  await expect(page.getByText('TV Search Production Report.xlsx',{exact:true})).toBeVisible();
+  await expect(production.getByText('TV Search Production Report.xlsx',{exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Workbook orders with SLA Status'})).toHaveCount(0);
-  await expect(page.locator('.production-report').getByRole('table')).toHaveCount(0);
+  await expect(production.getByRole('table')).toHaveCount(0);
   const orderSearch=page.getByRole('textbox',{name:'Search Production Report orders'});
   await orderSearch.fill('TV-55');
   const order=page.getByRole('row').filter({has:page.getByRole('cell',{name:'TV-55',exact:true})});

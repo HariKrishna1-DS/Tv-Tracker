@@ -1,7 +1,7 @@
 import {CaptureLibrary, NavbarPreferences} from './WorkspaceRefresh';
 import {ActivityProvider, ActivityPanel, LoadingScreen} from './LoadingExperience';
 import {FilterableTable} from './ColumnFilters';
-import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Activity, Camera, Home, ListFilter, Settings2, ArrowDown, ArrowUp, ArrowDownToLine, ArrowLeftRight, BarChart3, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, CloudUpload, Database, FileSpreadsheet, Filter, HardDrive, LoaderCircle, Maximize2, Minimize2, Play, Plus, Printer, Search, SlidersHorizontal, Table2, Trash2, Upload, X } from 'lucide-react';
 import './style.css';
@@ -21,7 +21,7 @@ const ImportExcelChanges = React.lazy(() => import('./ImportExcelChanges'));
 const ProductionReport = React.lazy(() => import('./ProductionReport'));
 const SlaStatus = React.lazy(() => import('./SlaStatus'));
 import DismissibleNotice from './DismissibleNotice';
-import {WorkspaceSidebar, WorkspaceContext, SheetSegments, CapturePicker, CapacityReportTabs, useSidebarState} from './WorkspaceShell';
+import {WorkspaceSidebar, WorkspaceContext, SheetSegments, CapturePicker, useSidebarState} from './WorkspaceShell';
 import {MonthlyActivity} from './MonthlyMaintenance';
 import {DesktopTools, LocalWelcome, OfflineNotice, WorkspaceBoundary} from './DesktopExperience';
 import remainingProducts from '../../remaining_products.json';
@@ -130,11 +130,16 @@ function App() {
   }
   const [state,setState]=useState({previews:[],job:{running:false,stage:'Ready'}}), [selected,setSelected]=useState(null), [preview,setPreview]=useState(EMPTY), [view,setView]=useState('sla');
   const [reportMode,setReportMode]=useState('tracker'), [reportRevision,setReportRevision]=useState(0), [reportImportOpen,setReportImportOpen]=useState(false);
-  const [capacityTab, setCapacityTab] = useState('capacity');
   const [capacityRefresh, setCapacityRefresh] = useState(0);
   const [refreshingCapacity, setRefreshingCapacity] = useState(false);
-  const showProduction = view === 'capacity' && capacityTab === 'production';
-  const trackerCapacity = view === 'capacity' && capacityTab === 'capacity' && reportMode === 'tracker';
+  const [productionSearchHost, setProductionSearchHost] = useState(null);
+  const capacityWorkbookUpdate = useRef(null);
+  const takeCapacityWorkbookUpdate = useCallback(path => {
+    const update = capacityWorkbookUpdate.current;
+    capacityWorkbookUpdate.current = null;
+    return update?.path === path ? update : null;
+  }, []);
+  const trackerCapacity = view === 'capacity' && reportMode === 'tracker';
   const [previous,setPrevious]=useState(''), [diff,setDiff]=useState(null), [keys,setKeys]=useState([]), [ignore,setIgnore]=useState(DEFAULT_IGNORE), [compareBusy,setCompareBusy]=useState(false), [compareError,setCompareError]=useState('');
   const [filters,setFilters]=useState({}), [filterColumn,setFilterColumn]=useState(null), [search,setSearch]=useState(''), [error,setError]=useState(''), [pending,setPending]=useState(false), [loading,setLoading]=useState(false), [uploading,setUploading]=useState(false);
   const [chartSelection,setChartSelection]=useState(null), [scheduleDraft,setScheduleDraft]=useState({enabled:false,times:['09:00'],days:ALL_DAYS,repeatMode:'all',newTime:'10:00'}), [savingSchedule,setSavingSchedule]=useState(false), [clearingHistory,setClearingHistory]=useState(false);
@@ -250,7 +255,10 @@ function App() {
   },[view,state.job.running,dataSourceKey]);
   async function refreshProduction(){
     if(trackerCapacity){
-      if(reportPathReady&&productionReportPath&&!refreshingCapacity)setCapacityRefresh(value=>value+1);
+      if(reportPathReady&&productionReportPath&&!refreshingCapacity){
+        capacityWorkbookUpdate.current=null;
+        setCapacityRefresh(value=>value+1);
+      }
       return;
     }
     if(refreshingProduction)return;
@@ -268,6 +276,11 @@ function App() {
     }
     catch(e){if(e.name!=='AbortError'){setLiveSheetError(e.message);setLiveSheets(previous=>previous?{...previous,offline:true}:null);}}
     finally{setRefreshingProduction(false);}
+  }
+  function productionWorkbookUpdated(result){
+    capacityWorkbookUpdate.current={path:productionReportPath,report:result.capacity_report,error:result.capacity_refresh_error};
+    setCapacityRefresh(value=>value+1);
+    if(result.refreshed_imports?.length)refresh().catch(error=>setConnectionError(error.message));
   }
   useEffect(()=>{setFilters({});setFilterColumn(null);setSearch('');setChartSelection(null);},[view]);
   useEffect(()=>{if(!['sheets','overview'].includes(view)){setFilters({});setFilterColumn(null);setSearch('');setChartSelection(null);}},[previous,selected]);
@@ -526,7 +539,7 @@ function App() {
         <button className="primary" onClick={()=>saveSchedule()} disabled={savingSchedule||!scheduleDraft.times.length||!scheduleDraft.days.length}>{savingSchedule?'Saving…':'Save AutoLogin Trigger'}</button>
         {scheduleMessage&&<p className="schedule-feedback" role="status"><Check size={14}/>{scheduleMessage}</p>}{state.schedule?.last_triggered_date&&<small>Last triggered {state.schedule.last_triggered_date}</small>}
       </div></details><button className="primary" onClick={extract} disabled={running}>{state.job.action==='extract'&&running?<LoaderCircle size={17} className="spin"/>:<Camera size={17}/>}<span>{state.job.action==='extract'&&running?'Extracting…':'Extract Queue'}</span></button>{state.job.running&&state.job.action==='extract'&&<button className="secondary" onClick={cancelExtraction} disabled={cancelling||state.job.cancel_requested}><X size={17}/>{cancelling||state.job.cancel_requested?'Cancelling…':'Cancel extraction'}</button>}</div></div>
-      <WorkspaceContext reportMode={view==='capacity'?'excel':reportMode} view={view} production={productionView} preview={preview} snapshot={liveSheets} running={running} stage={pending&&!state.job.running?'Starting…':state.job.stage} pending={view==='capacity'||localCaptureOnly?0:state.pending_sync} selected={selected} sheetUrl={state.sheet_url} onRefresh={refreshProduction} refreshing={trackerCapacity?refreshingCapacity:refreshingProduction} refreshDisabled={trackerCapacity&&(!reportPathReady||!productionReportPath)} sourceLabel={showProduction?'Source: Production workbook':trackerCapacity?'Source: SLA Status workbook':undefined}/>
+      <WorkspaceContext reportMode={reportMode} view={view} production={productionView} preview={preview} snapshot={liveSheets} running={running} stage={pending&&!state.job.running?'Starting…':state.job.stage} pending={view==='capacity'||localCaptureOnly?0:state.pending_sync} selected={selected} sheetUrl={state.sheet_url} onRefresh={refreshProduction} refreshing={trackerCapacity?refreshingCapacity:refreshingProduction} refreshDisabled={trackerCapacity&&(!reportPathReady||!productionReportPath)} sourceLabel={trackerCapacity?'Source: SLA Status workbook':undefined} orderSearchRef={view==='capacity'?setProductionSearchHost:undefined}/>
       {needsCaptureSetup&&<div className="notice">Save your TitleVision username and password to extract your first queue. Google Sheets sync is optional.<button className="secondary" disabled={running} onClick={extract}>Set up TitleVision</button></div>}
       {!localCaptureOnly&&reportMode==='tracker'&&['overview','sheets'].includes(view)&&state.pending_sync>0&&<div className="notice warning" role="status"><strong>Tracker reports are waiting for {state.pending_sync} saved capture{state.pending_sync===1?'':'s'} to sync.</strong> Overview shows the last synced tracker data.<button className="secondary" disabled={running} onClick={syncSheets}>Sync latest captures</button></div>}
       {sidebarError&&<div className="notice warning" role="alert">{sidebarError}</div>}
@@ -547,14 +560,24 @@ function App() {
       {result?.pass_report&&!running&&(reportMode==='tracker'||view==='audit')&&(reportCount(result.pass_report,'ambiguous')+reportCount(result.pass_report,'unprocessed')>0)&&<DismissibleNotice key={`review-${state.job.run_id}`} noticeId={`review-${state.job.run_id}`} className="notice warning" role="status">{reportCount(result.pass_report,'ambiguous')+reportCount(result.pass_report,'unprocessed')} review items · open Sync activity to review the saved local report.</DismissibleNotice>}
       {view==='audit'&&<><OperationActivity running={running}/><MonthlyActivity/></>}
       <React.Suspense fallback={<LoadingScreen title="Loading view…"/>}>{view==='eta'?null:view==='capacity'?(
-        <CapacityReportTabs selected={capacityTab} onSelect={setCapacityTab}
-          capacity={trackerCapacity&&!reportPathReady?<LoadingScreen title="Loading capacity report…"/>:
-            <CapacityReport key={trackerCapacity?productionReportPath:'imported'} revision={sourceKey} running={running}
-              workbookPath={trackerCapacity?productionReportPath:null} workbookRefresh={capacityRefresh} onWorkbookLoading={setRefreshingCapacity}/>}
-          production={reportPathReady&&!savingReportPath?
-            <ProductionReport sharedReportPath={productionReportPath} revision={sourceKey} session={productionReportSession}
-              onImportsUpdated={()=>refresh().catch(error=>setConnectionError(error.message))}/>:<LoadingScreen title="Loading production report…"/>}
-        />
+        <>
+          <React.Suspense fallback={<LoadingScreen title="Loading production report…"/>}>
+            {reportPathReady&&!savingReportPath
+              ? <ProductionReport sharedReportPath={productionReportPath} revision={sourceKey} session={productionReportSession}
+                  onWorkbookUpdated={productionWorkbookUpdated} searchHost={productionSearchHost}/>
+              : <LoadingScreen title="Loading production report…"/>}
+          </React.Suspense>
+          <section className="capacity-section" aria-labelledby="capacity-heading">
+            <h2 id="capacity-heading">Capacity</h2>
+            <React.Suspense fallback={<LoadingScreen title="Loading capacity report…"/>}>
+              {trackerCapacity&&!reportPathReady
+                ? <LoadingScreen title="Loading capacity report…"/>
+                : <CapacityReport key={trackerCapacity?productionReportPath:'imported'} revision={sourceKey} running={running}
+                    workbookPath={trackerCapacity?productionReportPath:null} workbookRefresh={capacityRefresh}
+                    takeWorkbookUpdate={takeCapacityWorkbookUpdate} onWorkbookLoading={setRefreshingCapacity}/>}
+            </React.Suspense>
+          </section>
+        </>
       ):view==='captures'?<CaptureLibrary previews={state.previews} busy={running} onOpen={id=>{chooseLatest(id);navigate('captureDetail');}} onDelete={deletePreview} onBatchDelete={batchDeletePreviews}/>:view==='importChanges'?<ImportExcelChanges revision={sourceKey} onRefresh={refreshProduction} refreshing={refreshingProduction}/>:view==='sla'?<SlaStatus reportPathReady={reportPathReady} reportPath={productionReportPath} onReportPathChange={saveProductionReportPath} mode={reportMode} revision={sourceKey} onUpdated={()=>{setReportRevision(value=>value+1);refresh().catch(error=>setConnectionError(error.message));}}/>:!state.previews.length && !liveSheets && !['monthly','audit','capacity'].includes(view) ? <LocalWelcome onImport={()=>setReportImportOpen(true)}/> : view==='overview'?<><ProductionOverview snapshot={liveSheets} state={state} onNavigate={navigate}/><OverviewDashboard key={dataSourceKey} rows={filtered} columns={table.columns} onSelect={setChartSelection} selectedProducts={selectedRemainingProducts} setSelectedProducts={handleProductSelectionChange} savingProducts={savingProducts}/><AdvancedChart rows={filtered} columns={table.columns} onSelect={setChartSelection}/><React.Suspense fallback={null}>{chartSelection&&<SideDrawer title={`${chartSelection.column}: ${chartSelection.value}`} rows={chartRows} columns={table.columns} onClose={()=>setChartSelection(null)}/>}</React.Suspense></>:view==='sheets'?<><SheetSegments imported={liveSheets?.mode==='excel'} value={sheetGroup} onChange={value=>{setSheetGroup(value);setFilterColumn(null);}} counts={Object.fromEntries(Object.entries(sheetTables).map(([key,value])=>[key,value.rows.length]))}/><div className={filterColumn?'data-layout with-filter':'data-layout'}><OrdersWorkspace key={dataSourceKey} snapshot={liveSheets} rows={filtered} columns={table.columns} search={search} setSearch={setSearch} filters={filters} setFilters={setFilters} openFilter={setFilterColumn} previews={state.previews}/>{filterColumn&&<FilterPanel key={filterColumn} column={filterColumn} rows={table.rows} filters={filters} setFilters={setFilters} close={()=>setFilterColumn(null)}/>}</div></>:<>
       {view==='captureDetail'&&<CapturePicker previews={state.previews} selected={selected} onSelect={chooseLatest} onDelete={deletePreview} busy={running}/>}
       {view==='captureDetail'&&preview.id&&<div className="notice" role="status">Raw saved capture · {preview.name}<a className="secondary" href={`/api/previews/${preview.id}/download/xlsx`}>Download Excel</a></div>}{view==='changes'&&<section className="compare-controls"><label>Previous preview<select aria-label="Previous preview" value={previous} onChange={e=>choosePrevious(e.target.value)}><option value="">Select a preview</option>{state.previews.filter(p=>p.id!==selected).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><ArrowLeftRight size={18}/><label>Latest preview<select aria-label="Latest preview" value={selected||''} onChange={e=>chooseLatest(e.target.value)}>{state.previews.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><span className="muted">Matched by Order Number (ignoring case and surrounding spaces)</span><details className="match-options"><summary>Ignored columns ({ignore.length})</summary><div>{preview.columns.map(c=><label className="check-row" key={c}><input type="checkbox" checked={ignore.includes(c)} onChange={()=>setIgnore(ignore.includes(c)?ignore.filter(k=>k!==c):[...ignore,c])}/>{c}</label>)}</div></details><button className="secondary" disabled={!diff||compareBusy} onClick={downloadChanges}><ArrowDownToLine size={16}/>Power BI changes.xlsx</button></section>}

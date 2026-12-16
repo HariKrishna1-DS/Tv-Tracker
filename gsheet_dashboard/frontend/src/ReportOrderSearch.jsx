@@ -3,7 +3,7 @@ import {Search,LoaderCircle,X} from 'lucide-react';
 import {api,str} from './workspaceUtils';
 import {DataTable} from './WorkspaceViews';
 
-export default function ReportOrderSearch({name,rows,columns=[],revision,disabled=false,scope='',workbookToken='',renderSearch}) {
+export default function ReportOrderSearch({name,rows,columns=[],revision,disabled=false,scope='',workbookToken='',renderSearch,placeholder='Enter an Order Number'}) {
   const [search,setSearch]=useState(''),[result,setResult]=useState(null),[loading,setLoading]=useState(false),[error,setError]=useState('');
   const query=search.trim().toLowerCase();
   useEffect(()=>{
@@ -31,7 +31,7 @@ export default function ReportOrderSearch({name,rows,columns=[],revision,disable
   },[rows,columns,result,matches,scope]);
   const searchField=<>
     <label className="report-order-search-label" htmlFor={`report-order-search-${name.replaceAll(' ','-')}`}>Search order number</label>
-    <div className="search-input"><Search size={16}/><input id={`report-order-search-${name.replaceAll(' ','-')}`} type="text" aria-label={`Search ${name} orders`} placeholder="Enter an Order Number" value={search} disabled={disabled} onChange={event=>setSearch(event.target.value)}/>{search&&<button type="button" className="icon-button" aria-label={`Clear ${name} order search`} onClick={()=>setSearch('')}><X size={16}/></button>}</div>
+    <div className="search-input"><Search size={16}/><input id={`report-order-search-${name.replaceAll(' ','-')}`} type="text" aria-label={`Search ${name} orders`} placeholder={placeholder} value={search} disabled={disabled} onChange={event=>setSearch(event.target.value)}/>{search&&<button type="button" className="icon-button" aria-label={`Clear ${name} order search`} onClick={()=>setSearch('')}><X size={16}/></button>}</div>
   </>;
   return <section className="report-order-search" aria-label={`${name} order search`}>
     {renderSearch?renderSearch(searchField):searchField}

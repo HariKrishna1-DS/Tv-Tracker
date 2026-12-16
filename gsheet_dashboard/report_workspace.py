@@ -1016,10 +1016,32 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
         return entry
 
     def capacity_response(settings, snapshot, token=None):
-        return jsonify(**capacity_report(snapshot['reports'], dict(settings, mode='excel')),
+        return dict(**capacity_report(snapshot['reports'], dict(settings, mode='excel')),
                        mode='excel', source=snapshot['source'], offline=False, workbook_token=token,
                        import_required=token is None and not settings.get('imported'),
                        updated_at=snapshot.get('updated_at'))
+
+    def read_capacity_workbook(workbook):
+        with workbook.open('rb') as file:
+            content = file.read(20 * 1024 * 1024 + 1)
+        if len(content) > 20 * 1024 * 1024:
+            raise ValueError('The capacity workbook must be 20 MB or smaller.')
+        imported = read_report_files([(workbook.name, content)])
+        snapshot = dict(imported_snapshot(imported), source=workbook.name)
+        token = secrets.token_urlsafe(24)
+        with capacity_workbooks_lock:
+            capacity_workbooks[token] = (snapshot, imported)
+            if len(capacity_workbooks) > 4:
+                del capacity_workbooks[next(iter(capacity_workbooks))]
+        return capacity_response(workspace.read(), snapshot, token)
+
+    def refresh_capacity_after_export(workbook):
+        if not local_workbook_request(request) or workspace.read()['mode'] != 'tracker':
+            return {}
+        try:
+            return {'capacity_report': read_capacity_workbook(workbook)}
+        except (OSError, ValueError) as exc:
+            return {'capacity_refresh_error': f'Excel was saved. Capacity could not reload the workbook. {exc}'}
 
     @app.post('/api/capacity-report/refresh')
     def refresh_capacity_workbook():
@@ -1032,27 +1054,16 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
             return jsonify(error='Save a production report path in SLA Status first.'), 400
         try:
             workbook = discover(path, single_report=True)['report']
-            with workbook.open('rb') as file:
-                content = file.read(20 * 1024 * 1024 + 1)
-            if len(content) > 20 * 1024 * 1024:
-                return jsonify(error='The capacity workbook must be 20 MB or smaller.'), 400
-            imported = read_report_files([(workbook.name, content)])
-            snapshot = dict(imported_snapshot(imported), source=workbook.name)
+            return jsonify(read_capacity_workbook(workbook))
         except (OSError, ValueError) as exc:
             return jsonify(error=str(exc)), 400
-        token = secrets.token_urlsafe(24)
-        with capacity_workbooks_lock:
-            capacity_workbooks[token] = (snapshot, imported)
-            if len(capacity_workbooks) > 4:
-                del capacity_workbooks[next(iter(capacity_workbooks))]
-        return capacity_response(workspace.read(), snapshot, token)
 
     @app.get('/api/capacity-report')
     def get_capacity_report():
         settings = workspace.read()
         token = request.args.get('capacity_workbook')
         entry = capacity_workbook(token)
-        return capacity_response(settings, entry[0] if entry else capacity_snapshot(settings), token)
+        return jsonify(capacity_response(settings, entry[0] if entry else capacity_snapshot(settings), token))
 
     @app.get('/api/report-order-search')
     def search_report_orders():
@@ -1362,7 +1373,8 @@ def register_report_routes(app, workspace, gate, load_snapshot, get_book, invali
         return [name for name, _ in uploads]
 
     from production_export import register_production_export
-    register_production_export(app, workspace, load_preview_sla_report, refresh_exported_workbooks)
+    register_production_export(app, workspace, load_preview_sla_report,
+                               refresh_exported_workbooks, refresh_capacity_after_export)
 
     def publish_selected_sla(report):
         from sla_status import publish_preview_sla

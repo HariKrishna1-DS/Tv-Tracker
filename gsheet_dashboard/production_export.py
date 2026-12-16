@@ -97,13 +97,14 @@ def get(row, *keys):
 
 
 def google_row(row):
-    result = dict(zip(GOOGLE_COLUMNS, ['', get(row, 'Arrival Date', 'Date'), row.get('Order Number', ''),
+    received = get(row, 'Arrival Time', 'In-Time', 'RequestArrivalTime', 'In Time')
+    result = dict(zip(GOOGLE_COLUMNS, ['', get(row, 'Arrival Date', 'Date', 'Received Date') or received, row.get('Order Number', ''),
         get(row, 'TraceQ Id', 'TraceQ ID'), get(row, 'State', 'St'), row.get('County', ''), row.get('Client', ''),
         get(row, 'Online/Ground', 'Online/ Ground', 'Online/Gorund'), row.get('Product', ''),
         get(row, 'Status', 'Task Status'), get(row, 'ETA'), plain_comment(get(row, 'ETA Comments', 'Comments', 'Comment')),
         get(row, 'Assignee', 'Last User'), row.get('Searcher', ''), row.get('Clarification Requested', ''),
         row.get('Shift', ''), get(row, 'Process date', 'Completed Time'), row.get('Review/QC', ''),
-        row.get('Expense', ''), get(row, 'Arrival Time', 'In-Time'), row.get('Out Time', ''),
+        row.get('Expense', ''), received, row.get('Out Time', ''),
         get(row, 'SLA Expiration', 'SLA Expiration*'), row.get('Free Site', ''), row.get('review', '')]))
     if norm(result['Status']) == 'searchinprogress':
         result['Comments'] = 'New Orders'
@@ -456,7 +457,8 @@ def cell_value(header, source, occurrence=0):
     if key in ('comments','comment','etacomments') and norm(source.get('Status'))=='searchinprogress':
         return 'New Orders'
     aliases = {'onlinegorund':'Online/Ground', 'processeddate':'Process date', 'processdate':'Process date',
-        'freesite':'Free Site', 'intime':'In-Time', 'slaexpiration':'SLA Expiration'}
+               'freesite':'Free Site', 'intime':'In-Time', 'arrivaltime':'In-Time', 'requestarrivaltime':'In-Time',
+               'arrivaldate':'Date', 'receiveddate':'Date', 'slaexpiration':'SLA Expiration'}
     if key == 'sla':
         # The second SLA column in Full Search is the completion classification.
         return source.get('Free Site', '') if occurrence else source.get('SLA Expiration', '')
@@ -558,7 +560,7 @@ def append_rows(path, rows, changes=None, completion_updates=None, completed_tv_
                 else:
                     value = parsed_expiration
                     cell.number_format = 'mm/dd/yyyy hh:mm:ss AM/PM'
-            if norm(header)=='date' and value not in (None,''):
+            if norm(header) in ('date','arrivaldate','receiveddate') and value not in (None,''):
                 parsed_date=capture_time(value)
                 if parsed_date is not None:
                     value=parsed_date
@@ -690,7 +692,7 @@ def revert_excel(checkpoint):
         for temp in staged.values(): temp.unlink(missing_ok=True)
 
 
-def register_production_export(app, workspace, load_report, refresh_workbooks=None):
+def register_production_export(app, workspace, load_report, refresh_workbooks=None, refresh_capacity=None):
     from flask import request, jsonify, send_file
     exports = workspace.store.root.parent/'production-exports'
     # Earlier upload tokens did not record which completion column each file used.
@@ -704,6 +706,13 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
         except (ValueError, OSError):
             app.logger.exception('Could not refresh imported production workbooks')
             return {'import_refresh_warning': 'Excel was saved. Re-import the production workbooks to refresh the Capacity Report.'}
+
+    def refresh_reports(paths, shared_report_path):
+        paths = tuple(paths)
+        result = refresh_imports(paths)
+        if shared_report_path and refresh_capacity is not None:
+            result.update(refresh_capacity(paths[0]))
+        return result
 
     @app.post('/api/production-report/completion-upload')
     def completion_upload():
@@ -960,7 +969,7 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                         return jsonify(error='The restore point changed or is unavailable. Check the folder again.'),409
                     revert_excel(checkpoint)
                     return jsonify(reverted=True,revert=None,message='Excel files restored to their exact state before the latest Proceed. Added rows and status changes from that action were undone.',
-                                   **refresh_imports(checkpoint['changed'].values()))
+                                   **refresh_reports(checkpoint['changed'].values(), shared_report_path))
                 previews=workspace.store.list()
                 preview_id=body.get('preview_id') or workspace.read().get('sla_preview_id') or (previews[0]['id'] if previews else None)
                 if type(preview_id) is not int or preview_id<1: raise ValueError('Extract or choose a saved preview first.')
@@ -988,7 +997,7 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                     result.update(completed=True,backups=backups,downloads=[{'name':v['path'].name,
                         'url':f'/api/production-report/download/{token}/{kind}'} for kind,v in info.items()])
                     (exports/token/'files.json').write_text(json.dumps({k:v['path'].name for k,v in info.items()}))
-                    result.update(refresh_imports(item['path'] for item in info.values()))
+                    result.update(refresh_reports((item['path'] for item in info.values()), shared_report_path))
                 result['revert']=revert_available(folder,exports,single_report=shared_report_path)
                 if not shared_report_path:
                     workspace.save(production_report_folder=str(Path(str(folder).strip().strip('"')).expanduser()))

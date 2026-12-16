@@ -8,17 +8,25 @@
 .workspace .sla-compare-workspace .sla-summary-section .sla-matrix-wrap{height:auto;max-height:none;flex:none;overflow-y:visible}
 .workspace .sla-compare-workspace{gap:18px}
 .compare-eyebrow{display:block;font-size:10px;letter-spacing:1.5px;font-weight:700;color:var(--accent);line-height:1.5}
-.workspace .sla-compare-workspace .compare-source-toolbar{display:grid;grid-template-columns:minmax(210px,1fr) minmax(340px,1.3fr) minmax(180px,min(24%,340px));grid-template-areas:"source totals search";align-items:center;gap:16px;margin:0;padding:14px 18px;min-height:0;background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--card-shadow)}
+.workspace .sla-compare-workspace .compare-source-toolbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(200px,340px);grid-template-areas:"source search";align-items:center;gap:16px;margin:0;padding:14px 18px;min-height:0;background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--card-shadow)}
+.workspace .sla-compare-workspace .compare-source-toolbar:has(.compare-kpis){grid-template-columns:minmax(190px,1fr) minmax(0,3fr) minmax(200px,1.2fr);grid-template-areas:"source summary search"}
 .compare-source-info{grid-area:source;display:grid;gap:4px;min-width:0}
 .workspace .compare-source-info h2{font-size:21px;letter-spacing:-.35px;margin:0;line-height:1.3}
 .compare-source-info p{margin:0}
 .compare-source-info .compare-control-label{display:flex;gap:7px;align-items:flex-start;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
 .compare-control-label svg{flex-shrink:0;margin-top:2px}
-.workspace .compare-queue-metrics{grid-area:totals;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-width:0;margin:0}
-.workspace .compare-queue-metrics>.metric{min-width:0;min-height:68px;padding:10px 12px;gap:4px;border-radius:10px;justify-content:center}
-.workspace .compare-queue-metrics>.metric:before{top:10px;bottom:10px}
-.workspace .compare-queue-metrics>.metric>span{font-size:12px;min-height:0}
-.workspace .compare-queue-metrics>.metric>strong{margin:0;font-size:24px;line-height:1.1}
+.workspace .compare-source-toolbar .compare-kpis{grid-area:summary;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;min-width:0}
+.workspace .compare-source-toolbar .compare-kpi{display:flex;min-width:0;min-height:100px;padding:10px 12px;gap:4px;border-radius:10px}
+.workspace .compare-source-toolbar .kpi-info{gap:3px}
+.workspace .compare-source-toolbar .kpi-label{font-size:11px;line-height:1.25;letter-spacing:0;text-transform:none}
+.workspace .compare-source-toolbar .kpi-val{font-size:25px;margin:0}
+.workspace .compare-source-toolbar .kpi-tag{font-size:10px;line-height:1.25;margin-top:auto}
+.workspace .compare-source-toolbar .compare-kpi:before{top:10px;bottom:10px}
+.workspace .compare-queue-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;min-width:0;margin:0}
+.workspace .compare-queue-metrics>.metric{min-width:0;min-height:136px;padding:20px 24px;gap:8px;justify-content:center}
+.workspace .compare-queue-metrics>.metric:before{top:18px;bottom:18px}
+.workspace .compare-queue-metrics>.metric>span{font-size:16px;font-weight:600;min-height:0}
+.workspace .compare-queue-metrics>.metric>strong{margin:0;font-size:42px;line-height:1.1;font-variant-numeric:tabular-nums}
 .workspace .compare-queue-metrics>.metric:focus-visible{outline:2px solid var(--metric-accent,var(--focus));outline-offset:2px}
 .workspace .compare-source-toolbar .search-input{grid-area:search;max-width:none;width:100%;min-width:0;min-height:42px;margin:0;background:var(--surface-subtle);padding:0 12px;box-sizing:border-box}
 .workspace .compare-source-toolbar .search-input input{padding:10px 0;border:0;background:transparent;min-height:40px;font-size:12px;width:100%;color:var(--ink)}
@@ -39,8 +47,9 @@
 .workspace .sla-compare-workspace .compare-onboarding.is-dragging{border:2px dashed var(--accent);box-shadow:0 0 0 4px var(--accent-soft)}
 .compare-onboarding.is-dragging .compare-upload-card{background:var(--accent-soft)}
 @media(max-width:1000px){.workspace .sla-compare-workspace .compare-onboarding{grid-template-columns:1fr}.compare-upload-card{border-right:0;border-bottom:0;padding:30px 22px}.compare-onboarding-info{padding:26px}}
-@media(max-width:1180px){.workspace .sla-compare-workspace .compare-source-toolbar{grid-template-columns:minmax(0,1fr) minmax(180px,300px);grid-template-areas:"source search" "totals totals";gap:12px}}
-@media(max-width:680px){.workspace .sla-compare-workspace .compare-source-toolbar{grid-template-columns:minmax(0,1fr);grid-template-areas:"source" "totals" "search";gap:10px}}
+@media(max-width:1180px){.workspace .sla-compare-workspace .compare-source-toolbar:has(.compare-kpis){grid-template-columns:minmax(170px,1fr) minmax(0,2fr);grid-template-areas:"source summary" "search summary";gap:12px}.workspace .compare-source-toolbar .compare-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){.workspace .sla-compare-workspace .compare-source-toolbar{grid-template-columns:minmax(0,1fr);grid-template-areas:"source" "search";gap:10px}.workspace .sla-compare-workspace .compare-source-toolbar:has(.compare-kpis){grid-template-columns:minmax(0,1fr);grid-template-areas:"source" "summary" "search"}}
+@media(max-width:560px){.workspace .compare-queue-metrics{gap:8px}.workspace .compare-queue-metrics>.metric{min-height:104px;padding:12px 10px}.workspace .compare-queue-metrics>.metric>span{font-size:13px}.workspace .compare-queue-metrics>.metric>strong{font-size:34px}}
 @media(max-width:600px){.workspace .compare-upload-card h2{font-size:20px}}
 .workspace .compare-source-toolbar .search-input input{background:transparent!important;border:0!important;box-shadow:none!important}.workspace .compare-source-toolbar .search-input:has(input:disabled){opacity:.65}
 .workspace .new-orders-report table{min-width:3400px}.workspace .new-orders-report th{white-space:nowrap}.workspace .new-orders-report td{min-width:110px;max-width:360px;white-space:normal;overflow-wrap:anywhere}.workspace .new-orders-report td:nth-child(3){min-width:200px;font-weight:600}.workspace .new-orders-report td:nth-child(12){min-width:260px}
@@ -49,7 +58,40 @@
 
 .workspace .sla-summary-section .subheading-right{flex-wrap:wrap;gap:12px}.workspace .sla-summary-section .compare-add-status{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:42px;padding:10px 16px;font-size:15px;font-weight:650;white-space:nowrap;border-radius:10px}
 
-.workspace .sla-workbook{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:14px}
-.workspace .sla-workbook label{font-weight:650;font-size:14px}
-.workspace .sla-workbook input{flex:1 1 280px;min-width:0;background:var(--surface-subtle);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
-.workspace .sla-workbook small{flex-basis:100%;line-height:1.5}
+.sla-workbook {
+  grid-column:1/-1;
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr) auto auto;
+  align-items:center;
+  gap:10px;
+  padding-top:12px;
+  border-top:1px solid var(--line);
+}
+.sla-workbook>label {
+  display:flex; align-items:center; flex-direction:row; gap:8px;
+  font-weight:650; font-size:14px; color:var(--ink);
+}
+.sla-workbook>label svg { color:var(--accent); }
+.sla-workbook-field { position:relative; min-width:0; }
+#sla-workbook-path {
+  width:100%; min-height:40px; margin:0; padding-right:42px;
+  background:var(--surface-subtle); font-size:13px; text-overflow:ellipsis;
+}
+#sla-workbook-path:focus { background:var(--surface); }
+.sla-workbook-field>.icon-button {
+  position:absolute; right:5px; top:50%; transform:translateY(-50%);
+  width:30px; height:30px; padding:0; border:0; background:transparent;
+}
+.sla-workbook>small { grid-column:1/-1; }
+@media(max-width:1050px) {
+  .sla-workbook { grid-template-columns:minmax(0,1fr) auto auto; }
+  .sla-workbook>label { grid-column:1/-1; }
+}
+@media(max-width:740px) {
+  .sla-workbook { grid-template-columns:1fr auto; }
+  .sla-workbook-field { grid-column:1/-1; }
+  .workspace .sla-workbook>button { padding-inline:9px; }
+}
+@media(max-width:410px) {
+  .sla-workbook { grid-template-columns:minmax(0,1fr); }
+}

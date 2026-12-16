@@ -287,7 +287,7 @@ test('New Orders shows SLA Status and copies the 25 production-report columns',a
   await page.screenshot({path:'test-results/new-orders-production-columns.png',animations:'disabled'});
 });
 
-test('the compact comparison header shows the selected queue totals and opens their orders', async ({page}) => {
+test('comparison totals stay above the larger SLA queue totals and the queue cards open their orders', async ({page}) => {
   const fixture=workspaceFixture(3);
   const categories=['Future SLA','Negative SLA','Today SLA'];
   const rows=fixture.rows.map((row,index)=>({...row,'SLA Category':categories[index]}));
@@ -314,13 +314,22 @@ test('the compact comparison header shows the selected queue totals and opens th
   const heading=toolbar.getByRole('heading',{name:'Compare queue & production'});
   const workbook=toolbar.getByText('production.xlsx',{exact:true});
   const search=toolbar.getByRole('textbox',{name:'Search comparison orders'});
-  const queueTotals=toolbar.getByRole('group',{name:'SLA queue totals'});
-  for(const width of [1440, 430]){
+  const comparisonTotals=toolbar.getByRole('group',{name:'Comparison totals'});
+  const queueTotals=comparison.getByRole('group',{name:'SLA queue totals'});
+  for(const width of [1440, 1024, 430]){
     await page.setViewportSize({width,height:900});
     await expect(heading).toBeVisible();
     await expect(workbook).toBeVisible();
     await expect(search).toBeVisible();
     expect((await heading.boundingBox()).y).toBeLessThan((await workbook.boundingBox()).y);
+    for(const label of ['Matched in Both','Identical Status','Status Moved / Changed','New Orders']){
+      await expect(comparisonTotals.getByRole('button',{name:new RegExp(label)})).toBeVisible();
+    }
+    const toolbarBounds=await toolbar.boundingBox();
+    expect((await queueTotals.boundingBox()).y).toBeGreaterThan(toolbarBounds.y+toolbarBounds.height);
+    const queueValueSize=await queueTotals.locator('strong').first().evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+    const comparisonValueSize=await comparisonTotals.locator('strong').first().evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+    expect(queueValueSize).toBeGreaterThan(comparisonValueSize);
     for(const category of categories){
       await expect(queueTotals.getByRole('button',{name:`${category} 1`,exact:true})).toBeVisible();
     }

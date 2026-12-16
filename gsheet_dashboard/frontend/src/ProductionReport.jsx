@@ -1,4 +1,5 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
+import {createPortal} from 'react-dom';
 import {api} from './workspaceUtils';
 import {Dialog} from './DesktopExperience';
 import {Search,CheckCircle2,Undo2,Redo2,Pencil,Check,X,AlertTriangle,Upload,FileSpreadsheet,CalendarDays} from 'lucide-react';
@@ -51,7 +52,7 @@ function useSessionState(session,key,initial) {
   return [value,update];
 }
 
-export default function ProductionReport({revision,session,onImportsUpdated,sharedReportPath=''}) {
+export default function ProductionReport({revision,session,onWorkbookUpdated,sharedReportPath='',searchHost}) {
   const localSession=useRef({});
   const reportSession=session||localSession;
   const [ownFolder,setFolder]=useSessionState(reportSession,'folder','');
@@ -119,10 +120,11 @@ export default function ProductionReport({revision,session,onImportsUpdated,shar
     let alive = true;
     api('/api/production-report').then(data => {
       if (!alive) return;
+      const availablePreviews = Array.isArray(data.previews) ? data.previews : [];
       setFolder(value => value || data.folder || '');
-      setPreviews(data.previews);
+      setPreviews(availablePreviews);
       if (!sharedReportPath) setRestore(data.revert || null);
-      const slaPreview = String(data.selected_preview_id || data.previews[0]?.id || '');
+      const slaPreview = String(data.selected_preview_id || availablePreviews[0]?.id || '');
       if (sharedReportPath && slaPreview && reportSession.current.slaSourcePreview !== slaPreview) {
         reportSession.current.slaSourcePreview = slaPreview;
         if (reportSession.current.preview !== slaPreview) {
@@ -156,7 +158,7 @@ export default function ProductionReport({revision,session,onImportsUpdated,shar
       setRestore(data.revert||null);
       if(action==='revert'){setResult(null);setStatusOverrides({});setConfirmRevert(false);setMessage(data.message);}
       else setResult(data);
-      if(data.refreshed_imports?.length)onImportsUpdated?.();
+      if(action!=='check')onWorkbookUpdated?.(data);
       if(data.import_refresh_warning)setError(data.import_refresh_warning);
     }
     catch(error){setError(productionError(error));}
@@ -493,10 +495,9 @@ export default function ProductionReport({revision,session,onImportsUpdated,shar
     }
   }
   const uploadSearchField=<label className="search-input production-orders-search"><Search size={16}/><input aria-label="Search by order number" placeholder="Search by order number" value={uploadSearch} onChange={event=>setUploadSearch(event.target.value)}/></label>;
-  return <section className="production-report">
-    <div className="production-report-header"><div className="section-heading"><div><h2>Production Report</h2><p className="muted">Review production orders against a saved SLA preview.</p></div></div>
-    <div className="production-report-search"><ReportOrderSearch name="Production Report" rows={searchableRows} columns={resultColumns} disabled={!result||busy}/>{!result&&<p className="muted">Click Check folder &amp; orders to check the workbook against the selected SLA preview.</p>}</div>
-    </div>
+  return <section className="production-report" aria-label="Production Report">
+    <ReportOrderSearch name="Production Report" rows={searchableRows} columns={resultColumns} disabled={!result||busy}
+      placeholder="Search order number" renderSearch={field=>searchHost?createPortal(field,searchHost):null}/>
     <div className="production-report-controls">
       <label>Production report path<input aria-label="Production report path" placeholder={'C:\\Users\\Harikrishna\\Desktop\\PR'} value={folder} readOnly={!!sharedReportPath} disabled={busy} onChange={event=>{setFolder(event.target.value);invalidate();}}/></label>
       <p className="muted">{sharedReportPath

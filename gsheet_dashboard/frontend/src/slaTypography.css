@@ -34,17 +34,6 @@
   .workspace :is(.sla-status-workspace,.sla-compare-workspace) td { padding:10px 12px; }
   .workspace .sla-status-workspace>.metrics>.metric>strong,.workspace .sla-compare-workspace .compare-kpi .kpi-val { font-size:29px; }
 }
-/* Keep repeated-order context beside search on wide screens. */
-.sla-controls-bar:has(.sla-repeated-orders) { grid-template-columns:minmax(0,1fr); }
-.workspace .sla-controls-bar .sla-report-tools.has-repeated-orders { display:grid; grid-template-columns:minmax(0,1fr) minmax(280px,420px); grid-template-rows:auto; align-items:start; gap:20px; }
-.workspace .sla-controls-bar .has-repeated-orders>.sla-repeated-orders { grid-column:1; grid-row:1; min-width:0; }
-.workspace .sla-controls-bar .has-repeated-orders>.report-order-search { display:grid; grid-column:2; grid-row:1; grid-template-columns:minmax(0,1fr); }
-.workspace .sla-controls-bar .has-repeated-orders .report-order-search-label,.workspace .sla-controls-bar .has-repeated-orders .report-order-search>.search-input { grid-column:1; }
-@media(max-width:1000px) {
-  .workspace .sla-controls-bar .sla-report-tools.has-repeated-orders { grid-template-columns:minmax(0,1fr); }
-  .workspace .sla-controls-bar .has-repeated-orders>.report-order-search { grid-column:1; grid-row:2; }
-}
-
 .workspace .sla-status-workspace>.metrics{gap:16px}
 .workspace .sla-status-workspace>.metrics>.metric{min-height:128px;padding:20px 24px;border-radius:16px;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:10px;box-shadow:0 4px 14px #102a4308}
 .workspace .sla-status-workspace>.metrics>.metric>span{font-size:15px;line-height:1.5;font-weight:600}

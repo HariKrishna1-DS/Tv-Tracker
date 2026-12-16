@@ -2,17 +2,13 @@ import {NEW_ORDER_COLUMNS, newOrderRecord, newOrdersTsv, plainComment} from './n
 import {useActivity} from './LoadingExperience';
 import React, {useState, useMemo, useRef} from 'react';
 import {
-  ArrowLeftRight,
   ArrowDownToLine,
   Upload,
   RefreshCw,
   Search,
-  CheckCircle2,
-  Clock,
   FileSpreadsheet,
   Filter,
   X,
-  FileCheck2,
   Sparkles,
   ChevronDown,
   ChevronUp,
@@ -758,19 +754,63 @@ export default function SlaCompare({initialReport, queueTotals, onSelectQueueCat
         <div className="compare-source-info">
           <h2>Compare queue &amp; production</h2>
           <p className="compare-control-label"><FileSpreadsheet size={16} aria-hidden="true"/><span>{data.source_files || 'Production report'}</span></p>
-          <p className="muted">
-            {data?.preview_name || 'SLA queue'} · {data?.has_production?`${metrics.matched?.toLocaleString() || 0} matched orders`:'Upload a report to get started'}
-          </p>
+          <p className="muted">{data?.preview_name || 'SLA queue'}</p>
         </div>
-        <div className="metrics compare-queue-metrics" role="group" aria-label="SLA queue totals">
-          {comparisonCategories.map((category,index)=>(
-            <button key={category} type="button" className={`metric metric-action ${queueMetricColors[index]}`}
-              onClick={()=>onSelectQueueCategory(category)}>
-              <span>{category}</span>
-              <strong>{(queueTotals[category] ?? 0).toLocaleString()}</strong>
+        {data?.has_production && !isSearching && (
+          <div className="compare-kpis" role="group" aria-label="Comparison totals">
+            <button
+              type="button"
+              className={`compare-kpi matched ${filterType === 'matched' && !selectedSlaStatus ? 'active' : ''}`}
+              onClick={() => handleKpiClick('matched')}
+              title="Filter table to all matched orders in both reports and scroll down"
+            >
+              <div className="kpi-info">
+                <span className="kpi-label">Matched in Both</span>
+                <strong className="kpi-val">{metrics.matched?.toLocaleString() || 0}</strong>
+              </div>
+              <span className="kpi-tag">{metrics.total_sla ? `${Math.round((metrics.matched / metrics.total_sla) * 100)}% of queue` : ''}</span>
             </button>
-          ))}
-        </div>
+
+            <button
+              type="button"
+              className={`compare-kpi same ${filterType === 'same_status' && !selectedSlaStatus ? 'active' : ''}`}
+              onClick={() => handleKpiClick('same_status')}
+              title="Filter table to orders with identical status and scroll down"
+            >
+              <div className="kpi-info">
+                <span className="kpi-label">Identical Status</span>
+                <strong className="kpi-val">{metrics.same_status?.toLocaleString() || 0}</strong>
+              </div>
+              <span className="kpi-tag">Unchanged</span>
+            </button>
+
+            <button
+              type="button"
+              className={`compare-kpi moved ${filterType === 'status_moved' && !selectedSlaStatus ? 'active' : ''}`}
+              onClick={() => handleKpiClick('status_moved')}
+              title="Filter table to orders with moved/changed status and scroll down"
+            >
+              <div className="kpi-info">
+                <span className="kpi-label">Status Moved / Changed</span>
+                <strong className="kpi-val highlight">{metrics.status_moved?.toLocaleString() || 0}</strong>
+              </div>
+              <span className="kpi-tag">Highlighted Diffs</span>
+            </button>
+
+            <button
+              type="button"
+              className={`compare-kpi sla-only ${filterType === 'sla_only' && !selectedSlaStatus ? 'active' : ''}`}
+              onClick={() => handleKpiClick('sla_only')}
+              title="Filter table to new orders present only in SLA queue and scroll down"
+            >
+              <div className="kpi-info">
+                <span className="kpi-label">New Orders</span>
+                <strong className="kpi-val">{metrics.sla_only?.toLocaleString() || 0}</strong>
+              </div>
+              <span className="kpi-tag">In SLA / Not in Prod</span>
+            </button>
+          </div>
+        )}
         <div className="search-input">
           <Search size={15} />
           <input
@@ -786,6 +826,16 @@ export default function SlaCompare({initialReport, queueTotals, onSelectQueueCat
             </button>
           )}
         </div>
+      </div>
+
+      <div className="metrics compare-queue-metrics" role="group" aria-label="SLA queue totals">
+        {comparisonCategories.map((category,index)=>(
+          <button key={category} type="button" className={`metric metric-action ${queueMetricColors[index]}`}
+            onClick={()=>onSelectQueueCategory(category)}>
+            <span>{category}</span>
+            <strong>{(queueTotals[category] ?? 0).toLocaleString()}</strong>
+          </button>
+        ))}
       </div>
 
       {isSearching && <p className="comparison-search-status" role="status">
@@ -816,69 +866,6 @@ export default function SlaCompare({initialReport, queueTotals, onSelectQueueCat
         </div>
       ) : (
         <>
-          {/* Summary KPI Cards in Ordered Sequence (1: Matched in Both, 2: Identical, 3: Moved, 4: New Orders) */}
-          <div className="compare-kpis">
-            {/* Card 1: Matched in Both */}
-            <button
-              type="button"
-              className={`compare-kpi matched ${filterType === 'matched' && !selectedSlaStatus ? 'active' : ''}`}
-              onClick={() => handleKpiClick('matched')}
-              title="Filter table to all matched orders in both reports and scroll down"
-            >
-              <div className="kpi-icon"><FileCheck2 size={20} /></div>
-              <div className="kpi-info">
-                <span className="kpi-label">Matched in Both</span>
-                <strong className="kpi-val">{metrics.matched?.toLocaleString() || 0}</strong>
-              </div>
-              <span className="kpi-tag">{metrics.total_sla ? `${Math.round((metrics.matched / metrics.total_sla) * 100)}% of queue` : ''}</span>
-            </button>
-
-            {/* Card 2: Identical Status */}
-            <button
-              type="button"
-              className={`compare-kpi same ${filterType === 'same_status' && !selectedSlaStatus ? 'active' : ''}`}
-              onClick={() => handleKpiClick('same_status')}
-              title="Filter table to orders with identical status and scroll down"
-            >
-              <div className="kpi-icon"><CheckCircle2 size={20} /></div>
-              <div className="kpi-info">
-                <span className="kpi-label">Identical Status</span>
-                <strong className="kpi-val">{metrics.same_status?.toLocaleString() || 0}</strong>
-              </div>
-              <span className="kpi-tag">Unchanged</span>
-            </button>
-
-            {/* Card 3: Status Moved / Changed */}
-            <button
-              type="button"
-              className={`compare-kpi moved ${filterType === 'status_moved' && !selectedSlaStatus ? 'active' : ''}`}
-              onClick={() => handleKpiClick('status_moved')}
-              title="Filter table to orders with moved/changed status and scroll down"
-            >
-              <div className="kpi-icon"><ArrowLeftRight size={20} /></div>
-              <div className="kpi-info">
-                <span className="kpi-label">Status Moved / Changed</span>
-                <strong className="kpi-val highlight">{metrics.status_moved?.toLocaleString() || 0}</strong>
-              </div>
-              <span className="kpi-tag">Highlighted Diffs</span>
-            </button>
-
-            {/* Card 4: New Orders */}
-            <button
-              type="button"
-              className={`compare-kpi sla-only ${filterType === 'sla_only' && !selectedSlaStatus ? 'active' : ''}`}
-              onClick={() => handleKpiClick('sla_only')}
-              title="Filter table to new orders present only in SLA queue and scroll down"
-            >
-              <div className="kpi-icon"><Clock size={20} /></div>
-              <div className="kpi-info">
-                <span className="kpi-label">New Orders</span>
-                <strong className="kpi-val">{metrics.sla_only?.toLocaleString() || 0}</strong>
-              </div>
-              <span className="kpi-tag">In SLA / Not in Prod</span>
-            </button>
-          </div>
-
       {/* SLA STATUS SUMMARY TABLE (Based on Production Report) */}
       <div className="sla-summary-section">
         <div className="section-subheading">
