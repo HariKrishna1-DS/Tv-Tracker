@@ -25,7 +25,7 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
     notify=()=>{},canRun=()=>true,clock=Date.now,after=setTimeout,cancel=clearTimeout}) {
   const {atomic,store,defaults,digest,day,limits,usage,identity,commentKey}=require(path.join(workerRoot,'storage.cjs'));
   let child, active, stopping, key, account, db, lastError='', timer, nextCheck, monitor, config;
-  let summaries, catalog, changed, commentIndex, version=0;
+  let summaries, catalog, changed, commentIndex, reviews, version=0;
   function open() {
     if(!key) {
       if (!safeStorage.isEncryptionAvailable()) throw Error('Windows encryption is unavailable.');
@@ -49,7 +49,7 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       config={...defaults,minutes:15,enabled:!!saved.key,...saved};
       account=id;
       db=next;
-      summaries=catalog=changed=commentIndex=null;
+      summaries=catalog=changed=commentIndex=reviews=null;
       lastError='';
     }
   }
@@ -113,9 +113,34 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
   function withComments(row) {
     commentIndex ??= new Map(db.read('comment-index',[]));
     const comments=commentIndex.get(commentKey(row));
-    return comments ? {...row,commentCount:comments.count,commentPreview:comments.preview} : row;
+    return comments ? {...row,commentCount:comments.count,commentPreview:comments.preview,
+      commentsIncomplete:comments.incomplete} : row;
+  }
+  // A final review belongs to the order. Its automated assessments remain immutable.
+  function reviewed(row) {
+    if(!row.ready) return row;
+    const edits=reviews.get(identity(row));
+    if(!edits?.length) return row;
+    return {...row,analysisStatus:row.status,status:edits.at(-1).status,review:edits.at(-1),reviewCount:edits.length};
+  }
+  function saveReview(input) {
+    const row=index().history.find(item=>item.runId===input.id && item.index===input.index);
+    if(!row?.ready || row.id!==input.orderId || (row.reviewCount||0)!==input.reviewCount)
+      throw Error('This result changed. Open the latest assessment and try again.');
+    if(!['ACCEPTED','DISPUTED'].includes(input.status) || typeof input.reason!=='string' || input.reason.length>2000)
+      throw Error('Choose Accepted or Disputed and keep the review note within 2,000 characters.');
+    const id=identity(row);
+    const next=new Map(reviews);
+    const edit={status:input.status,reason:input.reason.trim(),at:clock(),runId:row.runId,index:row.index};
+    next.set(id,[...(reviews.get(id)||[]),edit]);
+    db.write('reviews',[...next]);
+    reviews=next;
+    catalog=null;
+    broadcast();
+    return state(input.selected);
   }
   function index() {
+    reviews ??= new Map(db.read('reviews',[]));
     if(!summaries) {
       // Completed runs are immutable. Keep an encrypted, rebuildable row
       // index so reopening history doesn't require decrypting every run.
@@ -162,7 +187,8 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       if(row.firstSeen<=snapshot.at) return {...row,presence:'absent'};
       return row;
     };
-    const history=[...rows.values()].sort((a,b)=>b.firstSeen-a.firstSeen).map(row=>withPresence(withComments(row)));
+    const decorate=row=>withPresence(withComments(reviewed(row)));
+    const history=[...rows.values()].sort((a,b)=>b.firstSeen-a.firstSeen).map(decorate);
     for(const row of history) {
       const date=day(row.firstSeen);
       if(!days.has(date)) days.set(date,{date,total:0,accepted:0,disputed:0,review:0});
@@ -173,11 +199,11 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       if(row.status==='REVIEW_REQUIRED') counts.review++;
     }
     const trend=[...days.values()].sort((a,b)=>b.date.localeCompare(a.date));
-    catalog={runs,trend,history,withPresence,reviewRetries,version:++version};
+    catalog={runs,trend,history,decorate,reviewRetries,version:++version};
     return catalog;
   }
   function state(id,since) {
-    const {runs,trend,history,withPresence,version}=index();
+    const {runs,trend,history,decorate,version}=index();
     const {rpm,tpm,rpd,enabled,minutes}=config;
     const runId=id || active || runs[0]?.id;
     if(runId && !runs.some(r=>r.id===runId)) throw Error('Unknown SearchFix run.');
@@ -188,7 +214,7 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
         current.current=null;
         current.message='Analysis was interrupted. Resume the unfinished orders.';
       }
-      current.orders=summaries.get(runId).orders.map(row=>withPresence(withComments(row)));
+      current.orders=summaries.get(runId).orders.map(decorate);
       delete current.commentsPending;
     }
     const counts=usage(store(folder,key).read('usage'));
@@ -337,6 +363,13 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       try {
         if(message?.type==='release-pending') updateMonitor({blocked:message.message,manualPause:false});
         if(message?.type==='scan') {
+          // Keep sightings even when every result was already saved and the
+          // empty analysis run is discarded. Each check counts at most once.
+          for(const orderId of new Set(message.activeIds || [])) {
+            const name='checks-'+digest(orderId);
+            const checks=db.read(name,[]);
+            if(checks.at(-1)!==message.scan.at) db.write(name,[...checks,message.scan.at]);
+          }
           const presence=Array.isArray(message.activeIds) ? {queuePresence:{at:message.scan.at,ids:message.activeIds}} : {};
           updateMonitor({...presence,lastCheck:message.scan,unread:(monitor.unread||0)+message.scan.added,problem:null});
           catalog=null;
@@ -390,17 +423,23 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       if(monitor.unread) {updateMonitor({unread:0});broadcast();}
       return badge();
     }
+    if(action==='review') return saveReview(input);
     if (action==='details' || action==='comments') {
       if(!/^\d{13}$/.test(input.id) || !Number.isSafeInteger(input.index) || input.index<0) throw Error('Invalid order.');
       const name='result-'+input.id+'-'+input.index;
-      if(action==='details') return db.read(name);
       index();
       const row=summaries.get(input.id)?.orders[input.index];
       if(!row) throw Error('Unknown SearchFix order.');
+      if(action==='details') {
+        const result=db.read(name);
+        const edits=reviews.get(identity(row));
+        if(!result && row.ready) throw Error('The saved assessment could not be found.');
+        return {...result,reviews:edits,checks:db.read('checks-'+digest(identity(row)),[])};
+      }
       const captured=db.read(commentKey(row));
-      if(captured) return captured;
+      if(captured?.comments.length || (captured && !captured.incomplete)) return captured;
       const selected=db.read(name)?.commentAnalysis?.selectedComment;
-      return selected ? {comments:[selected],previousAssessment:true} : null;
+      return selected ? {comments:[selected],previousAssessment:true} : captured;
     }
     if (action==='watch') return saveSettings(action,input);
     if (action==='release') {

@@ -95,10 +95,13 @@ export function readOrderPage(settings, captureErrors = false) {
     return `${String(hour).padStart(2, "0")}:${match[2]}:${match[3] || "00"}`;
   };
   const dataTraceComments = commentRoot?.id.endsWith("_OrderCommentControl1_dgComments");
-  const comments = commentRoot ? all(commentRoot, settings.commentRow).filter(visible).map(row => {
+  // Keep the existing visible analysis window separate from the local archive.
+  const archivedComments = [];
+  const comments = [];
+  function readComment(row) {
     if (dataTraceComments) {
-      const cells = row.children;
-      if (cells.length !== 4 || row.querySelector("select")) return {text:""};
+      const cells = row.cells;
+      if (!cells || row.closest('table')!==commentRoot || cells.length < 4 || row.querySelector("select,th")) return;
       const stamp = text(cells[1]);
       return {author:text(cells[2]), date:normalizeDate(stamp), time:normalizeTime(stamp), text:text(cells[3])};
     }
@@ -110,7 +113,22 @@ export function readOrderPage(settings, captureErrors = false) {
       time: normalizeTime(value(query(row, settings.time) || cellFor(row, /^time$/i), "data-time") || dateText),
       text: text(query(row, settings.text) || cellFor(row, /^(comment|comments|comment text)$/i))
     };
-  }).filter(c => c.text) : [];
+  }
+  for(const row of commentRoot ? all(commentRoot,settings.commentRow) : []) {
+    const comment=readComment(row);
+    if(!comment?.text) continue;
+    archivedComments.push(comment);
+    if(visible(row)) comments.push(comment);
+  }
+  const countText=dataTraceComments && text(document.querySelector('[id*="OrderCommentControl"][id*="TotalComment"]'));
+  const totalMatch=dataTraceComments && ((countText || '').match(/^([\d,]+)(?:\s+Total Comments?)?$/i)
+    || document.body.innerText.match(/([\d,]+)\s+Total Comments?\b/i));
+  const commentTotal=totalMatch ? Number(totalMatch[1].replaceAll(',','')) : null;
+  const commentPages=dataTraceComments ? all(commentRoot,'a[href]').map(link=>{
+    if(link.closest('tr')?.cells.length>=4) return null;
+    const match=link.getAttribute('href').match(/^javascript:__doPostBack\('([\w$]+OrderCommentControl\d+\$dgComments)',\s*'Page\$(\d+|Next)'\);?$/i);
+    return match && match[1].replaceAll('$','_')===commentRoot.id ? {control:match[1],argument:match[2]} : null;
+  }).filter(Boolean) : [];
   const orderElement = query(document, settings.order);
   const orderNumber = value(orderElement, "data-order-number");
   const attachmentRoot = query(document, settings.attachments) || findTable(/^(attachment|attachments|file name|filename)$/i);
@@ -173,6 +191,7 @@ export function readOrderPage(settings, captureErrors = false) {
 
   return {
     pageUrl: location.href, title: document.title, orderNumber, comments, commentsVisible: visible(commentRoot),
+    archivedComments,commentTotal,commentPages,
     tasks: tasksWithPage,
     scanDiagnostics,
     pager,

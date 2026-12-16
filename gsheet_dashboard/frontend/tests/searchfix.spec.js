@@ -1,4 +1,6 @@
 import {test,expect} from '@playwright/test';
+import {readFile} from 'node:fs/promises';
+import {read,utils,CFB} from '../../eta/vendor/xlsx.mjs';
 import {workspaceFixture} from './workspace-fixture.js';
 
 test('SearchFix saves settings, lists the active order and restores history across navigation',async({page})=>{
@@ -69,8 +71,8 @@ test('SearchFix saves settings, lists the active order and restores history acro
   await expect(page.locator('.sf-now')).toContainText('DEMO-1045');
   await page.screenshot({path:'../../desktop/test-output/searchfix-preview.png'});
   await expect(page.getByText('6 new')).toBeVisible();
-  await expect(page.locator('.sf tbody')).toContainText('12/14/2026 8:40 AM');
-  await expect(page.locator('.sf tbody')).toContainText('First seen');
+  await expect(page.getByRole('table',{name:'SearchFix orders'})).toContainText('12/14/2026 8:40 AM');
+  await expect(page.getByRole('table',{name:'SearchFix orders'})).toContainText('First seen');
   await expect(page.getByText('Local budget')).toHaveCount(0);
   await page.getByRole('searchbox',{name:'Search orders'}).fill('OLD-987');
   await button('OLD-987').click();
@@ -83,7 +85,7 @@ test('SearchFix saves settings, lists the active order and restores history acro
   await button('SLA Status').click();
   await button('SearchFix').click();
   await page.getByLabel('Filter by status').selectOption('DISPUTED');
-  await expect(page.locator('.sf tbody tr')).toHaveCount(1);
+  await expect(page.getByRole('table',{name:'SearchFix orders'}).locator('tbody tr')).toHaveCount(1);
   await button('Pause').click();
   await button('Resume').click();
   await button('Pause').click();
@@ -157,9 +159,10 @@ test('manual restart separates old results, filtered saved orders and the live q
   await expect(dialog).toContainText('SAMPLE-1002');
   await button('Restart 1 order').click();
   await expect(history).toHaveValue('3');
-  await expect(page.locator('.sf tbody tr')).toHaveCount(1);
-  await expect(page.locator('.sf tbody')).toContainText('Queued');
-  await expect(page.locator('.sf tbody')).not.toContainText('Saved');
+  const table=page.getByRole('table',{name:'SearchFix orders'});
+  await expect(table.locator('tbody tr')).toHaveCount(1);
+  await expect(table.locator('tbody')).toContainText('Queued');
+  await expect(table.locator('tbody')).not.toContainText('Saved');
   expect(await page.evaluate(()=>window.restarts[0].rows)).toEqual([{id:'1',index:2}]);
   await history.selectOption('');
   await page.getByLabel('Filter by status').selectOption('REVIEW_REQUIRED');
@@ -168,7 +171,7 @@ test('manual restart separates old results, filtered saved orders and the live q
   await page.screenshot({path:'../../desktop/test-output/searchfix-restart.png'});
   await button('Restart 2 orders').click();
   await expect(history).toHaveValue('4');
-  await expect(page.locator('.sf tbody tr')).toHaveCount(2);
+  await expect(table.locator('tbody tr')).toHaveCount(2);
   expect(await page.evaluate(()=>window.restarts[1].rows)).toEqual([{id:'1',index:0},{id:'1',index:4}]);
   await history.selectOption('');
   await button('Restart analysis').click();
@@ -181,7 +184,7 @@ test('manual restart separates old results, filtered saved orders and the live q
   expect(await page.locator('.sf').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
 });
 
-test('SearchFix filters by arrival day and shows active orders before saved history',async({page})=>{
+test('SearchFix uses first seen IST for filters, reviews, findings and saved exports',async({page})=>{
   const fixture=workspaceFixture(3);
   await page.route('**/api/**',route=>route.fulfill({json:fixture.response(new URL(route.request().url()).pathname)}));
   await page.addInitScript(()=>{
@@ -189,33 +192,115 @@ test('SearchFix filters by arrival day and shows active orders before saved hist
     const history=[
       {orderNumber:'TODAY-OLD',arrivalTime:'12/15/2026 6:00 AM',presence:'absent'},
       {orderNumber:'YESTERDAY-ACTIVE',arrivalTime:'12/14/2026 5:50 PM',presence:'active'},
-      {orderNumber:'TODAY-ACTIVE',arrivalTime:'2026-12-15T06:00:00',presence:'active'},
+      {orderNumber:'TODAY-ACTIVE',arrivalTime:'12/08/2026 4:30 PM',presence:'active'},
       {orderNumber:'HISTORY-ONLY',arrivalTime:'12/07/2026 2:00 PM',presence:'absent'},
       {orderNumber:'FIRST-SEEN-ONLY'}
-    ].map((row,index)=>({...row,firstSeen,index,runId:'1',ready:true,linked:true,status:'ACCEPTED'}));
+    ].map((row,index)=>({...row,firstSeen:firstSeen-(index===1?1:index===3?8:0)*86400000,index,id:String(index),
+      runId:'1',ready:true,linked:true,status:'ACCEPTED',categories:['MISSING_DEED','MISSING_DEED']}));
     const data={connected:true,hasKey:true,today:'2026-12-15',trend:[],runs:[],history};
     window.desktop={onCommand:()=>()=>{},getSettings:async()=>({}),
-      searchFix:async action=>action==='badge'||action==='seen'?{unread:0}:structuredClone(data)};
+      searchFix:async (action,input)=>{
+        if(action==='badge'||action==='seen') return {unread:0};
+        const order=history[input.index];
+        if(action==='review') Object.assign(order,{analysisStatus:'ACCEPTED',status:input.status,reviewCount:1,
+          review:{status:input.status,at:firstSeen,reason:input.reason}});
+        if(action==='details') return {status:'ACCEPTED',reason:'Original finding',checks:[order.firstSeen],
+          reviews:order.review?[order.review]:[],issues:[{issueType:'MISSING_DEED',claim:'Check deed',decision:'ACCEPTED'}]};
+        if(action==='comments') return {captured:firstSeen,comments:[{author:'Client',text:'=SUM(1,2) <test> & evidence'},
+          {author:'Client',text:'Extended comment '+ 'a'.repeat(34000)+' end of comment'}]};
+        return structuredClone(data);
+      }};
   });
   await page.goto('/');
   await page.getByRole('button',{name:'SearchFix',exact:true}).click();
-  const rows=page.locator('.sf tbody tr');
-  const filter=page.getByLabel('Filter by arrival date');
+  const rows=page.getByRole('table',{name:'SearchFix orders'}).locator('tbody tr');
+  const filter=page.getByLabel('Filter by first seen date');
   await expect(filter).toHaveValue('today');
   await expect(rows).toHaveCount(3);
   await expect(rows.first()).toContainText('TODAY-ACTIVE');
   await expect(rows.first()).toContainText('Active in TitleVision');
   await expect(rows.nth(1)).toContainText('Not in last queue check');
   await expect(rows.last()).toContainText('FIRST-SEEN-ONLY');
+  await expect(page.locator('.sf-total strong')).toHaveText('3');
+  const findings=page.getByRole('table',{name:'Error findings'}).locator('tbody td');
+  await expect(findings).toHaveText(['Missing deed','3','3','0','0']);
   await filter.selectOption('yesterday');
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('YESTERDAY-ACTIVE');
   await filter.selectOption('custom');
-  await page.getByLabel('Choose arrival date').fill('2026-12-07');
+  await page.getByLabel('Choose first seen date').fill('2026-12-07');
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('HISTORY-ONLY');
+  await page.getByRole('button',{name:'Edit status for HISTORY-ONLY'}).click();
+  await page.getByLabel('Final status').selectOption('DISPUTED');
+  await page.getByLabel('Review note').fill('Verified locally');
+  await page.getByRole('button',{name:'Save status'}).click();
+  await expect(rows.first()).toContainText('Disputed');
+  await expect(page.locator('.sf-disputed strong')).toHaveText('1');
+  await expect(findings).toHaveText(['Missing deed','1','0','1','0']);
+  await page.getByRole('button',{name:'HISTORY-ONLY',exact:true}).click();
+  await expect(page.getByRole('dialog')).toContainText('Original analysis · Accepted');
+  await expect(page.getByRole('dialog')).toContainText('Verified locally');
+  await page.keyboard.press('Escape');
+  for(const ext of ['txt','docx','xlsx']) {
+    await page.getByLabel('Export format').selectOption(ext);
+    const pending=page.waitForEvent('download',{timeout:8000});
+    await page.getByRole('button',{name:'Export (1)'}).click();
+    const file=await pending;
+    expect(file.suggestedFilename()).toBe('SearchFix-2026-12-07.'+ext);
+    const bytes=await readFile(await file.path());
+    if(ext==='xlsx') {
+      const book=read(bytes,{type:'buffer'});
+      const sheet=name=>utils.sheet_to_json(book.Sheets[name],{header:1});
+      expect(sheet('Orders')).toHaveLength(2);
+      expect(sheet('Orders')[1]).toEqual(expect.arrayContaining(['HISTORY-ONLY','Disputed','Verified locally','Accepted','Original finding']));
+      expect(sheet('Findings')[1]).toEqual(['Missing deed',1,0,1,0]);
+      expect(book.Sheets.Comments.E2.t).toBe('s');
+      expect(book.Sheets.Comments.E2.f).toBeUndefined();
+      expect(sheet('Comments').slice(2).map(row=>row[4]).join('')).toBe('Extended comment '+ 'a'.repeat(34000)+' end of comment');
+    } else {
+      const text=ext==='txt'?bytes.toString('utf8'):Buffer.from(CFB.find(CFB.read(bytes,{type:'buffer'}),'/word/document.xml').content).toString('utf8');
+      for(const value of ['HISTORY-ONLY','Verified locally','Original finding','Disputed','Missing deed','2026-12-07']) expect(text).toContain(value);
+      expect(text).not.toContain('TODAY-ACTIVE');
+      expect(text).toContain('end of comment');
+    }
+    await file.saveAs('../../desktop/test-output/'+file.suggestedFilename());
+  }
   await filter.selectOption('all');
   await expect(rows).toHaveCount(5);
-  await expect(rows.first()).toContainText('YESTERDAY-ACTIVE');
-  await expect(rows.nth(1)).toContainText('TODAY-ACTIVE');
+  await expect(rows.first()).toContainText('TODAY-ACTIVE');
+  await expect(rows.nth(1)).toContainText('YESTERDAY-ACTIVE');
+  await expect(findings).toHaveText(['Missing deed','5','4','1','0']);
+});
+
+test('live IST counts update on checks and export includes rows beyond Show more',async({page})=>{
+  const fixture=workspaceFixture(3);
+  await page.route('**/api/**',route=>route.fulfill({json:fixture.response(new URL(route.request().url()).pathname)}));
+  await page.addInitScript(()=>{
+    const firstSeen=Date.parse('2026-12-15T18:30:00Z');
+    const history=Array.from({length:51},(_,index)=>({id:String(index),index,runId:'1',orderNumber:'CHECK-'+index,
+      firstSeen,arrivalTime:'12/14/2026 5:45 PM',ready:false,status:'QUEUED'}));
+    const data={today:'2026-12-16',history,runs:[],connected:true,hasKey:true,trend:[]};
+    window.desktop={onCommand:()=>()=>{},getSettings:async()=>({}),onSearchFix:fn=>{
+      window.finishOrder=()=>{Object.assign(history[0],{status:'ACCEPTED',ready:true,categories:['NAME_SEARCH']});fn({unread:0});};
+      return ()=>{};
+    },searchFix:async(action,input)=>{
+      if(action==='badge'||action==='seen')return {unread:0};
+      if(action==='details')return {status:history[input.index].status};
+      if(action==='comments')return null;
+      return structuredClone(data);
+    }};
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'SearchFix',exact:true}).click();
+  await expect(page.locator('.sf-total strong')).toHaveText('51');
+  await expect(page.locator('.sf-accepted strong')).toHaveText('0');
+  await page.evaluate(()=>window.finishOrder());
+  await expect(page.locator('.sf-accepted strong')).toHaveText('1');
+  await expect(page.getByRole('table',{name:'SearchFix orders'}).locator('tbody tr')).toHaveCount(50);
+  await page.getByLabel('Export format').selectOption('txt');
+  const pending=page.waitForEvent('download',{timeout:8000});
+  await page.getByRole('button',{name:'Export (51)'}).click();
+  const file=await pending;
+  expect(await readFile(await file.path(),'utf8')).toContain('Order · CHECK-50');
 });

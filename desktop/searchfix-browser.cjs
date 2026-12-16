@@ -55,6 +55,17 @@ test('minimized Chrome reads the queue and the Typed Report and releases Typing 
       return html(queue(1));
     }
     if(url.pathname==='/page2')return html(wrongCount?queue(2).replace('4 items','5 items'):queue(2));
+    if(url.pathname==='/OrderOverview.aspx' && url.searchParams.get('PublicOrderId')==='history')return html(
+      `<form><div data-order-number="TEST-1"></div>3 Total Comments
+        <table id="ctl00_OrderCommentControl1_dgComments">
+          <tr><td></td><td>2026-12-16 15:30</td><td>Client</td><td>Latest</td></tr>
+          <tr hidden><td></td><td>2026-12-16 15:20</td><td>Client</td><td>Hidden row</td></tr>
+          <tr><td colspan="4"><a href="javascript:__doPostBack('ctl00$OrderCommentControl1$dgComments','Page$2')">2</a></td></tr>
+        </table></form>
+        <script>window.__doPostBack=(id,arg)=>{
+          if(id==='ctl00$OrderCommentControl1$dgComments' && arg==='Page$2')
+            document.querySelector('table').innerHTML='<tr><td></td><td>2026-12-15 15:30</td><td>Client</td><td>Older row</td></tr>';
+        }</script>`);
     if(url.pathname==='/OrderOverview.aspx')return html(
       '<div data-order-number="TEST-1"></div><table id="ctl00_OrderCommentControl1_dgComments">'+
       '<tr><td>Flag</td><td>TimeStamp<select><option>All</option></select></td><td>User</td><td></td></tr>'+
@@ -145,6 +156,11 @@ test('minimized Chrome reads the queue and the Typed Report and releases Typing 
   assert.equal(refreshed,false);
   gridAvailable=true;
   const portal=new Portal(page,noop,noop);
+  const history=await portal.readCommentHistory({...tasks[0],id:'history',url:base+'/OrderOverview.aspx?PublicOrderId=history'});
+  assert.equal(history.commentsIncomplete,false);
+  assert.equal(history.commentTotal,3);
+  assert.deepEqual(history.comments.map(c=>c.text),['Latest']);
+  assert.deepEqual(history.archivedComments.map(c=>c.text),['Latest','Hidden row','Older row']);
   await assert.rejects(portal.readOverview({...tasks[0],id:'different'}),/safe Order Overview link/);
   const snapshot=await portal.readOverview(tasks[0]);
   assert.equal(snapshot.commentsVisible,true);

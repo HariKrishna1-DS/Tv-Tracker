@@ -11,9 +11,11 @@
 .sf-heading p {color:var(--muted); margin-top:4px}
 .sf-stats {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)) minmax(236px,1.65fr); gap:12px; margin-top:-5px}
 .sf-stat,.sf-trends,.sf-panel,.sf-monitor {background:var(--surface);border:1px solid var(--line);border-radius:13px; min-width:0}
-.sf-stat,.sf-trends,.sf-monitor {padding:16px 18px}
+.sf-monitor {padding:16px 18px}
+.sf-stat,.sf-trends {padding:10px 14px}
+.sf-stat {display:grid;align-content:center}
 .sf-stat>div,.sf-trends,.sf-history {color:var(--text);font-weight:550;font-size:13px}
-.sf-stat strong {display:block;font-size:29px;font-weight:620;margin-top:6px;line-height:1.1}
+.sf-stat strong {display:block;font-size:24px;font-weight:620;margin-top:4px;line-height:1.1}
 .sf-total svg,.sf-ACTIVE {color:var(--accent)}
 .sf-accepted svg,.sf-ACCEPTED {color:var(--positive)}
 .sf-disputed svg,.sf-DISPUTED {color:var(--summary-blue)}
@@ -24,7 +26,7 @@
 .sf-trends small i:last-child,.sf-bars i:last-child {background:#7896ce}
 .sf-bars {display:flex;justify-content:space-between; margin-top:6px; border-bottom:0}
 .sf-bars>div {text-align:center; font-size:10px;color:var(--muted); min-width:20px}
-.sf-bars>div>div {display:flex;height:33px;justify-content:center;align-items:end;gap:2px;border-bottom:1px solid var(--line);margin-bottom:3px}
+.sf-bars>div>div {display:flex;height:20px;justify-content:center;align-items:end;gap:2px;border-bottom:1px solid var(--line);margin-bottom:2px}
 .sf-bars i {width:7px;border-radius:3px 3px 0 0}
 .sf-panel {overflow:hidden}
 .sf-pad {padding:15px 19px}
@@ -47,7 +49,9 @@
 .sf th:nth-child(4) {width:135px}
 .sf th:last-child {width:46px}
 .sf th.sf-comments-heading {width:25%}
-.sf-assessment small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sf-assessment small {white-space:normal}
+.workspace .sf .sf-panel td:has(>.sf-badge) {padding-inline:9px!important;text-overflow:clip}
+.sf td .sf-badge {max-width:100%;white-space:normal}
 .sf td.sf-assessment>span {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .sf td button {background:none;border:0;padding:0;font-size:13px;color:var(--accent);font-weight:600;text-align:left}
 .sf tr:has(button) {cursor:pointer}
@@ -69,7 +73,12 @@ dialog.sf-modal {width:min(645px,92vw);overflow:auto;max-height:88vh}
 .sf-body section {border-top:1px solid var(--line);padding-top:16px}
 .sf-body [role=alert] {color:var(--danger)}
 .sf-body .sf-actions {justify-content:end}
-@media(max-width:1200px){.sf-stat,.sf-trends {padding:14px 11px}.sf-stats {gap:6px}.sf-stat>div{font-size:12px;gap:4px}.sf th,.sf td {padding:10px}.sf th:nth-child(4){width:125px}}
+@media(max-width:1200px){.sf-stat,.sf-trends {padding:9px 11px}.sf-stats {gap:6px}.sf-stat>div{font-size:12px;gap:4px}.sf th,.sf td {padding:10px}.sf th:nth-child(4){width:125px}}
+.sf td button.sf-edit {font-size:12px;gap:5px;margin-top:5px;cursor:pointer}
+.sf-review :is(select,textarea) {background:var(--surface);color:var(--ink);font:inherit;font-weight:400;padding:9px;border:1px solid var(--line);border-radius:8px;resize:vertical}
+.sf .sf-findings table th {width:16%}
+.sf .sf-findings table th:first-child {width:36%}
+.sf .sf-findings :is(th,td):not(:first-child) {text-align:center;font-variant-numeric:tabular-nums}
 @media(max-width:1030px){.sf-stats {grid-template-columns:repeat(4,minmax(0,1fr))}.sf-trends{grid-column:1/-1}.sf-line.sf-heading{align-items:start;flex-direction:column}}
 
 .sf-history {white-space:nowrap}

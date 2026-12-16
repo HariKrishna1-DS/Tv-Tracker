@@ -46,14 +46,29 @@ export function planCheck(tasks,known,canAnalyze=true,now=Date.now(),restart=fal
 // Keep the rendered thread encrypted per order and expose only its summary
 // in the table. Routine auto-suspend messages stay in the thread.
 export function saveOrderComments(db,index,task,snapshot) {
-  if(!snapshot.commentsVisible) return false;
+  if(!snapshot.commentsVisible && !snapshot.archivedComments?.length && !snapshot.commentsIncomplete) return false;
   const key=storage.commentKey(task);
-  const comments=snapshot.comments;
-  const revision=storage.digest(JSON.stringify(comments));
+  const incoming=snapshot.archivedComments || snapshot.comments || [];
+  const incomplete=!!snapshot.commentsIncomplete;
+  const revision=storage.digest(JSON.stringify([incoming,incomplete,snapshot.commentTotal]));
   if(index.get(key)?.revision===revision) return false;
+  // Match occurrences, not just text. Different workflows can legitimately
+  // have identical comments even down to the same author and timestamp.
+  const signature=comment=>JSON.stringify([comment.date,comment.time,comment.author,comment.text]);
+  const remaining=new Map();
+  for(const comment of incoming) {
+    const id=signature(comment);
+    remaining.set(id,(remaining.get(id)||0)+1);
+  }
+  const comments=[...incoming];
+  for(const comment of db.read(key)?.comments || []) {
+    const id=signature(comment);
+    if(remaining.get(id)) remaining.set(id,remaining.get(id)-1);
+    else comments.push(comment);
+  }
   const latest=comments.find(comment=>!/TV Auto[ -]?Suspend|Auto-Suspended task/i.test(comment.text)) || comments[0];
-  db.write(key,{comments,captured:Date.now()});
-  index.set(key,{revision,count:comments.length,preview:latest?.text.slice(0,240)||''});
+  db.write(key,{comments,captured:Date.now(),incomplete,expected:snapshot.commentTotal,received:incoming.length});
+  index.set(key,{revision,count:comments.length,incomplete,preview:latest?.text.slice(0,240)||''});
   db.write('comment-index',[...index]);
   return true;
 }
@@ -133,7 +148,12 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
     }
     if(reportPath && (!run.recheck || run.orders.length!==1)) throw pause('Choose one order for the local Typed Report.');
     portal=new Portal(page,progress,check,reportPath);
-    portal.onComments=captureComments;
+    portal.onComments=(task,snapshot)=>{
+      if(!snapshot.commentPages.length && (snapshot.commentTotal==null || snapshot.archivedComments.length>=snapshot.commentTotal))
+        captureComments(task,snapshot);
+    };
+    if(!run.commentsPending && (run.recheck || run.restart==='saved'))
+      run.commentsPending=run.orders.filter(task=>task.url && task.status==='QUEUED').reverse();
     // Capture the queue's comments before asking for a Gemini key, including
     // active orders whose existing assessment will be skipped.
     while(run.commentsPending?.length) {
@@ -141,12 +161,12 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
       const task=run.commentsPending.at(-1);
       progress('Reading TitleVision comments for '+task.orderNumber);
       let snapshot;
-      try {snapshot=await portal.readOverview(task);}
+      try {snapshot=await portal.readCommentHistory(task);}
       catch {
         check();
         if(page.isClosed()) throw pause('The browser was closed. Resume to read the remaining order comments.');
       }
-      if(snapshot) captureComments(task,snapshot);
+      captureComments(task,snapshot || {commentsIncomplete:true});
       run.commentsPending.pop();
       save('updated');
     }

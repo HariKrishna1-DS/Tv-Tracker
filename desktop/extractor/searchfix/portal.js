@@ -317,11 +317,61 @@ export class Portal {
     for(let n=0;n<12;n++) {
       this.check();
       snapshot=await this.page.evaluate(readOrderPage,DEFAULT_SETTINGS);
-      if (snapshot.orderNumber && snapshot.comments.length) break;
+      if (snapshot.orderNumber && (snapshot.archivedComments.length || snapshot.commentTotal===0)) {
+        if(snapshot.commentTotal==null || snapshot.archivedComments.length>=snapshot.commentTotal ||
+           snapshot.commentPages.length) break;
+      }
       await sleep(500);
     }
     if (snapshot.orderNumber!==task.orderNumber || snapshot.pageUrl!==task.url) throw Error('The order does not match the queue.');
     return snapshot;
+  }
+  async readCommentHistory(task) {
+    const first=await this.readOverview(task);
+    const archive=[...first.archivedComments];
+    const seen=new Set([JSON.stringify(archive)]);
+    let page=first;
+    let incomplete=false;
+    // Only the order comment grid's own ASP.NET read-only paging commands
+    // are eligible. Never follow order, flag, edit or Add controls.
+    for(let number=2;page.commentPages.length;number++) {
+      if(first.commentTotal!=null && archive.length>=first.commentTotal) break;
+      const next=page.commentPages.find(link=>link.argument===String(number)) ||
+        page.commentPages.find(link=>link.argument.toLowerCase()==='next');
+      if(!next) {
+        incomplete=page.commentPages.some(link=>Number(link.argument)>number);
+        break;
+      }
+      this.check();
+      try {
+        const advanced=await this.page.evaluate((url,{control,argument})=>{
+          const grid=document.querySelector('[id$="_OrderCommentControl1_dgComments"]');
+          const form=grid?.closest('form');
+          if(location.href!==url || !form || new URL(form.action).href!==url) return false;
+          if(control.replaceAll('$','_')!==grid.id || !/^(\d+|Next)$/i.test(argument)) return false;
+          window.__doPostBack(control,'Page$'+argument);
+          return true;
+        },task.url,next);
+        if(!advanced) throw Error('Comment pagination unavailable.');
+        for(let attempt=0;attempt<24;attempt++) {
+          this.check();
+          await sleep(300);
+          page=await this.page.evaluate(readOrderPage,DEFAULT_SETTINGS).catch(()=>null);
+          if(page?.pageUrl===task.url && page.orderNumber===task.orderNumber && page.archivedComments.length &&
+             !seen.has(JSON.stringify(page.archivedComments))) break;
+          page=null;
+        }
+        if(!page) throw Error('Comment page could not be verified.');
+        seen.add(JSON.stringify(page.archivedComments));
+        archive.push(...page.archivedComments);
+      } catch(error) {
+        if(error.pause || this.page.isClosed()) throw error;
+        incomplete=true;
+        break;
+      }
+    }
+    return {...first,archivedComments:archive,
+      commentsIncomplete:incomplete || !first.commentsVisible || (first.commentTotal!=null && archive.length<first.commentTotal)};
   }
   async open(task) {
     this.task=task;
