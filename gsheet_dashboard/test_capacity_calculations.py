@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch, Mock
 
 from flask import Flask
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 from capacity_calculations import capacity_date, capacity_days, capacity_details
 from report_workspace import capacity_report, imported_snapshot, report_frames, register_report_routes, ReportWorkspace
 from preview_store import PreviewStore
@@ -104,6 +104,61 @@ class CapacityCalculationTests(unittest.TestCase):
             self.assertEqual(result['daily'],[])
             self.assertEqual(result['monthly'],[])
             forbidden.assert_not_called()
+
+    def test_proceed_and_revert_return_capacity_from_the_saved_workbook(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'TV Search Production Report.xlsx'
+            book = Workbook()
+            book.active.append(['Order Number', 'Product', 'Status', 'Arrival Date', 'Out Time'])
+            book.active.append(['MOVE', 'Full Title', 'QC in Progress', datetime(2026, 10, 22), None])
+            book.active.append(['DONE', 'Full Title', 'Completed and Delivered', datetime(2026, 10, 22), datetime(2026, 10, 22, 14)])
+            book.save(source)
+            book.close()
+
+            capture = [order('MOVE', 'Assign to ABS', received='10/22/2026 09:00 AM'),
+                       order('NEW', received='10/22/2026 10:00 AM')]
+            store = PreviewStore(root / 'previews')
+            store.restore(1, list(capture[0]), capture, created='2026-10-22T16:00:00Z')
+            workspace = ReportWorkspace(store)
+            app = Flask(__name__)
+            offline = Mock(side_effect=RuntimeError('offline'))
+            register_report_routes(app, workspace, threading.Lock(), offline, offline, lambda: None)
+            client = app.test_client()
+
+            completion = Workbook()
+            completion.active.append(['Order Number', 'Completed Time (hours)'])
+            completion.active.append(['DONE', datetime(2026, 10, 23, 15, 30)])
+            stream = BytesIO()
+            completion.save(stream)
+            completion.close()
+            stream.seek(0)
+            upload = client.post('/api/production-report/completion-upload', data={'file': (stream, 'ExcelReport.xlsx')})
+            self.assertEqual(upload.status_code, 200, upload.json)
+
+            request = {'folder': str(root), 'shared_report_path': True, 'preview_id': 1,
+                       'completion_token': upload.json['token']}
+            check = client.post('/api/production-report/check', json=request)
+            self.assertEqual(check.status_code, 200, check.json)
+            initial = client.post('/api/capacity-report/refresh', json={'report_path': str(root)}).json
+            original = initial['daily'][0]
+            self.assertEqual((original['Received'], original['Completed'], original['Vendor Pending']), (2, 1, 0))
+
+            applied = client.post('/api/production-report/proceed', json={**request, 'fingerprint': check.json['fingerprint']})
+            self.assertEqual(applied.status_code, 200, applied.json)
+            capacity = applied.json['capacity_report']
+            self.assertEqual(capacity['source'], source.name)
+            received, completed = capacity['daily']
+            self.assertEqual((received['Received'], received['Completed'], received['Vendor Pending']), (3, 0, 1))
+            self.assertEqual((completed['Date'], completed['Completed']), ('2026-10-23', 1))
+            query = {'capacity_workbook': capacity['workbook_token']}
+            details = client.get('/api/capacity-report/details', query_string={**query, 'date': '2026-10-23'}).json
+            completed_orders = next(group['rows'] for group in details['groups'] if group['key'] == 'completed')
+            self.assertEqual(completed_orders[0]['Out Time'], '10/23/2026 03:30:00 PM')
+
+            restored = client.post('/api/production-report/revert', json={**request, 'token': applied.json['revert']['token']})
+            self.assertEqual(restored.status_code, 200, restored.json)
+            self.assertEqual(restored.json['capacity_report']['daily'], [original])
 
     def test_capacity_workbook_refresh_keeps_totals_search_details_and_export_on_the_same_file(self):
         from report_workspace import read_report_files

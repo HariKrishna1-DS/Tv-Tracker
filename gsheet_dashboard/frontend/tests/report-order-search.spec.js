@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {workspaceFixture} from './workspace-fixture.js';
 
-test('SLA and Capacity search find order status, include excluded orders and handle no matches',async({page})=>{
+test('Capacity search finds order status and handles no matches',async({page})=>{
   const fixture=workspaceFixture(3),errors=[];
   const rows=[{...fixture.rows[0],No:285,Status:'Completed and Delivered','Out Time':'10/13/2026 03:00 PM','SLA Category':'Future SLA'},
     {...fixture.rows[1],Status:'Assign to ABS','SLA Category':'Today SLA'},
@@ -38,16 +38,8 @@ test('SLA and Capacity search find order status, include excluded orders and han
   });
   await page.goto('/');
   await page.getByRole('button',{name:'SLA Status',exact:true}).click();
-  const slaSearch=page.getByRole('region',{name:'SLA Status order search'});
-  await page.getByLabel('Search SLA Status orders',{exact:true}).fill('tv-62000');
-  await expect(slaSearch.getByRole('cell',{name:'Completed and Delivered',exact:true})).toBeVisible();
-  await page.getByLabel('Search SLA Status orders',{exact:true}).fill('62002');
-  await expect(slaSearch.getByRole('cell',{name:'QC in Progress',exact:true})).toBeVisible();
-  await page.getByLabel('Search SLA Status orders',{exact:true}).fill('unknown');
-  await expect(slaSearch.getByText('No orders match this order number.')).toBeVisible();
-  await page.getByLabel('Search SLA Status orders',{exact:true}).fill('62000');
-  await slaSearch.scrollIntoViewIfNeeded();
-  await page.screenshot({path:'test-results/sla-order-search.png',animations:'disabled'});
+  await expect(page.locator('.sla-status-header').getByRole('combobox',{name:'SLA report date'})).toBeVisible();
+  await expect(page.getByRole('textbox',{name:'Search SLA Status orders'})).toHaveCount(0);
   await page.getByRole('button',{name:'Capacity Report',exact:true}).click();
   const capSearch=page.getByRole('region',{name:'Capacity Report order search'});
   await page.getByLabel('Search Capacity Report orders',{exact:true}).fill('62000');
@@ -55,6 +47,8 @@ test('SLA and Capacity search find order status, include excluded orders and han
   await expect(capSearch.getByRole('cell',{name:'10/13/2026 03:00 PM',exact:true})).toBeVisible();
   await expect(capSearch.getByRole('columnheader').first()).toContainText('No');
   await expect(capSearch.getByRole('cell').first()).toHaveText('285');
+  await page.getByLabel('Search Capacity Report orders',{exact:true}).fill('62002');
+  await expect(capSearch.getByRole('cell',{name:'QC in Progress',exact:true})).toBeVisible();
   await page.getByLabel('Search Capacity Report orders',{exact:true}).fill('unknown');
   await expect(capSearch.getByText('No orders match this order number.')).toBeVisible();
   await page.getByLabel('Search Capacity Report orders',{exact:true}).fill('TV-62000');
@@ -64,8 +58,12 @@ test('SLA and Capacity search find order status, include excluded orders and han
   const toolbar=await capSearch.locator('.capacity-toolbar').boundingBox();
   const searchField=await capSearch.locator('.capacity-order-field').boundingBox();
   const saveCapacity=await capSearch.getByRole('button',{name:'Save capacity'}).boundingBox();
+  const download=await capSearch.getByRole('link',{name:'Download PR Excel'}).boundingBox();
+  await expect(page.getByRole('heading',{name:'PR Excel',exact:true})).toHaveCount(0);
   expect(searchField.x).toBeGreaterThan(saveCapacity.x+saveCapacity.width);
   expect(Math.abs(searchField.x+searchField.width/2-(toolbar.x+toolbar.width/2))).toBeLessThan(3);
+  expect(download.x).toBeGreaterThan(searchField.x+searchField.width);
+  expect(Math.abs(download.y+download.height-(searchField.y+searchField.height))).toBeLessThan(3);
   await capacityInput.scrollIntoViewIfNeeded();
   await expect(capacityInput).toBeInViewport({ratio:1});
   await expect(capacityInput).toBeFocused();

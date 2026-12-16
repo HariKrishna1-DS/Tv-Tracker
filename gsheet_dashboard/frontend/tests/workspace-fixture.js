@@ -14,6 +14,7 @@ export function workspaceFixture(count=240) {
     if(path==='/api/live-sheets')return {mode:'tracker',updated_at:'2026-10-05T05:32:00Z',sheets:{Overview:{columns,rows},'Full Title':{columns,rows:rows.filter(r=>['Full Title','Full Search'].includes(r.Product))},'Remaining Products':{columns,rows:rows.filter(r=>['Current Owner','Update'].includes(r.Product))}}};
     if(path==='/api/monthly-orders')return {rows:[report],updated_at:'2026-10-05T05:32:00Z'};
     if(path==='/api/daily-orders')return {rows:daily,selected_date:'2026-10-05',updated_at:'2026-10-05T05:32:00Z'};
+    if(path==='/api/production-report')return {previews,selected_preview_id:previews[0].id};
     if(path==='/api/compare')return {previous:'preview31',latest:'preview32',method:'Matched by Order Number',record_columns:[...columns,'Comparison Status'],record_counts:{matched:228,missing:8,newly_added:20,unchanged:212},matched_rows:rows.slice(0,30).map(r=>({...r,'Comparison Status':'Unchanged'})),unmatched_rows:rows.slice(-8).map(r=>({...r,'Comparison Status':'Missing'})),added_columns:[],removed_columns:[]};
     if(path==='/api/order-history')return {events:previews.slice(0,2).map(p=>({preview_id:p.id,preview_name:p.name,created:p.created,status:'Search In Progress'}))};
     if(path==='/api/activity')return {operations:[{id:1,kind:'sync',status:'completed',started:'2026-10-05T05:32:00Z'},{id:2,kind:'capture',status:'completed',started:'2026-10-05T05:30:00Z'}]};
@@ -27,5 +28,5 @@ export function workspaceFixture(count=240) {
 
 export async function openProductionReport(page) {
   await page.getByRole('navigation',{name:'Workspace navigation'}).getByRole('button',{name:'Capacity Report',exact:true}).click();
-  await page.getByRole('tab',{name:'Production Report',exact:true}).click();
+  await page.getByRole('region',{name:'Production Report',exact:true}).waitFor();
 }
