@@ -21,6 +21,12 @@ test('SearchFix saves settings, lists the active order and restores history acro
       if(action==='seen'){badge={unread:0};listener?.(badge);return badge;}
       if(action==='watch')data.watch=input;
       if(action==='get-key')window.keyPageRequested=true;
+      if(action==='test-key') {
+        if(input.key==='rejected-key-for-test-only') throw new Error('Gemini rejected this API key.');
+        if(input.key==='delayed-key-for-test-only') return new Promise(resolve=>{window.finishGeminiCheck=resolve;});
+        if(input.key!=='synthetic-key-for-test-only') throw new Error('Unexpected key');
+        return;
+      }
       if(action==='save')data.hasKey=input.clear?false:!!input.key||data.hasKey;
       if(action==='start'){
         window.starts=(window.starts||0)+1;
@@ -64,6 +70,7 @@ test('SearchFix saves settings, lists the active order and restores history acro
   await expect(page.getByText('Chrome starts minimized',{exact:true})).toBeVisible();
   await button('Add Gemini key').click();
   await expect(button('Save key')).toBeDisabled();
+  await expect(button('Test connection')).toBeDisabled();
   await expect(page.getByText(/Gemini 3.5 Flash-Lite handles text and documents/)).toBeVisible();
   await expect(page.getByText('Project limits')).toHaveCount(0);
   const getKey=page.getByRole('link',{name:'Get Gemini API key'});
@@ -71,7 +78,24 @@ test('SearchFix saves settings, lists the active order and restores history acro
   await getKey.click();
   expect(await page.evaluate(()=>window.keyPageRequested)).toBe(true);
   await page.screenshot({path:'../../desktop/test-output/searchfix-settings.png'});
-  await page.getByLabel('Gemini API key').fill('synthetic-key-for-test-only');
+  const keyInput=page.getByLabel('Gemini API key');
+  const gemini=page.getByRole('dialog',{name:'Gemini settings'});
+  await keyInput.fill('rejected-key-for-test-only');
+  await button('Test connection').click();
+  await expect(gemini.getByRole('alert')).toHaveText('Gemini rejected this API key.');
+  await keyInput.fill('delayed-key-for-test-only');
+  await expect(gemini.getByRole('alert')).toHaveCount(0);
+  await button('Test connection').click();
+  await expect(gemini.getByRole('status')).toHaveText('Checking connection…');
+  await keyInput.fill('synthetic-key-for-test-only');
+  await page.evaluate(()=>window.finishGeminiCheck());
+  await expect(gemini.getByRole('status')).toHaveCount(0);
+  await button('Test connection').click();
+  await expect(gemini.getByRole('status')).toHaveText('Gemini accepted this key. No tokens used.');
+  await page.keyboard.press('Escape');
+  await button('Add Gemini key').click();
+  await expect(keyInput).toHaveValue('');
+  await keyInput.fill('synthetic-key-for-test-only');
   await button('Save key').click();
   await button('Gemini settings').click();
   await expect(page.getByLabel('Gemini API key')).toHaveAttribute('placeholder',/Saved/);

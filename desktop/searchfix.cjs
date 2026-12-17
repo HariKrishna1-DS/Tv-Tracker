@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {fork} = require('node:child_process');
+const {pathToFileURL} = require('node:url');
 
 // Match the extension's header checks. Google verifies the key and model access.
 function normalizeApiKey(value) {
@@ -22,7 +23,7 @@ function preferredBrowser(settings, fallback) {
 }
 
 function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,detectBrowser,launch=fork,
-    notify=()=>{},canRun=()=>true,clock=Date.now,after=setTimeout,cancel=clearTimeout}) {
+    notify=()=>{},canRun=()=>true,clock=Date.now,after=setTimeout,cancel=clearTimeout,sendGeminiCheck=fetch}) {
   const {atomic,store,geminiBudget,defaults,digest,day,limits,usage,identity,commentKey}=require(path.join(workerRoot,'storage.cjs'));
   let child, active, stopping, key, account, db, lastError='', timer, nextCheck, monitor, config;
   let summaries, catalog, changed, commentIndex, reviews, version=0;
@@ -444,7 +445,14 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
     broadcast();
     return state(id);
   }
+  async function testKey(value) {
+    const candidate=normalizeApiKey(value);
+    const service=pathToFileURL(path.join(workerRoot,'services','gemini.service.js'));
+    const {testConnection}=await import(service.href);
+    return testConnection(candidate,sendGeminiCheck);
+  }
   function handle(action,input={},reportPath) {
+    if(action==='test-key') return testKey(input?.key);
     if(action==='badge' && !settings().username) return {attention:false,unread:0};
     open();
     if (action==='state') return state(input.id,input.since);

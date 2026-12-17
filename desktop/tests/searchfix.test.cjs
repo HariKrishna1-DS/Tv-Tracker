@@ -77,6 +77,46 @@ test('SearchFix accepts standard and dotted Gemini keys, preserves saved keys an
   assert.equal(app.handle('save',{...defaults,clear:true}).hasKey,false);
 });
 
+test('SearchFix tests an entered Gemini key with a metadata request and no local changes',async t=>{
+  const folder=path.join(workspace(t),'unused');
+  const key='AQ.connection-test-fixture';
+  let calls=0, respond;
+  const app=createSearchFix({folder,workerRoot:path.resolve(__dirname,'../extractor/searchfix'),
+    launch:()=>assert.fail('A key check must not start a SearchFix run'),
+    sendGeminiCheck:async (url,options)=>{
+      calls++;
+      assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite');
+      assert.equal(options.method,'GET');
+      assert.equal(options.redirect,'error');
+      assert.deepEqual(options.headers,{'x-goog-api-key':key});
+      assert.equal(options.body,undefined);
+      assert.ok(options.signal instanceof AbortSignal);
+      return respond();
+    }});
+  const check=()=>app.handle('test-key',{key:' '+key+' '});
+  await assert.rejects(app.handle('test-key',{key:'short'}),/complete Gemini API key/);
+  assert.equal(calls,0);
+  respond=()=>Response.json({name:'models/gemini-3.5-flash-lite',supportedGenerationMethods:['generateContent']});
+  await check();
+  for(const [status,reason,message] of [
+    [400,'API_KEY_INVALID',/rejected this API key/],
+    [401,'',/rejected this API key/],
+    [403,'API_KEY_SERVICE_BLOCKED',/project permissions/],
+    [404,'',/Check model access/],
+    [429,'',/rate-limited/],
+    [503,'',/temporarily unavailable/]
+  ]) {
+    respond=()=>Response.json({error:{message:key,details:[{reason}]}},{status});
+    await assert.rejects(check(),error=>message.test(error.message) && !error.message.includes(key));
+  }
+  respond=()=>{throw new Error(key);};
+  await assert.rejects(check(),error=>/Could not reach Gemini/.test(error.message) && !error.message.includes(key));
+  respond=()=>{throw new DOMException('asynchronous timeout','TimeoutError');};
+  await assert.rejects(check(),/connection check timed out/);
+  assert.equal(calls,9);
+  assert.equal(fs.existsSync(folder),false);
+});
+
 test('isolated desktop bridge encrypts the key and results, prevents overlapping runs and resumes pending orders',async t=>{
   const folder=workspace(t);
   const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};

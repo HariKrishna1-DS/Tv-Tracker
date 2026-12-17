@@ -18,6 +18,39 @@ function responseTimedOut(error,signal) {
     code==='UND_ERR_HEADERS_TIMEOUT' || code==='UND_ERR_BODY_TIMEOUT';
 }
 
+export async function testConnection(key,send=fetch) {
+  const signal=AbortSignal.timeout(10000);
+  let response, model;
+  try {
+    response=await send('https://generativelanguage.googleapis.com/v1beta/models/'+MODEL,{
+      method:'GET',redirect:'error',signal,headers:{'x-goog-api-key':key}
+    });
+    if(response.ok) model=await response.json();
+  } catch(error) {
+    if(responseTimedOut(error,signal)) throw Error('The Gemini connection check timed out. Try again.');
+    if(error instanceof SyntaxError) throw Error('Gemini returned an unexpected response. Try again.');
+    throw Error('Could not reach Gemini. Check your internet connection and try again.');
+  }
+  if(response.ok) {
+    if(!model?.name || !Array.isArray(model.supportedGenerationMethods))
+      throw Error('Gemini returned an unexpected response. Try again.');
+    if(!model.supportedGenerationMethods.includes('generateContent'))
+      throw Error('Gemini 3.5 Flash-Lite is unavailable for analysis with this project.');
+    return;
+  }
+  if([400,403].includes(response.status)) {
+    const data=await response.json().catch(()=>null);
+    if(Array.isArray(data?.error?.details) && data.error.details.some(detail=>detail?.reason==='API_KEY_INVALID'))
+      throw Error('Gemini rejected this API key. Check the key in Google AI Studio.');
+  }
+  if(response.status===401) throw Error('Gemini rejected this API key. Check the key in Google AI Studio.');
+  if(response.status===403) throw Error('Gemini denied access. Check the key and project permissions in Google AI Studio.');
+  if(response.status===404) throw Error('Gemini 3.5 Flash-Lite could not be reached with this key. Check model access in Google AI Studio.');
+  if(response.status===429) throw Error('Gemini rate-limited the connection check. Try again shortly.');
+  if(response.status>=500) throw Error('Gemini is temporarily unavailable. Try again shortly.');
+  throw Error('Gemini could not verify this key. Check the key and project in Google AI Studio.');
+}
+
 export function client({db,budget=db,config,progress,check,now=Date.now,wait=sleep,send=fetch,onStage=()=>{}}) {
   const limits=ledger({budget,config,now,progress,check,wait,pause});
   async function request(method,payload,tokens,label) {

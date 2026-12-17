@@ -38,10 +38,25 @@ function Review({order,save,close}) {
 function Settings({data,save,close}) {
   const [key,setKey]=useState(''),[visible,setVisible]=useState(false);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [connection,setConnection]=useState(null),[checking,setChecking]=useState(false);
+  const keyVersion=useRef(0);
   async function submit(clear=false) {
     setBusy(true);
     try {await save({key,clear});close();}
     catch(e){setError(errorMessage(e));setBusy(false);}
+  }
+  async function checkConnection() {
+    const version=keyVersion.current;
+    setChecking(true);
+    setConnection(null);
+    try {
+      await call('test-key',{key});
+      if(version===keyVersion.current) setConnection({ok:true,message:'Gemini accepted this key. No tokens used.'});
+    } catch(e) {
+      if(version===keyVersion.current) setConnection({ok:false,message:errorMessage(e)});
+    } finally {
+      setChecking(false);
+    }
   }
   return <Dialog title="Gemini settings" className="sf-modal sf-key-settings" onClose={close} initialFocus="#sf-key">
     <form className="sf-body" onSubmit={event=>{event.preventDefault();if(key.trim()&&!busy) submit();}}>
@@ -51,10 +66,17 @@ function Settings({data,save,close}) {
             e.preventDefault();call('get-key').catch(()=>setError('Could not open Google AI Studio. Visit aistudio.google.com/api-keys.'));
           }}>Get Gemini API key <ExternalLink size={13}/></a></div>
         <div className="sf-key">
-          <input id="sf-key" autoComplete="off" spellCheck="false" type={visible?'text':'password'} value={key} onChange={e=>{setKey(e.target.value);setError('');}} required placeholder={data.hasKey?'Saved · paste a new key to replace it':'Paste your API key'}/>
+          <input id="sf-key" autoComplete="off" spellCheck="false" type={visible?'text':'password'} value={key} onChange={e=>{
+            keyVersion.current+=1;setKey(e.target.value);setError('');setConnection(null);
+          }} required placeholder={data.hasKey?'Saved · paste a new key to replace it':'Paste your API key'}/>
           <button type="button" aria-label={visible?'Hide new key':'Show new key'} onClick={()=>setVisible(!visible)}>{visible?<EyeOff size={16}/>:<Eye size={16}/>}</button>
         </div>
       </div>
+      <div><button type="button" className="secondary" disabled={busy||checking||!key.trim()} onClick={checkConnection}>
+        <CheckCircle2 size={16} aria-hidden="true"/>Test connection
+      </button></div>
+      {checking&&<small role="status">Checking connection…</small>}
+      {connection&&<div className={connection.ok?'notice success':'notice error'} role={connection.ok?'status':'alert'}>{connection.message}</div>}
       <small>Gemini 3.5 Flash-Lite handles text and documents. Use an approved project for order data sent to Google.</small>
       {error&&<p role="alert">{error}</p>}
       <div className="sf-actions">{data.hasKey&&<button type="button" className="secondary" disabled={busy} onClick={()=>submit(true)}>Remove key</button>}<button className="primary" disabled={busy||!key.trim()}>Save key</button></div>
