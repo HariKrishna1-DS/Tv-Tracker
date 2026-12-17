@@ -322,6 +322,28 @@ dialog::backdrop { background:#020a17a8; }
 .draft-context-times div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:3px 10px; }
 .draft-context-times dt { color:var(--muted); }
 .draft-context-times dd { margin:0; text-align:right; }
+.eta-source { display:block; margin-top:3px; color:var(--muted); font-size:11px; }
+.orders .row-action,.orders .recheck-button {
+  width:auto; max-width:100%; height:auto; padding:4px; text-align:left; white-space:normal;
+  font-size:12px; color:var(--mint);
+}
+.orders .row-action:disabled,.orders .recheck-button:disabled { color:var(--muted); }
+.correction-comparison { display:grid; gap:12px; padding:16px; }
+.correction-comparison > p { margin:0; }
+.correction-actions { display:flex; align-items:center; gap:12px; }
+.reminder-comparison { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.reminder-card { padding:14px; border:1px solid var(--rule); border-radius:8px; background:var(--card); }
+.reminder-card :is(h3,h4,p) { margin:0 0 6px; }
+.reminder-card h4 { margin-top:14px; }
+.reminder-card strong { color:var(--mint); }
+.reminder-card .reminder-comment { margin-bottom:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.keep-reminder { margin-top:12px; }
+.keep-reminder p { margin:6px 0 0; }
+#correction-refresh-note { margin:0 0 12px; }
+@media (max-width:600px) {
+  .reminder-comparison { grid-template-columns:minmax(0,1fr); }
+  #batch-dialog.is-editing.is-resolving-reminder .batch-layout > .dialog-body { display:block; }
+}
 .review-inline-editor .review-edit-actions { display:flex; gap:8px; justify-content:space-between; margin:0; padding:9px 16px; border-top:1px solid var(--rule); }
 .eta-warning { display:block; color:var(--soon); margin:6px 0; padding:6px 8px; background:color-mix(in srgb,var(--soon) 10%,var(--card)); border-radius:5px; font-size:12px; }
 .order-draft-summary { border:1px solid var(--rule); border-radius:8px; padding:12px; margin-bottom:12px; background:var(--surface-1); }

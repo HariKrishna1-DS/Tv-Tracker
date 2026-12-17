@@ -35,6 +35,6 @@ export function summarizeTaskStatuses(rows) {
     workflowSuspended: rows.filter(row => row.status_count_only).length,
     redWorkflowSuspended: red.filter(row => row.task_status_group === 'workflow_suspended').length,
     ignored: red.filter(row => row.task_status_group === 'ignored').length,
-    willUpdate: rows.filter(row => row.status === 'Proposed' && row.plan && !row.pending_key).length,
+    willUpdate: rows.filter(row => row.status === 'Proposed' && row.plan && !row.plan.reconcile_reminder && !row.pending_key).length,
   };
 }

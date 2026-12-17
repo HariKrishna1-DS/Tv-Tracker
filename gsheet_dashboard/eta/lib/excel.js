@@ -37,7 +37,7 @@ export function createPreviewWorkbook({ rows, account, mode, previewId, revision
   const metadata = { name: META, headers: ['Field', 'Value'], rows: Object.entries(meta), hidden: true };
   const entries = [], ids = new Set(); let chars = 0;
   for (const row of included) {
-    const order = row.order, status = statusOf(row), editable = !readOnly && !status.countOnly && ![order.product, row.plan?.workflow?.product, row.plan?.notice_workflow?.product].some(clientReviewProduct) && row.status === 'Proposed' && !!row.plan && !row.pending_key;
+    const order = row.order, status = statusOf(row), editable = !readOnly && !status.countOnly && ![order.product, row.plan?.workflow?.product, row.plan?.notice_workflow?.product].some(clientReviewProduct) && row.status === 'Proposed' && !!row.plan && !row.plan.reconcile_reminder && !row.pending_key;
     check(row.id && !ids.has(row.id), 'Duplicate task identity in preview.'); ids.add(row.id);
     const saved = row.status === 'Saved' && row.saved_update, target = saved?.eta || row.plan?.target;
     const eta = target ? etaFields(target) : null, comment = status.countOnly ? '' : str(saved?.comment ?? row.plan?.comment ?? order.eta_comment);

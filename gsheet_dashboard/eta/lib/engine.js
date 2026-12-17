@@ -188,6 +188,7 @@ export class Engine {
       } catch (e) {
         if (e instanceof Stopped || ['TV_SIGN_IN_REQUIRED','TV_NETWORK_LOSS'].includes(e.code)) throw e;
         row.status = e.outcome || 'Needs review'; row.detail = e.message || 'This order could not be read.';
+        if (e.reminder_review) row.reminder_review = e.reminder_review;
       }
       stats.seconds = Math.round((this.now() - started) / 100) / 10;
       stats.statusBreakdown.willUpdate = proposedCount;
@@ -293,7 +294,10 @@ export class Engine {
         }
         assert(matching.length && matching.every(o => equal(stableOrder(o), stableOrder(plan.order))), 'The task, client, geography, or ETA comment changed. Preview again.');
         if (plan.action !== 'correction') assert(matching.every(o => queueEligibility(plan.mode, o, this.now()).candidate), 'This order no longer meets the timer or blank-comment rules.');
-        const snapshot = await this.site.inspect(matching[0], account, plan.mode), fresh = await (plan.action === 'correction' ? makeCorrectionPlan : makePlan)(plan.mode, matching[0], snapshot, account, this.now(), plan.scan_started_at ?? plan.scanned_at);
+        const snapshot = await this.site.inspect(matching[0], account, plan.mode), now = this.now();
+        const fresh = plan.action === 'correction'
+          ? await makeCorrectionPlan(plan.mode, matching[0], snapshot, account, now, { reconcile: plan.reconcile_reminder })
+          : await makePlan(plan.mode, matching[0], snapshot, account, now, plan.scan_started_at ?? plan.scanned_at);
         const additions = verifiedByOrder.get(plan.order.url) || [];
         assert(additions.every(p => p.related !== plan.related), 'This batch already updated the matching product. Refresh this order.');
         const expected = { ...plan, target: plan.eta_review?.baseline_target ?? plan.target, reminders_before: [...plan.reminders_before, ...additions.map(p => [wallISO(p.target), clean('(ETA) ' + p.comment), clean(p.related)])].sort((a, b) => stable(a).localeCompare(stable(b))) };
@@ -397,9 +401,13 @@ export class Engine {
       try { await this.checkpoint(); } catch (error) { if (!batchError) throw error; }
     }
   }
-  async prepareCorrection(mode, previous, expectedAccount) {
+  async prepareCorrection(mode, previous, expectedAccount, { recheck = false, rows = [] } = {}) {
     this.checkStop(); this.cache.clear();
-    assert(['ground', 'sla'].includes(mode) && previous?.id && previous.status === 'Already updated' && !previous.plan && !previous.pending_key, 'Choose a current ETA from the scan review before preparing a correction.');
+    const observed = previous?.reminder_review;
+    const reconcile = mode === 'ground' && !!(observed?.canResolve || previous?.plan?.reconcile_reminder);
+    const eligible = recheck ? reconcile && previous?.plan?.reconcile_reminder
+      : !previous?.plan && (previous?.status === 'Already updated' || reconcile && previous?.status === 'Needs review');
+    assert(['ground', 'sla'].includes(mode) && previous?.id && eligible && !previous.pending_key, 'Choose a current ETA from the scan review before preparing a correction.');
     const { account, orders } = await this.site.queue(mode);
     assert(account === expectedAccount, 'The signed-in account changed. Connect and preview again.');
     const matches = orders.filter(order => order.key === previous.id);
@@ -411,11 +419,19 @@ export class Engine {
     const records = await this.journal.all();
     assert(!records.some(record => (!record.account || record.account === account) && (['submitting', 'uncertain'].includes(record.status) || record.status === 'saved' && (record.queuePending || record.verificationPending)) && (record.order_key === order.key || record.order_url === order.url)), 'An earlier save needs confirmation. Check its saved result before correcting this comment.');
     const snapshot = await this.site.inspect(order, account, mode); this.checkStop();
-    const plan = await makeCorrectionPlan(mode, order, snapshot, account, this.now());
+    const plan = await makeCorrectionPlan(mode, order, snapshot, account, this.now(), { reconcile });
+    if (reconcile) {
+      const before = observed || previous.plan.reminder_review;
+      assert(plan.related === before.related && plan.workflow.external_id === before.workflowId, 'The matching product changed. Run a fresh preview before correcting it.');
+      assert(!rows.some(row => row.id !== previous.id && row.order.url === order.url &&
+        [row.matched_related, row.reminder_review?.related, row.plan?.related].includes(plan.related)),
+      'Another queue row identifies the same product. Refresh the order before correcting it.');
+    }
     assert(!blocked(records, plan), 'An earlier attempt blocks this correction. Check History and preview again.');
     return { ...previous, order, raw: matches, count: matches.length, task_status_group: classifyTaskStatus(order.task_status).key, status_count_only: false,
       red: matches.some(item => item.sla_red), red_timer: matches.some(item => item.sla_red || item.eta_red || queueState(item.sla_expiration) === 'expired' || queueState(item.eta_due) === 'expired'),
-      status: 'Proposed', detail: plan.reason_source, candidate: false, manual_correction: true, plan, matched_related: plan.related };
+      status: 'Proposed', detail: plan.reason_source, candidate: false, manual_correction: true, plan, matched_related: plan.related,
+      ...(reconcile ? { reminder_review: plan.reminder_review } : {}) };
   }
   async refreshOrder(mode, previous, expectedAccount, rows = []) {
     this.checkStop(); this.cache.clear();
@@ -424,6 +440,8 @@ export class Engine {
     assert(account === expectedAccount, 'The signed-in account changed. Connect and preview again.');
     const matches = orders.filter(o => o.key === previous.id);
     const row = { ...previous, plan: null, pending_key: '', status: 'Needs review', candidate: false };
+    delete row.reminder_review;
+    delete row.correction_draft;
     try {
       assert(matches.length, 'This product is no longer in the queue. Start a fresh preview.');
       const order = matches[0]; Object.assign(row, { order, raw: matches, count: matches.length });
@@ -448,7 +466,11 @@ export class Engine {
       assert(!rows.some(r => r.id !== row.id && r.order.url === order.url && (r.matched_related === plan.related || r.plan?.related === plan.related)), 'Another queue row already identifies this same product. Review the duplicate task before updating it.');
       assert(!blocked(records, plan), 'This product ETA has already been attempted. Check history.');
       row.plan = plan; row.status = 'Proposed'; row.detail = plan.action === 'initial' ? 'Initial ETA on the matching product, at 5 PM Eastern.' : plan.reason_source;
-    } catch (e) { if (e instanceof Stopped) throw e; row.status = e.outcome || 'Needs review'; row.detail = e.message || 'This order could not be read.'; }
+    } catch (e) {
+      if (e instanceof Stopped) throw e;
+      row.status = e.outcome || 'Needs review'; row.detail = e.message || 'This order could not be read.';
+      if (e.reminder_review) row.reminder_review = e.reminder_review;
+    }
     await this.emit({ row }); return row;
   }
   async recheck(key) {
