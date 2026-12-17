@@ -55,7 +55,7 @@ const puppeteer = require(require.resolve('puppeteer-core', {
                   <td id="eta" title="${fullEta.replace('assigned to the abstractor,','assigned to the abstractor,&lt;br&gt;')}">ETA: Order has been assigned to the abst.</td>
                   <td><span data-original-title="${fullComment}">Continue - Full review..</span></td>
                   <td title="Unrelated action label that must not become the comment"><span aria-describedby="comment-details">Additional comment..</span></td>
-                  <td title="Product details are not a comment">ClientRev..</td>
+                  <td title="Product details are not a comment"><span id="product">ClientRev..</span></td>
                   <td><span style="color:red">-4h 0m</span></td>
                 </tr></tbody>
               </table>
@@ -64,6 +64,9 @@ const puppeteer = require(require.resolve('puppeteer-core', {
               window.nextEta=${JSON.stringify(nextEta)};
               function advance(){
                 document.getElementById('task').textContent='002';
+                const product=document.getElementById('product');
+                product.textContent='Legal & Vestin..';
+                product.setAttribute('data-original-title','Legal & Vesting');
                 const eta=document.getElementById('eta');eta.removeAttribute('title');
                 const span=document.createElement('span');span.setAttribute('onmouseover','return Tip('+JSON.stringify(window.nextEta.split(String.fromCharCode(10)).join('<br>'))+')');
                 span.textContent='ETA: Hello, we apol..';eta.replaceChildren(span);
@@ -95,7 +98,7 @@ const puppeteer = require(require.resolve('puppeteer-core', {
         assert.equal(captured[1]['ETA Comments'], nextEta);
         assert.ok(captured.every(row => row.Comment === fullComment));
         assert.ok(captured.every(row => row.Comments === describedComment));
-        assert.ok(captured.every(row => row.Product === 'ClientRev..'));
+        assert.deepEqual(captured.map(row => row.Product), ['ClientRev..', 'Legal & Vesting']);
         assert.ok(captured.every(row => row['SLA Expiration*'] === '-4h 0m'));
         assert.ok(captured.every(row => row['SLA Expiration Overdue'] === true));
         console.log('PASS: results-panel selection, two-page extraction, complete tooltip comments, and preserved order IDs');

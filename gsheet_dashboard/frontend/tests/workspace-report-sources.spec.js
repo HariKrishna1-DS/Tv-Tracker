@@ -21,6 +21,32 @@ async function setup(page) {
   return uploads;
 }
 
+test('SLA actions appear in the reporting bar without a separate page heading',async({page})=>{
+  await page.setViewportSize({width:1920,height:1000});
+  await setup(page);
+  const bar=page.locator('.workspace[data-view="sla"] .workspace-context');
+  await expect(bar).toBeVisible();
+  await expect(page.locator('.page-heading')).toHaveCount(0);
+  const schedule=bar.locator('.sync-schedule summary');
+  const sync=bar.getByRole('button',{name:'Sync to Sheets',exact:true});
+  const extract=bar.getByRole('button',{name:'Extract Queue',exact:true});
+  const status=bar.locator('.context-job');
+  for(const control of [sync,schedule,extract,status])await expect(control).toBeVisible();
+  expect((await extract.boundingBox()).x).toBeLessThan((await status.boundingBox()).x);
+  expect(Math.abs((await extract.boundingBox()).y-(await bar.locator('.context-source').boundingBox()).y)).toBeLessThan(6);
+  await bar.screenshot({path:'test-results/sla-actions.png'});
+  await schedule.click();
+  await expect(bar.getByRole('button',{name:'Save AutoLogin Trigger'})).toBeVisible();
+  await schedule.click();
+  for(const width of [1280,430]){
+    await page.setViewportSize({width,height:900});
+    for(const control of [sync,schedule,extract,status]){
+      const bounds=await control.boundingBox();
+      expect(bounds.x+bounds.width).toBeLessThanOrEqual(width);
+    }
+  }
+});
+
 test('daily and monthly reports require imported report mode',async({page})=>{
   await setup(page);
   for(const section of ['Daily Orders','Monthly Orders','SLA Compare']){
@@ -36,8 +62,14 @@ test('daily and monthly reports require imported report mode',async({page})=>{
 
 test('every sidebar workspace has a link to the configured Google Sheet',async({page})=>{
   await setup(page);
-  for(const section of ['SLA Status','Capacity Report','Changes','Captures']){
+  const navigation=page.getByRole('navigation',{name:'Workspace navigation'});
+  const captures=navigation.getByRole('button',{name:'Captures',exact:true});
+  const changes=navigation.getByRole('button',{name:'Changes',exact:true});
+  await expect(changes).toBeVisible();
+  expect((await changes.boundingBox()).y).toBeGreaterThan((await captures.boundingBox()).y);
+  for(const section of ['SLA Status','Capacity Report','Captures','Changes']){
     await page.getByRole('button',{name:section,exact:true}).click();
+    await expect(navigation.getByRole('button',{name:section,exact:true})).toHaveAttribute('aria-current','page');
     const link=page.locator('.workspace-context').getByRole('link',{name:'Google Sheet'});
     await expect(link).toHaveAttribute('href','https://docs.google.com/spreadsheets/d/test-workbook/edit');
     await expect(link).toHaveAttribute('target','_blank');

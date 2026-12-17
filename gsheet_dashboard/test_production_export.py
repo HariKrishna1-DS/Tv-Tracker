@@ -27,6 +27,15 @@ class ProductionExportTests(unittest.TestCase):
             {'Order Number':'new-co','Product':'Update','Status':'Assign to ABS','Comment':'=not a formula'},
             {'Order Number':'new-co','Product':'Update','Status':'Assign to ABS'}], 'excluded_rows':[]}
 
+    def test_empty_new_order_selection_and_stale_ids(self):
+        info, result = plan(self.root, self.report, selected_new_orders={'full': []})
+        self.assertEqual(info['full']['additions'], [])
+        self.assertEqual(len(info['co']['additions']), 1)
+        self.assertEqual(sum(item['missing'] for item in result['candidate_reports']), 2)
+        for invalid in ({'co':['new-full']}, {'report':[]}, {'co':'new-co'}, {'co':['missing']}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                plan(self.root, self.report, selected_new_orders=invalid)
+
     def test_status_changes_use_sla_compare_snapshot(self):
         book=load_workbook(self.files['full']);book.active.cell(2,8).value='Assign to ABS';book.save(self.files['full']);book.close()
         snapshot=[{'order_number':'full-old','status':'Assign to ABS','product':'Full Title'}]
@@ -415,13 +424,13 @@ class ProductionExportTests(unittest.TestCase):
             self.assertEqual(s.cell(3,3).value,'new-'+kind)
             self.assertEqual(s.cell(3,1).value,2)
             self.assertEqual(w['Escalations']['A1'].value,'Keep this history')
-            if kind=='co':self.assertEqual(s.cell(3,10).data_type,'s')
+            if kind=='co':self.assertIsNone(s.cell(3,10).value)
             else:
                 self.assertEqual(s.cell(3,9).value,datetime(2026,11,12))
                 self.assertEqual(s.cell(3,9).number_format,'dd/mm/yyyy')
                 self.assertEqual(s.cell(3,12).value,datetime(2026,11,12,13))
                 self.assertEqual(s.cell(3,12).number_format,'mm/dd/yyyy hh:mm:ss AM/PM')
-                self.assertEqual(s.cell(3,10).value,'New Orders')
+                self.assertEqual(s.cell(3,10).value,'New Order')
                 self.assertIsNone(s.cell(3,13).value)
             w.close()
         _,again=plan(self.root,self.report)
@@ -464,22 +473,22 @@ class ProductionExportTests(unittest.TestCase):
         for item in reports.values():self.assertEqual(len(item['orders']),item['missing'])
         self.assertNotIn('full-old',[row['Order Number'] for item in reports.values() for row in item['orders']])
 
-    def test_proceed_writes_complete_eta_comments_and_real_excel_expiration(self):
+    def test_proceed_omits_source_comments_and_keeps_real_excel_expiration(self):
         raw=self.report['rows'][2]
         raw['Comment']='Outbound correspondence created; ID=7968..'
         raw['ETA Comments']='ETA: Hello Team.&lt;br&gt;Please be informed that we requested the abstractor for review.&lt;br&gt;We will complete this order ASAP.'
         raw['SLA Expiration']='2026-11-09 23:07:11.312920'
-        expected='ETA: Hello Team.\nPlease be informed that we requested the abstractor for review.\nWe will complete this order ASAP.'
         original=load_workbook(self.files['co'])
+        original.active['J2']='="Existing note"'
         old_values=[cell.value for cell in original.active[2]]
         original.active['L2'].number_format='m/d/yyyy h:mm:ss AM/PM'
         original.save(self.files['co']);original.close()
         info,result=plan(self.root,self.report)
-        self.assertEqual(info['co']['additions'][0]['Comments'],expected)
+        self.assertEqual(info['co']['additions'][0]['Comments'],'')
         proceed(info,self.root/'exports'/'comments-date')
         book=load_workbook(self.files['co']);sheet=book.active
         self.assertEqual([cell.value for cell in sheet[2]],old_values)
-        self.assertEqual(sheet['J3'].value,expected)
+        self.assertIsNone(sheet['J3'].value)
         self.assertEqual(copy(sheet['J3'].alignment),copy(sheet['J2'].alignment))
         self.assertEqual(copy(sheet['J3'].font),copy(sheet['J2'].font))
         self.assertEqual(sheet.row_dimensions[3].height,sheet.row_dimensions[2].height or sheet.sheet_format.defaultRowHeight)
@@ -576,15 +585,23 @@ class ProductionExportTests(unittest.TestCase):
 
     def test_google_column_mapping(self):
         row=google_row({'Order Number':'ONE','Task Status':'SearchFix','St':'IL','Last User':'Person','Comment':'Note'})
-        self.assertEqual((row['Status'],row['State'],row['Assignee'],row['Comments']),('SearchFix','IL','Person','Note'))
+        self.assertEqual((row['Status'],row['State'],row['Assignee'],row['Comments']),('SearchFix','IL','Person',''))
 
     def test_search_in_progress_comments_override_for_plan_and_export(self):
         from production_export import cell_value
         for status in ('Search in Progress','Search In Progress',' search IN progress '):
             raw={'Order Number':'SEARCH','Status':status,'ETA Comments':'[Int] - TV Auto Suspend'}
-            self.assertEqual(google_row(raw)['Comments'],'New Orders')
-            self.assertEqual(cell_value('Comments',{'Status':status,'Comments':'Old note'}),'New Orders')
-        self.assertEqual(google_row({'Status':'SearchFix','Comments':'Keep note'})['Comments'],'Keep note')
+            self.assertEqual(google_row(raw)['Comments'],'New Order')
+            for column in ('Comments', 'Comment', 'ETA Comments'):
+                self.assertEqual(cell_value(column,{'Status':status,'Comments':'Old note'}),'New Order')
+                self.assertEqual(cell_value(column,{'Status':'Home Builders','Comments':'Old note'}),'')
+        self.assertEqual(google_row({'Status':'SearchFix','Comments':'Keep note'})['Comments'],'')
+        info, result = plan(self.root, self.report, status_overrides={
+            'new-full':'Home Builders', 'new-co':'Search In Progress'})
+        for rows in (result['rows'], [r for item in info.values() for r in item['additions']]):
+            comments = {r['Order Number']:r['Comments'] for r in rows}
+            self.assertEqual(comments['new-full'], '')
+            self.assertEqual(comments['new-co'], 'New Order')
 
     def test_api_requires_checked_plan_and_downloads_both_workbooks(self):
         from flask import Flask

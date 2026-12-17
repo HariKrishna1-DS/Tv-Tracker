@@ -10,6 +10,7 @@ import openpyxl
 from tracker_sync import canonical_headers, key, text, STATUS_NAMES
 from sla_status import preview_snapshot, build_sla_status, special_product_status
 from import_identity import number_key
+from product_names import full_product
 from sla_manual import revision as sla_revision
 from new_order_report import NEW_ORDER_COLUMNS, production_record, comparison_record, plain_comment
 
@@ -207,7 +208,7 @@ def read_production_file(content_or_path, filename=''):
                 rows.append({
                     'order_number': order_num,
                     'status': normalize_status(get_val('status')),
-                    'product': get_val('product'),
+                    'product': full_product(get_val('product')),
                     'state': get_val('state'),
                     'county': get_val('county'),
                     'client': get_val('client'),
@@ -287,7 +288,7 @@ def read_production_file(content_or_path, filename=''):
             rows.append({
                 'order_number': order_num,
                 'status': normalize_status(get_csv_val('status')),
-                'product': get_csv_val('product'),
+                'product': full_product(get_csv_val('product')),
                 'state': get_csv_val('state'),
                 'county': get_csv_val('county'),
                 'client': get_csv_val('client'),
@@ -418,7 +419,7 @@ def compare_sla_with_production(sla_report, production_rows, preview_name=''):
             prod_status_str = normalize_status(prod_item.get('status', ''))
             imported_prod_status = prod_status_str
             # Completed Excel rows must not replace the active preview status.
-            if attorney_approval:
+            if attorney_approval and not prod_item.get('status_edited'):
                 prod_status_str = 'Attorney Approval'
             elif prod_status_str == 'Completed and Delivered':
                 prod_status_str = sla_status_str
@@ -669,6 +670,7 @@ def update_order_production_status(result, order_number, new_prod_status, prod_r
         for r in prod_rows:
             if number_key({'Order Number': r.get('order_number')}) == target_key:
                 r['status'] = norm_new_status
+                r['status_edited'] = True
 
     for o in result.get('orders', []):
         if number_key({'Order Number': o.get('order_number')}) == target_key:
@@ -794,7 +796,9 @@ def export_comparison_excel(result, table_scope='all', filter_type=None, sla_sta
                             continue
                     if parsed:
                         cell.value = parsed
-                        cell.number_format = 'm/d/yyyy' if NEW_ORDER_COLUMNS[cell.column-1] in ('Date','ETA','Process date') else 'm/d/yyyy h:mm:ss AM/PM'
+                        cell.number_format = 'm/d/yyyy' if NEW_ORDER_COLUMNS[cell.column-1] in ('Date','Process date') else 'm/d/yyyy h:mm:ss AM/PM'
+        ws.column_dimensions['I'].width = 36
+        ws.column_dimensions['K'].width = 25
         ws.freeze_panes = 'A2'
         ws.auto_filter.ref = ws.dimensions
         for index, column in enumerate(NEW_ORDER_COLUMNS, 1):

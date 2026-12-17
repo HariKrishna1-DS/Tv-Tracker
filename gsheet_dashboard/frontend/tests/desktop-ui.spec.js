@@ -5,7 +5,7 @@ test('first run has a keyboard-accessible setup dialog',async({page})=>{
   await page.addInitScript(()=>{window.desktop={getSettings:async()=>({spreadsheetId:'',queueUrl:'https://tv.datatracetitle.com/Queues.aspx',fullTrackerTitle:'Full',remainingTrackerTitle:'Remaining',username:'',passwordSet:false,serviceAccountEmail:'',googleConfigured:false,browserPath:'',browserDetected:true,closeToTray:true,startAtLogin:false}),onCommand:()=>()=>{},discardSettings:async()=>{}};});
   await page.route('**/api/**',route=>route.fulfill({status:new URL(route.request().url()).pathname==='/api/state'?200:502,json:new URL(route.request().url()).pathname==='/api/state'?empty:{error:'Connect Sheets'}}));
   await page.goto('/');
-  await expect(page.getByRole('heading',{name:'SLA Status',level:1})).toBeVisible();
+  await expect(page.locator('.workspace[data-view="sla"] .workspace-context .page-actions')).toBeVisible();
   await page.keyboard.press('Control+k');
   await page.getByLabel('Find an action').fill('connections');
   await page.getByLabel('Find an action').press('Enter');

@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 
 import pandas as pd
+from product_names import product_rows
 
 IGNORED = {'Sync Timestamp', 'Queue Age Hours', 'Time Since Arrival', 'Task Time in Queue'}
 CHANGE_COLUMNS = ['Change', 'Task Key', 'Column', 'Previous Value', 'Latest Value']
@@ -171,7 +172,7 @@ class PreviewStore:
         if not record:
             raise KeyError('Preview not found.')
         return {'id': number, 'name': f'preview{number}', 'created': record[0], 'source': record[1],
-                'columns': self.decode(record[2]), 'rows': self.decode(record[3])}
+                'columns': self.decode(record[2]), 'rows': product_rows(self.decode(record[3]))}
 
     def history(self, include_sla_corrections=False):
         """Read complete history in one transaction for reporting."""
@@ -181,7 +182,7 @@ class PreviewStore:
                             db.execute('SELECT order_number,completion_date,status FROM sla_corrections')}
                            if include_sla_corrections else None)
         history = [{'id': number, 'name': f'preview{number}', 'created': created, 'source': source,
-                    'columns': self.decode(columns), 'rows': self.decode(rows)}
+                    'columns': self.decode(columns), 'rows': product_rows(self.decode(rows))}
                    for number, created, source, columns, rows in records]
         return (history, corrections) if include_sla_corrections else history
 

@@ -11,7 +11,7 @@
 .workspace-column-menu input:not([type="checkbox"]),.workspace-column-menu select { box-sizing:border-box; width:100%; min-width:0; height:36px; margin:0; }
 .workspace-column-menu .column-menu-check { display:flex; flex-direction:row; justify-content:flex-start; align-items:center; gap:9px; margin:0; max-width:none; padding:5px 0; font-weight:400; cursor:pointer; }
 .workspace-column-menu .column-menu-check input { width:15px; height:15px; margin:0; flex-shrink:0; accent-color:var(--accent); }
-.column-menu-check span { min-width:0; flex:1; overflow-wrap:anywhere; }
+.column-menu-check span { min-width:0; flex:1; white-space:normal; overflow-wrap:anywhere; }
 .column-menu-check small { color:var(--muted); }
 .column-menu-values { min-height:70px; max-height:220px; overflow:auto; border-top:1px solid var(--line); border-bottom:1px solid var(--line); padding:6px 0; }
 .column-menu-actions { padding-top:4px; }

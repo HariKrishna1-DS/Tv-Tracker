@@ -1,6 +1,6 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
-import {api} from './workspaceUtils';
+import {api,matches} from './workspaceUtils';
 import {Dialog} from './DesktopExperience';
 import {Search,CheckCircle2,Undo2,Redo2,Pencil,Check,X,AlertTriangle,Upload,FileSpreadsheet,CalendarDays} from 'lucide-react';
 import {DataTable} from './WorkspaceViews';
@@ -59,6 +59,7 @@ export default function ProductionReport({revision,session,onWorkbookUpdated,sha
   const folder = sharedReportPath || ownFolder;
   const [previews,setPreviews]=useState([]),[preview,setPreview]=useSessionState(reportSession,'preview','');
   const [detail,setDetail]=useState(null),[detailSearch,setDetailSearch]=useState('');
+  const [newOrderFilters,setNewOrderFilters]=useSessionState(reportSession,'newOrderFilters',{});
   const [restore,setRestore]=useSessionState(reportSession,'restore',null),[confirmRevert,setConfirmRevert]=useState(false),[message,setMessage]=useSessionState(reportSession,'message','');
   const [statusOverrides,setStatusOverrides]=useSessionState(reportSession,'statusOverrides',{}),[customOrder,setCustomOrder]=useState(null),[customStatus,setCustomStatus]=useState('');
   const [editingStatus,setEditingStatus]=useState(null),[statusDraft,setStatusDraft]=useState('');
@@ -129,6 +130,7 @@ export default function ProductionReport({revision,session,onWorkbookUpdated,sha
         reportSession.current.slaSourcePreview = slaPreview;
         if (reportSession.current.preview !== slaPreview) {
           setPreview(slaPreview);
+          setNewOrderFilters({});
           setResult(null);
           setStatusOverrides({});
           setDetail(null);
@@ -142,13 +144,33 @@ export default function ProductionReport({revision,session,onWorkbookUpdated,sha
     });
     return () => { alive = false; };
   }, [revision, sharedReportPath]);
+  // Use every matching candidate, independent of pagination and quick search.
+  const files=useMemo(()=>{
+    if(!result)return [];
+    if(result.completed&&result.export_options.new_orders)return result.reports;
+    return (result.candidate_reports||result.reports).map(file=>{
+      const filters=newOrderFilters[file.kind];
+      if(!filters||!Object.keys(filters).length)return file;
+      const selected=file.orders.filter(row=>matches(row,filters)).map(row=>String(row['Order Number']));
+      return {...file,selected};
+    });
+  },[result,newOrderFilters]);
   async function run(action){
     setBusy(true);setError('');setMessage('');setDetail(null);setDetailSearch('');
     try{
       const request={folder,shared_report_path:!!sharedReportPath,preview_id:Number(preview),routes,status_overrides:statusOverrides,fingerprint:result?.fingerprint,token:restore?.token,export_options:exportOptions,completion_token:completionUpload?.token};
       if(action==='proceed'){
+        const filtered=files.filter(file=>file.selected);
+        if(exportOptions.new_orders&&filtered.length){
+          request.selected_new_orders=Object.fromEntries(filtered.map(file=>[file.kind,file.selected]));
+        }
         const checked=await api('/api/production-report/check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(request),timeoutMs:180000});
         verifyOptions(checked);
+        for(const [kind,ids] of Object.entries(request.selected_new_orders||{})){
+          const orders=checked.reports.find(file=>file.kind===kind)?.orders;
+          if(!orders||orders.length!==ids.length||orders.some((row,i)=>String(row['Order Number'])!==ids[i]))
+            throw Error('The server did not confirm the selected new orders. Restart TV Tracker and check again.');
+        }
         if(result.candidate_fingerprint!==checked.candidate_fingerprint){setResult(checked);throw Error('The preview or workbooks changed. Review the refreshed report before proceeding.');}
         if(checked.unresolved.length){setResult(checked);throw Error('Choose destinations for the enabled new orders, then Check again.');}
         request.fingerprint=checked.fingerprint;
@@ -158,14 +180,14 @@ export default function ProductionReport({revision,session,onWorkbookUpdated,sha
       setRestore(data.revert||null);
       if(action==='revert'){setResult(null);setStatusOverrides({});setConfirmRevert(false);setMessage(data.message);}
       else setResult(data);
-      if(action!=='check')onWorkbookUpdated?.(data);
+      if(action!=='check'){setNewOrderFilters({});onWorkbookUpdated?.(data);}
       if(data.import_refresh_warning)setError(data.import_refresh_warning);
     }
     catch(error){setError(productionError(error));}
     finally{setBusy(false);}
   }
   const invalidateCompletion=()=>{setResult(null);setDetail(null);setStatusOverrides({});setMessage('');};
-  const invalidate=()=>{invalidateCompletion();setRestore(null);};
+  const invalidate=()=>{invalidateCompletion();setRestore(null);setNewOrderFilters({});};
   async function changeStatus(row,status){
     const overrides={...statusOverrides,[row['Order Number']]:status};
     setBusy(true);setError('');
@@ -185,6 +207,11 @@ export default function ProductionReport({revision,session,onWorkbookUpdated,sha
   const openOrders=file=>{setDetail(file);setDetailSearch('');setEditingStatus(null);};
   const detailTitle=reportTitle(detail?.kind);
   const detailCategory=detail?.completedTV?'completed_tv':detail?.completionTimes?'completion_times':detail?.statusChanges?'status_changes':'new_orders';
+  const selectingOrders=detail&&detailCategory==='new_orders'&&!result?.completed;
+  const shortenedProducts=selectingOrders&&detail.orders.some(row=>/(?:\.{2,}|…)\s*$/.test(row.Product));
+  const detailFilterState=selectingOrders?[newOrderFilters[detail.kind]||{},update=>{
+    setNewOrderFilters(previous=>({...previous,[detail.kind]:typeof update==='function'?update(previous[detail.kind]||{}):update}));
+  }]:undefined;
   const appliedCounts=result?.completed?result.reports.reduce((total,file)=>({new_orders:total.new_orders+(file.missing||0),status_changes:total.status_changes+(file.status_changed||0),completion_times:total.completion_times+(file.completion_count||0),completed_tv:total.completed_tv+(file.completed_tv_count||0)}),{new_orders:0,status_changes:0,completion_times:0,completed_tv:0}):null;
   const detailRows=(detail?.orders||[]).filter(row=>!detailSearch.trim()||result.columns.some(column=>String(row[column]??'').toLowerCase().includes(detailSearch.trim().toLowerCase())));
   const searchableRows=useMemo(()=>(result?.rows||[]).map(({Destination,...row})=>row),[result]);
@@ -582,13 +609,16 @@ export default function ProductionReport({revision,session,onWorkbookUpdated,sha
     {result?.completed&&<SuccessNotice title="Excel updated successfully"><p>{appliedCounts.new_orders} orders added · {appliedCounts.status_changes} statuses changed · {appliedCounts.completion_times} completion times updated · {appliedCounts.completed_tv} orders marked Completed in TV. The enabled export categories were applied to Excel. Disabled categories were left unchanged. Your previous Excel files are backed up and can be restored with Revert Excel.</p><div className="inline">{result.downloads.map(file=><a className="secondary" key={file.url} href={file.url} download>Download {file.name}</a>)}</div></SuccessNotice>}
     {confirmRevert&&<Dialog title="Revert Excel" className="production-revert-dialog" onClose={()=>{if(!busy)setConfirmRevert(false);}}><div className="dialog-content"><p>Restore the production report files to their state before the latest Proceed? This removes orders added by that action and restores their previous statuses and data.</p><p>Close the Excel files first. If they were edited after Proceed, the restore will stop to protect those edits.</p>{error&&<div role="alert" className="production-revert-warning"><span className="production-revert-warning-icon" aria-hidden="true"><AlertTriangle size={26}/></span><div><strong>Action needed before restoring</strong><p>{error}</p></div></div>}<div className="inline"><button type="button" className="secondary" disabled={busy} onClick={()=>setConfirmRevert(false)}>Cancel</button><button type="button" className="primary" disabled={busy} onClick={()=>run('revert')}>{busy?'Reverting…':'Restore previous Excel'}</button></div></div></Dialog>}
     {result&&<>
-      <div className="production-report-files">{(result.candidate_reports||result.reports).map(file=><article key={file.kind}><h3><button type="button" className="production-file-title" disabled={busy} onClick={()=>openOrders(file)} aria-haspopup="dialog">{reportTitle(file.kind)}</button></h3><p>{file.name}</p><div className="production-order-actions"><button type="button" className={`production-order-count${exportOptions.new_orders?'':' is-excluded'}`} disabled={busy} onClick={()=>openOrders(file)} aria-haspopup="dialog" aria-label={`${reportTitle(file.kind)}: ${file.missing} ${result.completed&&result.export_options?.new_orders?'orders added':'Newly orders'}`}><strong>{file.missing}</strong><span className="production-metric-label">{result.completed&&result.export_options?.new_orders?'orders added':'Newly orders'}</span><span className="production-category-state">{exportOptions.new_orders?'Included':'OFF — skipped'}</span><span>View orders ↗</span></button><button type="button" className={`production-order-count${exportOptions.status_changes?'':' is-excluded'}`} disabled={busy} aria-haspopup="dialog" onClick={()=>openOrders({...file,orders:file.changed_orders||[],statusChanges:true})}><strong>{file.status_changed||0}</strong><span className="production-metric-label">Status Changed</span><span className="production-category-state">{exportOptions.status_changes?'Included':'OFF — skipped'}</span><span>View orders</span></button><button type="button" className={`production-order-count${exportOptions.completion_times?'':' is-excluded'}`} disabled={busy} onClick={()=>openOrders({...file,orders:file.completion_orders||[],completionTimes:true})}><strong>{file.completion_count||0}</strong><span className="production-metric-label">Completion times {result.completed&&result.export_options?.completion_times?'updated':'to update'}</span><span className="production-category-state">{exportOptions.completion_times?'Included':'OFF — skipped'}</span><span>View orders</span></button><button type="button" className={`production-order-count${exportOptions.completed_tv?'':' is-excluded'}`} disabled={busy} aria-haspopup="dialog" aria-label={`${reportTitle(file.kind)}: Completed in TV, ${file.completed_tv_count||0} orders`} onClick={()=>openOrders({...file,orders:file.completed_tv_orders||[],completedTV:true})}><strong>{file.completed_tv_count||0}</strong><span className="production-metric-label">Completed in TV</span><span className="production-category-state">{exportOptions.completed_tv?'Included':'OFF — skipped'}</span><span>View orders</span></button></div><p>{file.completion_kept||0} existing Out Times preserved · {file.completion_unmatched||0} completed rows without a matching time</p><p>{file.existing} existing · {file.skipped} preview orders already present</p></article>)}</div>
+      <div className="production-report-files">{files.map(file=><article key={file.kind}><h3><button type="button" className="production-file-title" disabled={busy} onClick={()=>openOrders(file)} aria-haspopup="dialog">{reportTitle(file.kind)}</button></h3><p>{file.name}</p><div className="production-order-actions"><button type="button" className={`production-order-count${exportOptions.new_orders?'':' is-excluded'}`} disabled={busy} onClick={()=>openOrders(file)} aria-haspopup="dialog" aria-label={`${reportTitle(file.kind)}: ${file.selected?.length??file.missing} ${result.completed&&result.export_options?.new_orders?'orders added':'Newly orders'}`}><strong>{file.selected?.length??file.missing}</strong><span className="production-metric-label">{result.completed&&result.export_options?.new_orders?'orders added':'Newly orders'}</span><span className="production-category-state">{!exportOptions.new_orders?'OFF — skipped':file.selected?`Selected from ${file.missing}`:'Included'}</span><span>View orders ↗</span></button><button type="button" className={`production-order-count${exportOptions.status_changes?'':' is-excluded'}`} disabled={busy} aria-haspopup="dialog" onClick={()=>openOrders({...file,orders:file.changed_orders||[],statusChanges:true})}><strong>{file.status_changed||0}</strong><span className="production-metric-label">Status Changed</span><span className="production-category-state">{exportOptions.status_changes?'Included':'OFF — skipped'}</span><span>View orders</span></button><button type="button" className={`production-order-count${exportOptions.completion_times?'':' is-excluded'}`} disabled={busy} onClick={()=>openOrders({...file,orders:file.completion_orders||[],completionTimes:true})}><strong>{file.completion_count||0}</strong><span className="production-metric-label">Completion times {result.completed&&result.export_options?.completion_times?'updated':'to update'}</span><span className="production-category-state">{exportOptions.completion_times?'Included':'OFF — skipped'}</span><span>View orders</span></button><button type="button" className={`production-order-count${exportOptions.completed_tv?'':' is-excluded'}`} disabled={busy} aria-haspopup="dialog" aria-label={`${reportTitle(file.kind)}: Completed in TV, ${file.completed_tv_count||0} orders`} onClick={()=>openOrders({...file,orders:file.completed_tv_orders||[],completedTV:true})}><strong>{file.completed_tv_count||0}</strong><span className="production-metric-label">Completed in TV</span><span className="production-category-state">{exportOptions.completed_tv?'Included':'OFF — skipped'}</span><span>View orders</span></button></div><p>{file.completion_kept||0} existing Out Times preserved · {file.completion_unmatched||0} completed rows without a matching time</p><p>{file.existing} existing · {file.skipped} preview orders already present</p></article>)}</div>
       {exportOptions.new_orders&&!!result.unresolved.length&&<div className="production-report-controls"><h3>Choose destinations for unfamiliar products</h3><p>These products are not assigned uniquely by the existing files. Select their report, then check again.</p>{result.unresolved.map(product=><label key={product}>{product}<select aria-label={`Destination for ${product}`} value={routes[product]||''} onChange={event=>setRoutes({...routes,[product]:event.target.value})}><option value="">Choose report</option><option value="co">C-O and Update</option><option value="full">Full Search</option></select></label>)}<button className="secondary" disabled={busy} onClick={()=>run('check')}>Recheck destinations</button></div>}
       {!result.workbook_columns&&<>
         <p className="report-context">{result.preview_name} · Orders below use the Google Sheet column order. Destination workbooks retain their own headers and worksheet formatting.</p>
         <DataTable rows={result.rows} columns={resultColumns} name="Preview orders in Google Sheet columns" filters={{}} openFilter={()=>{}} filterable={false}/>
       </>}
     </>}
-    {detail&&result&&<Dialog title={detailTitle+' — '+(detail.completedTV?'Matched Orders Not Marked as Completed in Production Reports':detail.completionTimes?'completion times':detail.statusChanges?'status changes':result.completed&&result.export_options?.new_orders?'orders added':'Newly orders')} onClose={()=>setDetail(null)} className="production-orders-dialog" initialFocus=".production-orders-search input"><div className="dialog-content">{!exportOptions[detailCategory]&&<p className="notice warning">OFF — skipped. These are candidate orders for review; this category will not be written to Excel.</p>}<p className="production-status-help">{detail.completedTV?'Matched Orders Not Marked as Completed in Production Reports. These orders have a completion time in your uploaded ExcelReports. Proceed marks them Completed and Delivered and fills missing Out Times, moving weekend dates to Friday.':'Click the pencil to edit a status, ✓ to confirm, or ✕ to cancel. Confirmed choices apply to Excel when you click Proceed. Saved preview statuses are unchanged.'}</p>{error&&<p className="notice warning" role="alert">{error}</p>}<p className="muted">{detail.name} · {result.preview_name} · {detail.orders?.length||0} candidate orders · {exportOptions[detailCategory]?'Included':'OFF — skipped'}</p><label className="search-input production-orders-search"><Search size={16}/><input aria-label="Search report orders" placeholder="Search order number, product, status or any column…" value={detailSearch} onChange={event=>setDetailSearch(event.target.value)}/></label><DataTable key={detail.kind} rows={detailRows} columns={detail.completedTV?['Order Number','PreviousStatus','Status','Previous Out Time','Out Time']:detail.completionTimes?['Order Number','Previous Out Time','Out Time']:detail.statusChanges?['Order Number','Product','PreviousStatus','Status','State','County','Client']:result.columns} renderCell={detail.completionTimes||detail.completedTV?undefined:statusCell} name={detailTitle+' orders'} filters={{}} openFilter={()=>{}} filterable={false}/></div></Dialog>}
+    {detail&&result&&<Dialog title={detailTitle+' — '+(detail.completedTV?'Matched Orders Not Marked as Completed in Production Reports':detail.completionTimes?'completion times':detail.statusChanges?'status changes':result.completed&&result.export_options?.new_orders?'orders added':'Newly orders')} onClose={()=>setDetail(null)} className="production-orders-dialog" initialFocus=".production-orders-search input"><div className="dialog-content">{!exportOptions[detailCategory]&&<p className="notice warning">OFF — skipped. These are candidate orders for review; this category will not be written to Excel.</p>}{selectingOrders&&<p className="production-status-help">Column filters choose which new orders Proceed adds to Excel. Search only helps you find an order. Clear table filters to include all products.</p>}
+      {shortenedProducts&&<p className="notice warning">Some product names are shortened in this preview. Run a fresh extraction or edit the Product in SLA Status, then check again before exporting.</p>}
+      <p className="production-status-help">{detail.completedTV?'Matched Orders Not Marked as Completed in Production Reports. These orders have a completion time in your uploaded ExcelReports. Proceed marks them Completed and Delivered and fills missing Out Times, moving weekend dates to Friday.':'Click the pencil to edit a status, ✓ to confirm, or ✕ to cancel. Confirmed choices apply to Excel when you click Proceed. Saved preview statuses are unchanged.'}</p>{error&&<p className="notice warning" role="alert">{error}</p>}<p className="muted">{detail.name} · {result.preview_name} · {detail.orders?.length||0} candidate orders · {!exportOptions[detailCategory]?'OFF — skipped':selectingOrders?`${files.find(file=>file.kind===detail.kind)?.selected?.length??detail.orders.length} selected for Excel`:'Included'}</p><label className="search-input production-orders-search"><Search size={16}/><input aria-label="Search report orders" placeholder="Search order number, product, status or any column…" value={detailSearch} onChange={event=>setDetailSearch(event.target.value)}/></label>
+      <DataTable columnFilterState={detailFilterState} key={detail.kind} rows={detailRows} columns={detail.completedTV?['Order Number','PreviousStatus','Status','Previous Out Time','Out Time']:detail.completionTimes?['Order Number','Previous Out Time','Out Time']:detail.statusChanges?['Order Number','Product','PreviousStatus','Status','State','County','Client']:result.columns} renderCell={detail.completionTimes||detail.completedTV?undefined:statusCell} name={detailTitle+' orders'} filters={{}} openFilter={()=>{}} filterable={false}/></div></Dialog>}
   </section>;
 }

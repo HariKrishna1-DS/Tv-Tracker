@@ -1,6 +1,46 @@
 import {test,expect} from '@playwright/test';
 import {openProductionReport, workspaceFixture} from './workspace-fixture.js';
 
+test('new order product filters survive closing and limit Proceed across pages',async({page})=>{
+  const fixture=workspaceFixture(3),requests=[];
+  const orders=Array.from({length:57},(_,i)=>({'Order Number':String(i).padStart(3,'0'),
+    Product:i<3?'Attorney Approval':'Document Retrieval',Status:'In Progress'}));
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    let body=fixture.response(path);
+    if(path==='/api/production-report')body={folder:'C:\\Reports',previews:fixture.previews,selected_preview_id:32};
+    if(path.endsWith('/check')||path.endsWith('/proceed')){
+      const request=route.request().postDataJSON();requests.push(request);
+      const ids=request.selected_new_orders?.report;
+      const selected=orders.filter(row=>!ids||ids.includes(row['Order Number']));
+      const file={kind:'report',name:'report.xlsx',orders,missing:orders.length};
+      body={export_options_version:1,export_options:request.export_options,fingerprint:'checked',candidate_fingerprint:'stable',
+        rows:[],columns:['Order Number','Product','Status'],unresolved:[],downloads:[],completed:path.endsWith('/proceed'),
+        candidate_reports:[file],reports:[{...file,orders:selected,missing:selected.length}]};
+    }
+    await route.fulfill({json:body});
+  });
+  await page.goto('/');await openProductionReport(page);
+  await page.getByRole('button',{name:'Check folder & orders',exact:true}).click();
+  await page.getByRole('button',{name:'Production Report: 57 Newly orders'}).click();
+  const dialog=page.getByRole('dialog',{name:'Production Report — Newly orders'});
+  await dialog.getByRole('button',{name:'Filter column Product'}).click();
+  const menu=page.getByRole('dialog',{name:'Product filter'});
+  await menu.getByRole('checkbox',{name:'Attorney Approval'}).uncheck();
+  await menu.getByRole('button',{name:'Apply',exact:true}).click();
+  await expect(dialog).toContainText('54 selected for Excel');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button',{name:'Production Report: 54 Newly orders'}).click();
+  await expect(dialog.getByText('Attorney Approval',{exact:true})).toHaveCount(0);
+  await dialog.getByLabel('Search report orders').fill('055');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button',{name:'Proceed — update selected orders'}).click();
+  await expect(page.getByText('Excel updated successfully',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Production Report: 54 orders added'})).toBeVisible();
+  expect(requests).toHaveLength(3);
+  for(const req of requests.slice(1))expect(req.selected_new_orders).toEqual({report:orders.slice(3).map(row=>row['Order Number'])});
+});
+
 test('Completed in TV shows both report KPIs and reviews matched noncompleted orders',async({page})=>{
   const fixture=workspaceFixture(3),requests=[];
   await page.route('**/api/**',async route=>{

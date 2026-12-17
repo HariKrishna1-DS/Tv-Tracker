@@ -21,6 +21,7 @@ from openpyxl.worksheet.table import Table, TableStyleInfo
 from datatrace_sync import run_sync, sync_workbook, target_worksheet, CaptureCancelled
 from reporting_dates import reporting_date
 from preview_store import PreviewStore, compare
+from product_names import full_product
 from order_reporting import automatic_sync_frame, daily_orders, monthly_orders, AUTOMATIC_RULES, completion_history
 from sync_config import BASE_DIR, ASSET_DIR, SPREADSHEET_ID, TARGET_GSHEET_URL, TRACKER_TITLES
 from production_cache import ProductionCache
@@ -32,6 +33,16 @@ from sla_comments import sla_key, sla_status
 
 IST = timezone(timedelta(hours=5, minutes=30), 'IST')
 SETTINGS_SHEET = '__DataTrace_Config'
+
+
+def saved_remaining_products():
+    try:
+        products = json.loads((BASE_DIR / 'remaining_products.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(products, list):
+        return []
+    return list(dict.fromkeys(full_product(p) for p in products if isinstance(p, str)))
 
 
 def sync_retry_delay(error, attempt):
@@ -833,13 +844,7 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
         schedule.update(summary)
         if request.args.get('light') == '1':
             job = compact_job(job)
-        remaining_products = []
-        try:
-            path = BASE_DIR / 'remaining_products.json'
-            if path.exists():
-                remaining_products = json.loads(path.read_text(encoding='utf-8'))
-        except Exception:
-            pass
+        remaining_products = saved_remaining_products()
         daily_completed_ids = []
         return jsonify(previews=previews, job=job, schedule=schedule, clock=indian_clock.snapshot(), failed_syncs=store.failed_syncs(), sheet_url=TARGET_GSHEET_URL,
                        remaining_products=remaining_products, report_workspace=report_workspace.public(),
@@ -851,13 +856,7 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
 
     @app.get('/api/remaining-products')
     def get_remaining_products():
-        try:
-            path = BASE_DIR / 'remaining_products.json'
-            if path.exists():
-                return jsonify(products=json.loads(path.read_text(encoding='utf-8')))
-        except Exception:
-            pass
-        return jsonify(products=[])
+        return jsonify(products=saved_remaining_products())
 
     @app.post('/api/remaining-products')
     def save_remaining_products():

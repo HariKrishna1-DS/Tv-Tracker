@@ -4,8 +4,9 @@ import {Filter,X} from 'lucide-react';
 import {columnValues,matches,str} from './workspaceUtils';
 import './columnFilters.css';
 
-export function useColumnFilters(rows,columns) {
-  const [filters,setFilters]=useState({});
+export function useColumnFilters(rows,columns,controlledState) {
+  const localState=useState({});
+  const [filters,setFilters]=controlledState||localState;
   const names=columns.filter(Boolean);
   const active=useMemo(()=>Object.fromEntries(Object.entries(filters).filter(([column])=>names.includes(column))),[filters,columns]);
   const filteredRows=useMemo(()=>Object.keys(active).length?rows.filter(row=>matches(row,active)):rows,[rows,active]);

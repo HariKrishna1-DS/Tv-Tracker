@@ -20,10 +20,12 @@ from openpyxl.utils import get_column_letter
 from openpyxl.styles.numbers import is_date_format
 from openpyxl.formatting.formatting import ConditionalFormattingList
 from openpyxl.worksheet.cell_range import CellRange, MultiCellRange
-from new_order_report import plain_comment
+from new_order_report import new_order_comment
+from product_names import full_product
 from portal_time import capture_time
 
 LOCK = threading.Lock()
+COMMENT_HEADERS = {'comments', 'comment', 'etacomments'}
 EXACT_OUT_TIME_FORMAT = 'yyyy-mm-dd hh:mm:ss.000'
 EXACT_OUT_TIME_FORMATS = {EXACT_OUT_TIME_FORMAT, 'yyyy-mm-dd hh:mm:ss'}
 SERIAL_NUMBER_HEADERS = {'no', 'sno', 'serialno', 'serialnumber'}
@@ -98,16 +100,15 @@ def get(row, *keys):
 
 def google_row(row):
     received = get(row, 'Arrival Time', 'In-Time', 'RequestArrivalTime', 'In Time')
+    status = get(row, 'Status', 'Task Status')
     result = dict(zip(GOOGLE_COLUMNS, ['', get(row, 'Arrival Date', 'Date', 'Received Date') or received, row.get('Order Number', ''),
         get(row, 'TraceQ Id', 'TraceQ ID'), get(row, 'State', 'St'), row.get('County', ''), row.get('Client', ''),
-        get(row, 'Online/Ground', 'Online/ Ground', 'Online/Gorund'), row.get('Product', ''),
-        get(row, 'Status', 'Task Status'), get(row, 'ETA'), plain_comment(get(row, 'ETA Comments', 'Comments', 'Comment')),
+        get(row, 'Online/Ground', 'Online/ Ground', 'Online/Gorund'), full_product(row.get('Product', '')),
+        status, get(row, 'ETA'), new_order_comment(status),
         get(row, 'Assignee', 'Last User'), row.get('Searcher', ''), row.get('Clarification Requested', ''),
         row.get('Shift', ''), get(row, 'Process date', 'Completed Time'), row.get('Review/QC', ''),
         row.get('Expense', ''), received, row.get('Out Time', ''),
-        get(row, 'SLA Expiration', 'SLA Expiration*'), row.get('Free Site', ''), row.get('review', '')]))
-    if norm(result['Status']) == 'searchinprogress':
-        result['Comments'] = 'New Orders'
+        get(row, 'SLA Expiration', 'SLA Status Expiration', 'SLA Expiration*'), row.get('Free Site', ''), row.get('review', '')]))
     return result
 
 
@@ -202,7 +203,7 @@ def workbook_orders(rows, headers, order_index, status_index, queue):
                 value = value.isoformat()
             elif isinstance(value, timedelta):
                 value = str(value)
-            order[heading] = value
+            order[heading] = full_product(value) if norm(heading) == 'product' else value
         orders.append(order)
     return columns, orders
 
@@ -255,7 +256,7 @@ def read_completion_report(data, excluded_orders=None, record_timestamp=None):
                 value = local_datetime(raw) if isinstance(raw, (str, datetime)) else None
                 if not key or value is None: continue
                 value = value.isoformat()
-                prod = str(row[pi]).strip() if (pi is not None and pi < len(row) and row[pi] is not None) else ''
+                prod = full_product(str(row[pi])) if (pi is not None and pi < len(row) and row[pi] is not None) else ''
                 if record_timestamp is not None:
                     try:
                         record_timestamp(key, str(row[oi]).strip(), value, prod)
@@ -272,7 +273,7 @@ def read_completion_report(data, excluded_orders=None, record_timestamp=None):
 
 
 def plan(folder, report, routes=None, comparison_rows=None, status_overrides=None, completion_times=None,
-         export_options=None, *, product_completion_times=None, shared_report_path=False):
+         export_options=None, *, product_completion_times=None, shared_report_path=False, selected_new_orders=None):
     from monthly_production import local_datetime
     exact_times = {key: local_datetime(value) for key, value in completion_order_index(completion_times).items()}
     product_times_by_order = completion_order_index(product_completion_times)
@@ -318,7 +319,7 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
                 current = cell.value
                 key = completion_order_number(identity)
                 product_times = product_times_by_order.get(key, {})
-                product_time = product_times.get(norm(sheet.cell(r, product_index+1).value))
+                product_time = product_times.get(norm(full_product(sheet.cell(r, product_index+1).value)))
                 exact = local_datetime(product_time) if product_time else exact_times.get(key)
                 if not completed_status(previous_status):
                     if exact:
@@ -345,7 +346,7 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
             raise ValueError(f'{path.name}: Out Time column is required for Completed in TV updates.')
         info[kind].update(completion_updates=times, completed_tv_updates=tv_updates, completion_kept=kept, completion_unmatched=unmatched)
         for product in products:
-            known.setdefault(norm(product), set()).add(kind)
+            known.setdefault(norm(full_product(product)), set()).add(kind)
         book.close()
     from sla_compare import assignment_pending, compare_sla_with_production, normalize_status, read_production_file
     moved = {}
@@ -364,6 +365,7 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
     unresolved, counts = set(), Counter()
     preview = []
     for key, raw in queue.items():
+        present = next((kind for kind,item in info.items() if key in item['existing']), None)
         row = google_row(raw)
         product = str(row['Product']).strip()
         counts[product] += 1
@@ -373,7 +375,6 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
         if not choices and product.endswith(('..', '…')):
             prefix=norm(product.rstrip('.…'))
             choices=set().union(*(kinds for name,kinds in known.items() if prefix and name.startswith(prefix)))
-        present=next((kind for kind,item in info.items() if key in item['existing']),None)
         if present:
             info[present]['skipped'] += 1
             old = info[present]['statuses'].get(key, '')
@@ -398,6 +399,8 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
             unresolved.add(product or '(Blank)')
             continue
         # An existing order in either report is retained and never duplicated.
+        if capture_time(row['SLA Expiration']) is not None:
+            row['ETA'] = row['SLA Expiration']
         info[kind]['additions'].append(row)
         exact = exact_times.get(completion_order_number(key))
         if exact and 'exact_times' in info[kind]:
@@ -412,10 +415,10 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
         target=eligible.get(number(identity))
         if target is None:
             raise ValueError('This order is no longer eligible for an update. Check the folder again.')
-        target['Status']=status.strip()
-        if norm(status)=='searchinprogress':target['Comments']='New Orders'
+        target.update(Status=status.strip(), Comments=new_order_comment(status))
         for row in preview:
-            if number(row['Order Number'])==number(identity):row['Status']=status.strip()
+            if number(row['Order Number'])==number(identity):
+                row.update(Status=target['Status'], Comments=target['Comments'])
     candidate_reports = [{'kind':k, 'name':v['path'].name, 'sheet':v['sheet'],
         'existing':len(v['existing']), 'missing':len(v['additions']), 'skipped':v['skipped'],
         'orders':list(v['additions']), 'status_changed':len(v['changes']), 'changed_orders':list(v['changes']),
@@ -424,6 +427,19 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
         'completion_kept':v['completion_kept'], 'completion_unmatched':v['completion_unmatched']} for k,v in info.items()]
     candidate_fingerprint = sha256(json.dumps({'reports':candidate_reports,'rows':preview,
         'files':{k:v['sha256'] for k,v in info.items()},'unresolved':sorted(unresolved)},sort_keys=True,default=str).encode()).hexdigest()
+    # Keep the complete candidate snapshot for rechecks. Only the reviewed
+    # order IDs for each filtered workbook may reach the writer, even for [].
+    if selected_new_orders is not None:
+        if not isinstance(selected_new_orders, dict) or set(selected_new_orders) - set(info):
+            raise ValueError('Invalid selection of production reports. Check again.')
+        for kind, identities in selected_new_orders.items():
+            if not isinstance(identities, list) or any(not isinstance(i, str) or not number(i) for i in identities):
+                raise ValueError('Invalid new order selection. Check again.')
+            selected = {number(i) for i in identities}
+            item = info[kind]
+            item['additions'] = [row for row in item['additions'] if number(row['Order Number']) in selected]
+            if len(item['additions']) != len(selected):
+                raise ValueError('The selected new orders changed. Check again before proceeding.')
     # Disabled changes remain in the source and can be selected on a later check.
     for item in info.values():
         if not options['new_orders']: item['additions'] = []
@@ -436,6 +452,7 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
                'files': {k: (v['path'].name, v['sha256']) for k,v in info.items()}, 'routes': routes or {},
                'changes': {k:v['changes'] for k,v in info.items()}, 'status_overrides':status_overrides or {},
                'completion_updates':{k:v['completion_updates'] for k,v in info.items()}}
+    payload['selected_new_orders'] = selected_new_orders
     payload['completed_tv_updates'] = {k:v['completed_tv_updates'] for k,v in info.items()}
     payload['exact_times'] = {k:v['exact_times'] for k,v in info.items() if v.get('exact_times')}
     fingerprint = sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
@@ -454,8 +471,8 @@ def plan(folder, report, routes=None, comparison_rows=None, status_overrides=Non
 
 def cell_value(header, source, occurrence=0):
     key = norm(header)
-    if key in ('comments','comment','etacomments') and norm(source.get('Status'))=='searchinprogress':
-        return 'New Orders'
+    if key in COMMENT_HEADERS:
+        return new_order_comment(source.get('Status'))
     aliases = {'onlinegorund':'Online/Ground', 'processeddate':'Process date', 'processdate':'Process date',
                'freesite':'Free Site', 'intime':'In-Time', 'arrivaltime':'In-Time', 'requestarrivaltime':'In-Time',
                'arrivaldate':'Date', 'receiveddate':'Date', 'slaexpiration':'SLA Expiration'}
@@ -535,6 +552,12 @@ def append_rows(path, rows, changes=None, completion_updates=None, completed_tv_
     style_row=next((r for r in reversed(body_rows) if row_height(r)==common_height),last)
     numbers = [sheet.cell(r,1).value for r in range(hr+1,last+1)]
     seq = max([int(v) for v in numbers if isinstance(v,(int,float))] or [0])
+    if rows:
+        for col, header in enumerate(headers, 1):
+            if norm(header) in ('eta', 'product'):
+                dimension = sheet.column_dimensions[get_column_letter(col)]
+                width = 22 if norm(header) == 'eta' else min(80, max(len(str(row.get('Product', ''))) for row in rows) + 4)
+                dimension.width = max(dimension.width or 0, width)
     for offset, source in enumerate(rows):
         r = start+offset
         occurrences = Counter()
@@ -551,12 +574,15 @@ def append_rows(path, rows, changes=None, completion_updates=None, completed_tv_
             value = seq+offset+1 if norm(header)=='no' else cell_value(header,source,occurrences[norm(header)])
             occurrence = occurrences[norm(header)]
             occurrences[norm(header)] += 1
-            expiration_column = norm(header)=='slaexpiration' or (norm(header)=='sla' and occurrence==0)
+            expiration_column = norm(header) in ('slaexpiration','eta') or (norm(header)=='sla' and occurrence==0)
             parsed_expiration = capture_time(value) if expiration_column and value not in (None,'') else None
             if parsed_expiration is not None:
                 if norm(header)=='sla':
                     value = parsed_expiration.replace(hour=0,minute=0,second=0,microsecond=0)
                     cell.number_format = 'dd/mm/yyyy'
+                elif norm(header)=='eta':
+                    value = parsed_expiration
+                    cell.number_format = 'dd-mm-yyyy hh:mm'
                 else:
                     value = parsed_expiration
                     cell.number_format = 'mm/dd/yyyy hh:mm:ss AM/PM'
@@ -573,9 +599,7 @@ def append_rows(path, rows, changes=None, completion_updates=None, completed_tv_
                 if adjusted is not None:
                     value=adjusted
                     if not is_date_format(cell.number_format): cell.number_format='dd-mm-yyyy hh:mm:ss'
-            if norm(header) in ('comments','comment','etacomments'):
-                value = plain_comment(value)
-            if not value and previous.data_type=='f':
+            if not value and previous.data_type=='f' and norm(header) not in COMMENT_HEADERS:
                 value = Translator(previous.value,origin=previous.coordinate).translate_formula(cell.coordinate)
                 cell.value = value
             else:
@@ -987,7 +1011,10 @@ def register_production_export(app, workspace, load_report, refresh_workbooks=No
                     details_file = source.with_name(token+'_details.json')
                     if details_file.is_file():
                         product_completion_times = json.loads(details_file.read_text()).get('product_times', {})
-                info,result=plan(folder,report,body.get('routes'), saved_comparison.get('rows') or None, body.get('status_overrides'), completion_times, body.get('export_options'), product_completion_times=product_completion_times, shared_report_path=shared_report_path)
+                info,result=plan(folder,report,body.get('routes'), saved_comparison.get('rows') or None,
+                    body.get('status_overrides'), completion_times, body.get('export_options'),
+                    product_completion_times=product_completion_times, shared_report_path=shared_report_path,
+                    selected_new_orders=body.get('selected_new_orders'))
                 if action=='proceed':
                     if result['unresolved']: raise ValueError('Choose destinations for all unfamiliar products, then check again.')
                     if body.get('fingerprint')!=result['fingerprint']:

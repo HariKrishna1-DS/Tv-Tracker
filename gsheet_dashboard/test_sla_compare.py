@@ -200,6 +200,17 @@ class SlaCompareTests(unittest.TestCase):
         self.assertEqual(result['sla_summary']['totals']['Grand Total'], 4)
         self.assertEqual(next(row for row in result['sla_summary']['rows'] if row['Status'] == 'Home Builders')['Grand Total'], 1)
 
+    def test_matched_attorney_edit_survives_comparison_refresh(self):
+        self.report['rows'][0].update(Product='Attorney Approval', Status='Attorney Approval')
+        result = compare_sla_with_production(self.report, self.production)
+        update_order_production_status(result, 'NEG-1', 'Pending review', self.production)
+        refreshed = compare_sla_with_production(self.report, self.production)
+        order = next(row for row in refreshed['orders'] if row['order_number']=='NEG-1')
+        self.assertEqual(order['prod_status'], 'Pending review')
+        self.assertEqual(order['sla_status'], 'Attorney Approval')
+        self.assertEqual(next(row for row in refreshed['sla_summary']['rows']
+                              if row['Status']=='Pending review')['Grand Total'], 1)
+
     def test_attorney_approval_has_separate_production_status_in_summary_and_export(self):
         self.report['rows'][0].update(Product='Attorney Appro..', Status='Attorney Approval')
         self.report['rows'][1].update(Product='Attorney Approval', Status='Attorney Approval')
