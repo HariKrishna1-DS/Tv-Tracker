@@ -33,6 +33,55 @@ class SlaQueueRulesTests(unittest.TestCase):
                                     [column for row in rows for column in row]))
         self.store.restore(number, columns, rows, created=created)
 
+    def test_new_orders_proceed_uses_selected_ids_sla_status_and_sla_time(self):
+        from openpyxl import Workbook
+        self.capture(1, [
+            {'Order Number':'001', 'Product':'Legal & Vestin..', 'Task Status':'In Progress',
+             'SLA Expiration*':'12/18 01:00 PM', 'ETA Comments':'Keep this note'},
+            {'Order Number':'002', 'Product':'Attorney Appro..', 'Task Status':'Available'},
+            {'Order Number':'003', 'Product':'Document Retri..', 'Task Status':'Available',
+             'ETA Comments':'[Int] - TV Auto Suspend', 'SLA Expiration*':'2h'},
+            {'Order Number':'004', 'Product':'Current Owner', 'Task Status':'Available'},
+            {'Order Number':'005', 'Product':'Home Builder Lot Out-Sale', 'Task Status':'Available',
+             'ETA Comments':'[Int] - TV Auto Suspend'},
+        ], created='2026-12-17T16:00:00Z')
+        path = self.store.root / 'TV Search Production Report - December 2026.xlsx'
+        book = Workbook()
+        book.active.append(['Order Number','Product','Status','ETA','Comments'])
+        book.active.append(['old','Full Title','Completed and Delivered',datetime(2026,12,1),'Original'])
+        book.save(path)
+        book.close()
+        body = {'folder':str(path), 'shared_report_path':True, 'preview_id':1, 'status_overrides':{'004':'Responded'}}
+        initial = self.client.post('/api/production-report/check', json=body).json
+        body['selected_new_orders'] = {'report':['001','003','004','005']}
+        check = self.client.post('/api/production-report/check', json=body)
+        self.assertEqual(check.status_code, 200, check.json)
+        self.assertEqual(check.json['candidate_fingerprint'], initial['candidate_fingerprint'])
+        self.assertNotEqual(check.json['fingerprint'], initial['fingerprint'])
+        self.assertEqual(check.json['reports'][0]['missing'], 4)
+        self.assertEqual([(r['Status'], r['Comments']) for r in check.json['reports'][0]['orders']],
+                         [('Search In Progress','New Order'), ('Search In Progress','New Order'),
+                          ('Responded',''), ('Home Builders','')])
+        body['fingerprint'] = check.json['fingerprint']
+        changed = dict(body, selected_new_orders={'report':['002']})
+        self.assertEqual(self.client.post('/api/production-report/proceed', json=changed).status_code, 409)
+        result = self.client.post('/api/production-report/proceed', json=body)
+        self.assertEqual(result.status_code, 200, result.json)
+        book = load_workbook(path)
+        self.addCleanup(book.close)
+        sheet = book.active
+        self.assertEqual([row[0] for row in sheet.values], ['Order Number','old','001','003','004','005'])
+        self.assertEqual(sheet['E2'].value, 'Original')
+        self.assertEqual(list(sheet.values)[2], ('001','Legal & Vesting','Search In Progress',datetime(2026,12,18,13),'New Order'))
+        self.assertEqual(sheet['D3'].number_format, 'dd-mm-yyyy hh:mm')
+        self.assertEqual(sheet['D2'].value, datetime(2026,12,1))
+        self.assertEqual(list(sheet.values)[3][1:], ('Document Retrieval','Search In Progress',datetime(2026,12,17,12),'New Order'))
+        self.assertEqual(sheet['C5'].value, 'Responded')
+        self.assertIsNone(sheet['D5'].value)
+        self.assertIsNone(sheet['E5'].value)
+        self.assertEqual(sheet['C6'].value, 'Home Builders')
+        self.assertIsNone(sheet['E6'].value)
+
     def test_rule_conditions_and_priority(self):
         cases = [({'ETA Comments': 'ETA: on\nHOLD - Waiting for plant date', 'Status': 'Assign to ABS'}, 'Waiting for Effective Date'),
                  ({'Comment': 'ON HOLD', 'Status': 'QC in Progress'}, 'QC in Progress'),
@@ -384,12 +433,27 @@ class SlaQueueRulesTests(unittest.TestCase):
         self.assertEqual([(book['Sheet2'].cell(row, 1).value, book['Sheet2'].cell(row, 5).value)
                           for row in (5, 6)], [('Attorney Approval', 4), ('Home Builders', 6)])
         self.assertEqual([row[5] for row in book['Sheet1'].iter_rows(min_row=2, values_only=True)],
-                         [product for product, _ in labels])
+                         ['Attorney Approval', 'Attorney Approval'] + [product for product, _ in labels[2:]])
         self.assertEqual(book['Sheet2']._pivots[0].cache.recordCount, 10)
         for unrelated in ('Attorney', 'Attorney App', 'Attorney Appointment', 'Attorney Appt..',
                           'Home', 'Home Buyer', 'Home Inspection..'):
             with self.subTest(product=unrelated):
                 self.assertEqual(special_product_status(unrelated), '')
+
+    def test_attorney_approval_matrix_edit_survives_refresh_only_for_selected_preview(self):
+        rows = [{'Order Number':number, 'Product':'Attorney Approval', 'Task Status':'Available',
+                 'SLA Expiration*':'2h'} for number in ('AA-1','AA-2')]
+        self.capture(1, rows)
+        self.capture(2, rows)
+        response = self.client.post('/api/order-status', json={
+            'preview_id':1, 'status':'Attorney Approval', 'replacement':'Pending attorney review',
+            'edit_scope':'orders', 'order_numbers':['AA-1']})
+        self.assertEqual(response.status_code, 200, response.json)
+        changed = self.client.get('/api/sla-status?preview_id=1').json
+        self.assertEqual([row['Status'] for row in changed['rows']], ['Pending attorney review','Attorney Approval'])
+        self.assertEqual(changed['totals']['Grand Total'], 2)
+        other = self.client.get('/api/sla-status?preview_id=2').json
+        self.assertEqual([row['Status'] for row in other['rows']], ['Attorney Approval']*2)
 
     def test_attorney_approval_product_stays_in_sla_group_across_queue_changes(self):
         self.capture(1, [{'Order Number': 'approval', 'Product': 'Attorney Approval',
@@ -411,7 +475,7 @@ class SlaQueueRulesTests(unittest.TestCase):
             'approval': 'Attorney Approval', 'duplicate': 'Attorney Approval',
             'other': 'Waiting for Effective Date',
         })
-        self.assertEqual(rows['duplicate']['Product'], 'Attorney Appro\u2026')
+        self.assertEqual(rows['duplicate']['Product'], 'Attorney Approval')
         self.assertEqual(rows['approval']['SLA Category'], 'Negative SLA')
         totals = next(row for row in latest['summary'] if row['Status'] == 'Attorney Approval')
         self.assertEqual(totals['Grand Total'], 2)
@@ -432,7 +496,7 @@ class SlaQueueRulesTests(unittest.TestCase):
             'approval': 'Attorney Approval', 'hold': 'Attorney Approval', 'fix': 'Attorney Approval',
         })
         fix = next(row for row in product['orders'] if row['Order Number'] == 'fix')
-        self.assertEqual(fix['Captured Product'], 'Attorney Appro\u2026')
+        self.assertEqual(fix['Captured Product'], 'Attorney Approval')
         approval = next(row for row in report['summary'] if row['Status'] == 'Attorney Approval')
         self.assertEqual(approval['Grand Total'], 3)
         self.assertEqual(approval['Negative SLA'], 1)

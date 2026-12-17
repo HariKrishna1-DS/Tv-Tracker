@@ -22,7 +22,32 @@
 .workspace .compare-source-toolbar .kpi-val{font-size:25px;margin:0}
 .workspace .compare-source-toolbar .kpi-tag{font-size:10px;line-height:1.25;margin-top:auto}
 .workspace .compare-source-toolbar .compare-kpi:before{top:10px;bottom:10px}
-.workspace .compare-queue-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;min-width:0;margin:0}
+.workspace .compare-queue-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;min-width:0;margin:0}
+@media(max-width:850px){.workspace .compare-queue-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Keep the matrix aligned with the four queue totals above it. */
+.workspace .sla-summary-section .subheading-left{display:grid;grid-template-columns:auto 1fr;gap:3px 8px}
+.workspace .sla-summary-section .subheading-tag{grid-column:2;font-size:12px;font-style:normal}
+.workspace .sla-summary-section .subheading-right{flex-wrap:wrap}
+.workspace .sla-summary-section .sla-matrix-table{min-width:760px;table-layout:fixed}
+.workspace .sla-summary-section .sla-matrix-table :is(th,td){padding:9px 16px;line-height:1.45}
+.workspace .sla-summary-section .sla-matrix-table thead th{font-size:12px;letter-spacing:.04em;padding-block:13px}
+.workspace .sla-summary-section .sla-matrix-table .status-click-btn{overflow-wrap:anywhere;font-size:14px}
+.workspace .sla-summary-section .compare-status-actions{gap:3px;flex-wrap:nowrap}
+.workspace .sla-summary-section .compare-status-actions .icon-button{border-radius:7px;width:30px;height:30px}
+.workspace .sla-summary-section .compare-status-actions .icon-button:hover{background:var(--accent-soft);color:var(--accent)}
+.workspace .sla-summary-section .sla-matrix-table .num-click-btn{font-size:15px;font-variant-numeric:tabular-nums;min-width:40px;min-height:32px;text-align:right;padding:3px 0 3px 8px}
+.workspace .sla-summary-section .sla-matrix-table .col-grand{padding-right:36px;background:color-mix(in srgb,var(--accent) 7%,var(--surface));border-left:2px solid color-mix(in srgb,var(--accent) 32%,var(--line))}
+.workspace .sla-summary-section .sla-matrix-table .matrix-total-row>*{background:color-mix(in srgb,var(--accent) 10%,var(--surface));border-top:2px solid var(--accent)}
+.workspace .sla-summary-section .sla-matrix-table .matrix-total-row th button{padding-left:0}
+.workspace .sla-summary-section .sla-matrix-table :is(.col-grand,.matrix-total-row) .num-click-btn{font-size:16px;font-weight:800;color:var(--ink)}
+.workspace .sla-summary-section .sla-matrix-table tbody tr:not(.matrix-total-row):hover>*{background:color-mix(in srgb,var(--accent) 12%,var(--surface))}
+.workspace .sla-summary-section .sla-matrix-table button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* Leave the rightmost counts clear of the floating activity control. */
+.workspace:has(.sla-matrix-table) .workspace-activity.is-collapsed:not(.is-active,.has-error){right:6px}
+.workspace:has(.sla-matrix-table) .workspace-activity.is-collapsed:not(.is-active,.has-error) .activity-toggle{padding:6px}
+.workspace:has(.sla-matrix-table) .workspace-activity.is-collapsed:not(.is-active,.has-error) .activity-toggle>svg{display:none}
+.workspace:has(.sla-matrix-table) .workspace-activity.is-collapsed:not(.is-active,.has-error) .activity-summary{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .workspace .compare-queue-metrics>.metric{min-width:0;min-height:136px;padding:20px 24px;gap:8px;justify-content:center}
 .workspace .compare-queue-metrics>.metric:before{top:18px;bottom:18px}
 .workspace .compare-queue-metrics>.metric>span{font-size:16px;font-weight:600;min-height:0}

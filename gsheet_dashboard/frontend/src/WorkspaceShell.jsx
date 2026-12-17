@@ -4,7 +4,7 @@ import {FileSearch, Activity, ArrowLeftRight, CalendarDays, Check, Clock3, Calen
 import {IconButton} from './workspaceUtils';
 import {useWorkspacePreference} from './useWorkspacePreference';
 
-const destinations=[['sla','SLA Status',Clock3],['eta','SLA/ETA Update',CalendarClock],['capacity','Capacity Report',FileSpreadsheet],['daily','Daily Orders',CalendarDays],['monthly','Monthly Orders',FileSpreadsheet],['changes','Changes',ArrowLeftRight]];
+const destinations=[['sla','SLA Status',Clock3],['eta','SLA/ETA Update',CalendarClock],['capacity','Capacity Report',FileSpreadsheet],['daily','Daily Orders',CalendarDays],['monthly','Monthly Orders',FileSpreadsheet]];
 const dateLabel=value=>value?new Date(value).toLocaleDateString(undefined,{day:'numeric',month:'short'}):'Date unavailable';
 
 export function WorkspaceSidebar({reportMode,state,selected,view,onNavigate,onSelect,onDelete,onBatchDelete,busy,snapshot,collapsed,onToggle,onRefresh,refreshing}) {
@@ -27,7 +27,12 @@ export function WorkspaceSidebar({reportMode,state,selected,view,onNavigate,onSe
   return <aside className="sidebar" aria-label="Workspace sidebar">
     <div className="brand"><div className="brand-mark"><Activity size={25}/></div><div className="brand-copy">Tv Tracker<span>Production workspace</span></div><IconButton title="Refresh all workspaces from Google Sheets" className="icon-button brand-refresh" onClick={onRefresh} disabled={busy||refreshing}><RefreshCw size={17} className={refreshing?'spin':''}/></IconButton></div>
     <div className="sidebar-section-label"><span>WORKSPACE</span><IconButton title={collapsed?'Expand sidebar':'Collapse sidebar'} onClick={onToggle}>{collapsed?<PanelLeftOpen size={17}/>:<PanelLeftClose size={17}/>}</IconButton></div>
-    <nav aria-label="Workspace navigation">{destinations.filter(([id])=>reportMode==='excel'||!['daily','monthly'].includes(id)).map(([id,title,Icon])=>nav(id,title,Icon))}{window.desktop?.searchFix && nav('searchfix','SearchFix',FileSearch)}<div className="nav-subsection">{nav('captures','Captures',HardDrive)}</div></nav>
+    <nav aria-label="Workspace navigation">
+      {destinations.filter(([id])=>reportMode==='excel'||!['daily','monthly'].includes(id)).map(([id,title,Icon])=>nav(id,title,Icon))}
+      {window.desktop?.searchFix && nav('searchfix','SearchFix',FileSearch)}
+      <div className="nav-subsection">{nav('captures','Captures',HardDrive)}</div>
+      {nav('changes','Changes',ArrowLeftRight)}
+    </nav>
 
   </aside>;
 }
@@ -36,18 +41,19 @@ export function useSidebarState(){
   return useWorkspacePreference('sidebarCollapsed','tv-tracker-sidebar-collapsed',false,value=>typeof value==='boolean');
 }
 
-export function WorkspaceContext({production,view,preview,snapshot,reportMode,running,stage,pending,selected,sheetUrl,onRefresh,refreshing,refreshDisabled=false,sourceLabel,orderSearchRef}) {
+export function WorkspaceContext({production,view,preview,snapshot,reportMode,running,stage,pending,selected,sheetUrl,onRefresh,refreshing,refreshDisabled=false,sourceLabel,orderSearchRef,actions}) {
   const report=['daily','monthly','capacity','sla'].includes(view);
   const updated=report||view==='audit'||view==='importChanges'?null:production?snapshot?.updated_at:preview?.created;
   let productionUrl;
   try{const url=new URL(sheetUrl);if(url.protocol==='https:'&&url.hostname==='docs.google.com'&&url.pathname.startsWith('/spreadsheets/d/')&&!url.username&&!url.password)productionUrl=url.href;}catch{}
+  const job=<span className={`context-job ${running?'is-running':pending?'is-pending':''}`} role="status">{running?<i className="job-pulse"/>:<Check size={14}/>}<span>{running?stage||'Working…':pending?`${pending} awaiting sync`:'Ready to use'}</span></span>;
   return <div className="workspace-context" aria-label="Workspace context">
     <a className="context-source source-link" href={productionUrl||'https://docs.google.com/spreadsheets/'} target="_blank" rel="noopener noreferrer" title={productionUrl?'Open the production Google Sheet in your browser':'Open Google Sheets (no production spreadsheet configured)'}><Database size={14}/>Open Google Sheet<ExternalLink size={12}/></a>
     <span className="context-preview"><FileSpreadsheet size={14}/>{sourceLabel||(view==='importChanges'?'Imported order edits':(production||report)&&reportMode==='excel'?'Source: Excel report':(production||report)?'Source: Google Sheets':selected?(preview?.name||`preview${selected}`):'No capture selected')}</span>
     {orderSearchRef?<div className="context-order-search" ref={orderSearchRef}/>:
       <span className="context-freshness"><Clock3 size={14}/>{updated?`${production?'Refreshed':'Captured'} ${new Date(updated).toLocaleString(undefined,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}`:report?'Reporting period: see filters below':['audit','importChanges'].includes(view)?'Saved on this computer':'Freshness unavailable'}</span>}
     {view!=='sla'&&<button className="text-button context-refresh" onClick={onRefresh} disabled={refreshing||running||refreshDisabled} aria-label="Refresh production data"><RefreshCw size={14} className={refreshing?'spin':''}/>{refreshing?'Updating data…':'Refresh data'}</button>}
-    <span className={`context-job ${running?'is-running':pending?'is-pending':''}`} role="status">{running?<i className="job-pulse"/>:<Check size={14}/>}<span>{running?stage||'Working…':pending?`${pending} awaiting sync`:'Ready to use'}</span></span>
+    {actions?<div className="context-actions">{actions}{job}</div>:job}
   </div>;
 }
 

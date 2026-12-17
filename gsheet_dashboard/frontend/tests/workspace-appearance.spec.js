@@ -70,8 +70,13 @@ for(const theme of ['light','dark'])test(`workspace appearance is consistent in 
     await page.getByRole('button',{name:title,exact:true}).click();
     await expect(page.locator('.workspace')).toHaveAttribute('data-view',view);
     await expect(page.locator('.workspace-loading')).toHaveCount(0);
-    await expect(page.locator('.page-heading h1')).toBeVisible();
-    await expect(page.locator('.page-heading h1')).toHaveCSS('font-size','30px');
+    if(view==='sla'){
+      await expect(page.locator('.page-heading')).toHaveCount(0);
+      await expect(page.locator('.workspace-context .page-actions')).toBeVisible();
+    }else{
+      await expect(page.locator('.page-heading h1')).toBeVisible();
+      await expect(page.locator('.page-heading h1')).toHaveCSS('font-size','30px');
+    }
     await expect(page.locator('.topbar .secondary').first()).toHaveCSS('border-radius','10px');
     await expect(page.locator('.sidebar .nav-item[aria-current="page"]')).toHaveCount(1);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);

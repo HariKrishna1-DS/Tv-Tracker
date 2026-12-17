@@ -340,7 +340,7 @@ function FilterPanel({column, rows, filters, setFilters, close}) {
                 {allProducts.map(([name, count]) => (
                   <label key={name} className="slicer-item">
                     <input type="checkbox" checked={activeSelectedProducts.includes(name)} onChange={() => toggleSlicerItem(activeSelectedProducts, updateSelectedProducts, name)} />
-                    <span style={{ flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
+                    <span style={{ flex: 1, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{name}</span>
                     <small style={{ color: '#94a3b8' }}>{count}</small>
                   </label>
                 ))}
@@ -459,10 +459,10 @@ function Chart({rows, columns, onSelect}) {
   </section>;
 }
 
-function DataTable({rows, columns, filters, openFilter, name, filterable=true, onClose, id, onEdit, editDisabled=false,renderActions,toolbar,renderCell,beforeTable}) {
+function DataTable({rows, columns, filters, openFilter, name, filterable=true, onClose, id, onEdit, editDisabled=false,renderActions,toolbar,renderCell,beforeTable,columnFilterState}) {
   const [page, setPage] = useState(0), [size, setSize] = useState(50), [sort, setSort] = useState(null);
   const [exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
-  const tableFilters=useColumnFilters(rows,columns),visible=tableFilters.rows;
+  const tableFilters=useColumnFilters(rows,columns,columnFilterState),visible=tableFilters.rows;
   useEffect(()=>setPage(0),[rows,size,tableFilters.state]);
   const sorted = useMemo(()=>sort ? [...visible].sort((a,b)=>str(a[sort.column]).localeCompare(str(b[sort.column]),undefined,{numeric:true})*(sort.desc?-1:1)) : visible,[visible,sort]);
   const pages = Math.max(1,Math.ceil(visible.length/size)), safePage = Math.min(page,pages-1);

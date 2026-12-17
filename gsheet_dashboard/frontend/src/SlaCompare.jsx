@@ -40,7 +40,7 @@ const STANDARD_PROD_STATUSES = [
 ];
 
 const comparisonCategories = ['Future SLA', 'Negative SLA', 'Today SLA'];
-const queueMetricColors = ['green', 'red', 'gold'];
+const queueMetrics = [['Future SLA','green'], ['Negative SLA','red'], ['Today SLA','gold'], ['Grand Total','blue']];
 const newOrdersTableColumns = [...NEW_ORDER_COLUMNS, 'SLA Status'];
 const cancelledStatus = value => /^cancelled$|^canceled$/i.test(String(value).trim());
 const cancelledMatrixPreference = 'tv-tracker-sla-compare-hide-cancelled';
@@ -829,9 +829,9 @@ export default function SlaCompare({initialReport, queueTotals, onSelectQueueCat
       </div>
 
       <div className="metrics compare-queue-metrics" role="group" aria-label="SLA queue totals">
-        {comparisonCategories.map((category,index)=>(
-          <button key={category} type="button" className={`metric metric-action ${queueMetricColors[index]}`}
-            onClick={()=>onSelectQueueCategory(category)}>
+        {queueMetrics.map(([category,color])=>(
+          <button key={category} type="button" className={`metric metric-action ${color}`}
+            onClick={()=>onSelectQueueCategory(category==='Grand Total'?null:category)}>
             <span>{category}</span>
             <strong>{(queueTotals[category] ?? 0).toLocaleString()}</strong>
           </button>
@@ -872,7 +872,7 @@ export default function SlaCompare({initialReport, queueTotals, onSelectQueueCat
           <div className="subheading-left">
             <TableProperties size={18} />
             <h3>SLA Status Summary Matrix</h3>
-            <span className="subheading-tag">Matched orders use Production Status. New orders use their status from the selected SLA Status preview.</span>
+            <span className="subheading-tag">Matched orders use Production Status. New orders use the selected SLA preview.</span>
           </div>
           <div className="subheading-right inline">
             {hideCancelled&&<button type="button" className="secondary" onClick={()=>toggleCancelled(false)}>Show Cancelled</button>}
@@ -914,7 +914,7 @@ export default function SlaCompare({initialReport, queueTotals, onSelectQueueCat
                 <tr>
                   <th scope="col" style={{width: 300}}><span className="sla-status-heading">Status {comparisonEditing.addStatusButton}</span></th>
                   {[...visibleComparisonCategories, 'Grand Total'].map(category => (
-                    <th key={category} scope="col" className="col-num">{category}</th>
+                    <th key={category} scope="col" className={category==='Grand Total'?'col-num col-grand':'col-num'}>{category}</th>
                   ))}
                 </tr>
               </thead>
@@ -1242,7 +1242,7 @@ export default function SlaCompare({initialReport, queueTotals, onSelectQueueCat
                       {isProdOnly && <span className="mini-badge badge-prod">PROD ONLY</span>}
                     </div>
                   </td>
-                  <td><span className="cell-truncate">{order.product || '—'}</span></td>
+                  <td style={{whiteSpace:'normal',overflowWrap:'anywhere'}}>{order.product || '—'}</td>
                   <td>
                     <span className="location-tag">
                       {order.state && <strong>{order.state}</strong>}

@@ -1,6 +1,57 @@
 import {test, expect} from '@playwright/test';
 import {workspaceFixture} from './workspace-fixture.js';
 
+test('Attorney Approval pencil saves new orders to their preview and the matrix emphasizes totals', async ({page}) => {
+  const fixture=workspaceFixture(3), saves=[];
+  const previews=[{id:7,name:'preview7',row_count:3}];
+  const totals={'Future SLA':2,'Negative SLA':1,'Today SLA':0,'Grand Total':3};
+  let status='Attorney Approval';
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    let body=fixture.response(path);
+    const rows=['AA-1','AA-2','AA-3'].map((number,index)=>({'Order Number':number,Status:status,
+      'SLA Category':index===2?'Negative SLA':'Future SLA',Product:'Attorney Approval'}));
+    const summary=[{Status:status,...totals}];
+    if(path==='/api/sla-status')body={...body,report_scope:'preview',preview_id:7,preview_name:'preview7',
+      previews,preview_row_count:3,rows,excluded_rows:[],summary,totals};
+    if(path==='/api/sla-compare')body={has_production:true,selected_preview_id:7,preview_name:'preview7',previews,
+      source_files:'Production.xlsx',metrics:{sla_only:3,total_sla:3},transitions:[],sla_summary:{rows:summary,totals},
+      orders:rows.map(row=>({order_number:row['Order Number'],match_type:'sla_only',sla_status:status,
+        prod_status:'Attorney Approval',sla_category:row['SLA Category']}))};
+    if(path==='/api/order-status'){
+      const payload=route.request().postDataJSON();
+      saves.push(payload);status=payload.replacement;body={updated:3,status};
+    }
+    await route.fulfill({json:body});
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'Saved comparison',exact:true}).click();
+  const matrix=page.getByRole('table',{name:'SLA Status Summary Table'});
+  const pencil=matrix.getByRole('button',{name:'Edit status Attorney Approval',exact:true});
+  await expect(pencil).toBeEnabled();
+  const totalsButtons=matrix.locator('td.col-grand button');
+  await expect(totalsButtons).toHaveCount(2);
+  for(const button of await totalsButtons.all()){
+    expect(await button.evaluate(el=>Number(getComputedStyle(el).fontWeight))).toBeGreaterThanOrEqual(700);
+  }
+  await matrix.evaluate(el=>el.scrollIntoView({block:'end'}));
+  const bottomCount=await totalsButtons.last().boundingBox();
+  const activity=await page.locator('.workspace-activity').boundingBox();
+  expect(bottomCount.x+bottomCount.width).toBeLessThan(activity.x);
+  const kpis=await page.getByRole('group',{name:'SLA queue totals'}).boundingBox();
+  const section=await page.locator('.sla-summary-section').boundingBox();
+  await page.screenshot({path:'test-results/attorney-matrix.png',animations:'disabled',
+    clip:{x:kpis.x,y:kpis.y,width:kpis.width,height:section.y+section.height-kpis.y}});
+  await pencil.click();
+  const dialog=page.getByRole('dialog',{name:'Edit comparison status name'});
+  await dialog.getByLabel('Comparison status name').fill('Pending attorney review');
+  await dialog.getByRole('button',{name:'Save status'}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(matrix.getByRole('button',{name:'Edit status Pending attorney review'})).toBeEnabled();
+  expect(saves).toEqual([{preview_id:7,status:'Attorney Approval',replacement:'Pending attorney review',
+    edit_scope:'orders',order_numbers:['AA-1','AA-2','AA-3']}]);
+});
+
 test('comparison status and order actions persist edits, copies and additions in the selected preview', async ({page}) => {
   const fixture = workspaceFixture(2), saves = [], errors = [];
   let custom = [], productionStatus = 'QC in Progress';
@@ -281,7 +332,7 @@ test('New Orders shows SLA Status and copies the 25 production-report columns',a
   const cells=copied.split('\t');
   expect(cells).toHaveLength(25);
   expect(cells[0]).toBe('');expect(cells[2]).toBe('NEW-1');expect(cells[10]).toBe('11/12/2026');
-  expect(cells[11]).toBe('ETA: Hello Team. Please be informed that we requested the abstractor for review. We will complete this order ASAP.');expect(cells[17]).toBe('Typer');expect(cells[22]).toBe('2026-11-11 14:30:00');
+  expect(cells[11]).toBe('');expect(cells[17]).toBe('Typer');expect(cells[22]).toBe('2026-11-11 14:30:00');
   await expect(page.getByRole('link',{name:'Download Filtered Orders (Excel)',exact:true})).toHaveAttribute('href',/filter_type=sla_only/);
   await table.locator('.eta-comment-cell').scrollIntoViewIfNeeded();
   await page.screenshot({path:'test-results/new-orders-production-columns.png',animations:'disabled'});
@@ -333,7 +384,14 @@ test('comparison totals stay above the larger SLA queue totals and the queue car
     for(const category of categories){
       await expect(queueTotals.getByRole('button',{name:`${category} 1`,exact:true})).toBeVisible();
     }
+    await expect(queueTotals.getByRole('button').nth(3)).toHaveAccessibleName('Grand Total 3');
+    const cards=await queueTotals.getByRole('button').evaluateAll(buttons=>buttons.map(b=>b.getBoundingClientRect().top));
+    expect(new Set(cards).size).toBe(width===430?2:1);
   }
+  await queueTotals.getByRole('button',{name:'Grand Total 3',exact:true}).click();
+  const all=page.getByRole('dialog',{name:'All SLA orders',exact:true});
+  for(const row of rows)await expect(all.getByRole('cell',{name:row['Order Number'],exact:true})).toBeVisible();
+  await page.keyboard.press('Escape');
   await queueTotals.getByRole('button',{name:'Negative SLA 1',exact:true}).click();
   const detail=page.getByRole('dialog',{name:'Negative SLA',exact:true});
   await expect(detail.getByRole('cell',{name:rows[1]['Order Number'],exact:true})).toBeVisible();

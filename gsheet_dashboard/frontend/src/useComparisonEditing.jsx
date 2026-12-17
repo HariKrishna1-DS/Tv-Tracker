@@ -33,9 +33,18 @@ export default function useComparisonEditing({previewId, orders, summaryStatus, 
     if (!ready) return;
     setError(''); setEntry({status});
   }
+  function statusTargets(status) {
+    const group = orders.filter(order => status && summaryStatus(order) === status);
+    const matched = group.filter(order => order.match_type !== 'sla_only');
+    // New Attorney Approval orders have no production row to edit. Keep
+    // them editable in this preview even after their first status change.
+    const previewOrders = group.filter(order => order.match_type === 'sla_only' &&
+      (status === 'Attorney Approval' || order.prod_status === 'Attorney Approval'));
+    return {status, matched, previewOrders, canEdit: !group.length || matched.length > 0 || previewOrders.length > 0};
+  }
   function editStatus(status) {
     setName(status || ''); setError('');
-    setStatusEditor({status, orders: orders.filter(order => order.match_type !== 'sla_only' && summaryStatus(order) === status)});
+    setStatusEditor(statusTargets(status));
   }
   async function refresh() {
     setReport(await api(reportUrl));
@@ -46,11 +55,17 @@ export default function useComparisonEditing({previewId, orders, summaryStatus, 
     if (saving || !name.trim()) return;
     setSaving(true); setError('');
     try {
-      if (!statusEditor.status || !statusEditor.orders.length) {
+      const {status, matched, previewOrders} = statusEditor;
+      if (!matched.length && !previewOrders.length) {
         await api('/api/sla-statuses', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({preview_id: Number(previewId), status: name.trim(), ...(statusEditor.status ? {previous: statusEditor.status} : {})})});
       } else {
-        for (const order of statusEditor.orders) {
+        if (previewOrders.length) {
+          await api('/api/order-status', {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({preview_id: Number(previewId), status, replacement: name.trim(),
+              edit_scope: 'orders', order_numbers: previewOrders.map(order => order.order_number)})});
+        }
+        for (const order of matched) {
           await api('/api/sla-compare/update-status', {method: 'POST', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({order_number: order.order_number, prod_status: name.trim()})});
         }
@@ -59,12 +74,11 @@ export default function useComparisonEditing({previewId, orders, summaryStatus, 
     } catch (err) {
       setError(err.message);
       // A group can be partially saved; show the persisted result and allow a retry.
-      await onRefresh().catch(() => {});
+      await refresh().catch(() => {});
     } finally { setSaving(false); }
   }
   function statusActions(status, onRemove) {
-    const group = orders.filter(order => summaryStatus(order) === status);
-    const canEdit = !group.length || group.some(order => order.match_type !== 'sla_only');
+    const {canEdit} = statusTargets(status);
     return <span className="inline compare-status-actions">
       <button type="button" className="icon-button" aria-label={`Add order to status ${status}`} title="Add SLA order" disabled={!ready || saving} onClick={() => addOrder(status)}><Plus size={15}/></button>
       {onRemove&&<button type="button" className="icon-button" aria-label="Remove Cancelled from summary" title="Remove Cancelled from summary" onClick={onRemove}><Trash2 size={15}/></button>}
@@ -83,7 +97,9 @@ export default function useComparisonEditing({previewId, orders, summaryStatus, 
     {error && !statusEditor && <p role="alert" className="notice warning">{error}</p>}
     {statusEditor && <Dialog className="sla-status-name-dialog" title={statusEditor.status ? 'Edit comparison status name' : 'Add SLA status'} onClose={() => {if (!saving) setStatusEditor(null);}}>
       <form className="dialog-content" onSubmit={saveStatus}>
-        <p className="muted">{statusEditor.orders.length ? `Update the production status for ${statusEditor.orders.length} orders in ${statusEditor.status}. Their SLA queue statuses remain available for comparison.` : `Add or rename a status in ${report?.preview_name || 'the selected preview'}. Use + beside its name to add orders.`}</p>
+        <p className="muted">{statusEditor.previewOrders.length > 0
+          ? `Update ${statusEditor.previewOrders.length} new orders in ${report.preview_name} and ${statusEditor.matched.length} matched orders in the production comparison.`
+          : statusEditor.matched.length ? `Update the production status for ${statusEditor.matched.length} orders in ${statusEditor.status}. Their SLA queue statuses remain available for comparison.` : `Add or rename a status in ${report?.preview_name || 'the selected preview'}. Use + beside its name to add orders.`}</p>
         <StatusPicker label="Status name" inputLabel="Comparison status name" value={name} onChange={setName} disabled={saving} autoFocus options={[...new Set([statusEditor.status,...(report?.summary || []).map(row=>row.Status),...(report?.custom_statuses || []),...rows.map(row=>row.Status),...orders.flatMap(order=>[summaryStatus(order),order.sla_status,order.prod_status]),'Typing in Progress'])].filter(Boolean)}/>
         {error && <p role="alert" className="notice warning">{error}</p>}
         <div className="inline"><button type="submit" className="primary" disabled={saving || !name.trim()}>{saving ? 'Saving…' : 'Save status'}</button><button type="button" className="secondary" disabled={saving} onClick={() => setStatusEditor(null)}>Cancel</button></div>

@@ -261,7 +261,8 @@ def preview_snapshot(store, settings=None, preview_id=None, production=None, as_
         expiry = deadline(row.get('SLA Expiration'), anchor)
         if expiry:
             row['SLA Expiration'] = expiry.isoformat(sep=' ')
-        if identity in overrides and not completion_status(overrides[identity]):
+        manual_status = identity in overrides and not completion_status(overrides[identity])
+        if manual_status:
             row['Status'], reason = overrides[identity], 'Manual status edit for this preview'
         elif (identity in (settings.get('sheet_status_overrides') or {})
               and not completion_status(settings['sheet_status_overrides'][identity])
@@ -274,10 +275,10 @@ def preview_snapshot(store, settings=None, preview_id=None, production=None, as_
             row['Status'], reason = 'Home Builders', f'Captured Product is {captured_product}'
         elif special_product_status(product) == 'Home Builders':
             row['Status'], reason = 'Home Builders', f'Product is {product}'
-        elif identity in attorney_approval_products:
+        elif not manual_status and identity in attorney_approval_products:
             row['Status'] = 'Attorney Approval'
             reason = f'Captured Product is {attorney_approval_products[identity]}'
-        elif special_product_status(product) == 'Attorney Approval':
+        elif not manual_status and special_product_status(product) == 'Attorney Approval':
             row['Status'], reason = 'Attorney Approval', 'Product is Attorney Approval'
         row['Status'] = status_name(row['Status'])
         row.update({'Status Reason': reason, 'Source Preview': captured['name'],

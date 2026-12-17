@@ -5,6 +5,19 @@ from new_order_report import NEW_ORDER_COLUMNS, production_record
 from sla_compare import compare_sla_with_production, export_comparison_excel
 
 class NewOrderReportTests(unittest.TestCase):
+    def test_sla_status_and_deadline_follow_the_order_into_new_orders_download(self):
+        source = {'Order Number':'NEW-2', 'Product':'Document Retri..', 'Status':'Search In Progress',
+                  'Task Status':'Available', 'SLA Expiration':'2026-12-18 13:00:00'}
+        result = compare_sla_with_production({'rows':[source]}, [{'order_number':'OTHER','status':'SearchFix'}])
+        book = load_workbook(export_comparison_excel(result,table_scope='orders',filter_type='sla_only'))
+        self.addCleanup(book.close)
+        sheet = book.active
+        self.assertEqual(sheet['I2'].value, 'Document Retrieval')
+        self.assertEqual(sheet['J2'].value, 'Search In Progress')
+        self.assertEqual(sheet['L2'].value, 'New Order')
+        self.assertEqual(sheet['K2'].value.hour, 13)
+        self.assertIn('h:mm', sheet['K2'].number_format)
+
     def test_new_queue_fields_and_workbook_column_alignment(self):
         source={'Order Number':'NEW-1','Status':'Search In Progress','Arrival Time':'2026-11-10 12:30:00',
             'TraceQ ID':'TRACE-1','St':'NJ','Online/ Ground':'Online','Last User':'Owner',
@@ -43,7 +56,7 @@ class NewOrderReportTests(unittest.TestCase):
         self.assertEqual(row['eta_comments'],expected)
         self.assertEqual(row['production_report']['Comments'],expected)
         ws=load_workbook(export_comparison_excel(result,table_scope='orders',filter_type='sla_only')).active
-        self.assertEqual(ws['L2'].value,expected)
+        self.assertIsNone(ws['L2'].value)
         self.assertTrue(ws['L2'].alignment.wrap_text)
         ws=load_workbook(export_comparison_excel(result,table_scope='orders')).active
         headers=[cell.value for cell in ws[4]]
@@ -52,11 +65,12 @@ class NewOrderReportTests(unittest.TestCase):
 
     def test_missing_fields_are_blank_and_text_cannot_become_formula(self):
         result={'orders':[{'order_number':'NEW-1','match_type':'sla_only','sla_status':'SearchFix',
-            'production_report':{'Comments':'=1+1'}}]}
+            'production_report':{'Comments':'=1+1','Assignee':'=1+1'}}]}
         ws=load_workbook(export_comparison_excel(result,table_scope='orders',filter_type='new')).active
         self.assertEqual(ws['C2'].value,'NEW-1')
-        self.assertEqual(ws['L2'].value,'=1+1')
-        self.assertEqual(ws['L2'].data_type,'s')
+        self.assertIsNone(ws['L2'].value)
+        self.assertEqual(ws['M2'].value,'=1+1')
+        self.assertEqual(ws['M2'].data_type,'s')
         self.assertIsNone(ws['K2'].value)
         self.assertIsNone(ws['W2'].value)
 

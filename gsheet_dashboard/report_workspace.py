@@ -156,6 +156,7 @@ def combine_sources(sources):
 
 def read_report_files(uploads):
     """Read all order worksheets, preserving text IDs and positional headers."""
+    from product_names import full_product
     from openpyxl import load_workbook
     from tracker_sync import canonical_headers, text, key, STATUS_NAMES
     from production_timing import sla_result, completion_from_out_time
@@ -235,7 +236,9 @@ def read_report_files(uploads):
                                              'Date': ('Arrival Date',), 'SLA Expiration': ('SLA Expiration*',)}.items():
                         if not row.get(target):
                             row[target] = next((row[a] for a in aliases if row.get(a)), '')
-                    if not row.get('Product'):
+                    if row.get('Product'):
+                        row['Product'] = full_product(row['Product'])
+                    else:
                         hint = (name + ' ' + title).casefold().replace('_', ' ')
                         if 'full' in hint or title == 'TV Orders':
                             row['Product'] = 'Full Search'

@@ -207,12 +207,14 @@ async function readCapture(page, stage = () => {}, observePage) {
         }
 
         function cellValue(cell, column) {
-            if (!['etacomments', 'comment', 'comments'].includes(column.toLowerCase().replace(/[^a-z]/g, ''))) {
-                return cell.textContent.trim().replace(/\s+/g, ' ');
+            const key = column.toLowerCase().replace(/[^a-z]/g, '');
+            const label = ['product', 'productname', 'taskstatus', 'taskname', 'status'].includes(key);
+            const displayed = cell.textContent.trim().replace(/\s+/g, ' ');
+            if (label && !/(?:\.{2,}|\u2026)$/.test(displayed)) return displayed;
+            if (!label && !['etacomments', 'comment', 'comments'].includes(key)) {
+                return displayed;
             }
-            // Comment cells display a shortened label; native/custom tooltip
-            // attributes retain the original text. Other columns keep their
-            // displayed values so action labels never replace order IDs.
+            // Only use tooltip text that completes the displayed label.
             const clean = value => {
                 let text = String(value || '');
                 // Tooltip attributes can hold HTML and entity-encoded HTML.
@@ -230,6 +232,7 @@ async function readCapture(page, stage = () => {}, observePage) {
             const prefix = flat(shown).replace(/[.\u2026]+$/, '').trim().toLowerCase();
             let full = shown;
             const attributes = ['title', 'data-original-title', 'data-bs-original-title', 'data-tooltip', 'data-tooltip-content', 'aria-label'];
+            if (label) attributes.push('data-full-text', 'data-full-value', 'data-product-name', 'data-content');
             const selector = attributes.map(name => `[${name}]`).concat('[aria-describedby]','[onmouseover]','[onmouseenter]').join(',');
             for (const node of [cell, ...cell.querySelectorAll(selector)]) {
                 const candidates = attributes.map(name => node.getAttribute(name));
@@ -244,7 +247,13 @@ async function readCapture(page, stage = () => {}, observePage) {
                     candidates.push(document.getElementById(id)?.textContent);
                 }
                 for (const candidate of candidates) {
-                    const value = clean(candidate);
+                    let value = clean(candidate);
+                    if (label) {
+                        value = flat(value).replace(/^(?:Product(?: Name)?|Task Status|Task Name|Status)\s*:\s*/i, '');
+                        if (prefix && value.toLowerCase().startsWith(prefix) && value.length > prefix.length
+                            && !/(?:\.{2,}|\u2026)$/.test(value)) return value;
+                        continue;
+                    }
                     if (value.length > full.length && (!prefix || flat(value).toLowerCase().includes(prefix))) full = value;
                 }
             }

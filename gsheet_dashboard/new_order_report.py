@@ -1,6 +1,7 @@
 """New Orders follow the supplied C-O and Update production worksheet."""
 import re
 from html.parser import HTMLParser
+from product_names import full_product
 
 NEW_ORDER_COLUMNS = ['No', 'Date', 'Order Number', 'TraceQ Id', 'State', 'County', 'Client',
     'Online/Ground', 'Product', 'Status', 'ETA', 'Comments', 'Assignee', 'Searcher',
@@ -44,6 +45,8 @@ def production_record(source, status=None):
         'Comments':plain_comment(field('ETA Comments','Comments','Comment')), 'Assignee':field('Assignee','Last User'),
         'In-Time':field('In-Time','Arrival Time'), 'Process date':field('Process date','Processed Date'),
         'SLA Expiration':field('SLA Expiration','SLA Expiration*')})
+    record['Product'] = full_product(record['Product'])
+    record['ETA'] = record['ETA'] or record['SLA Expiration']
     value = str(record['Date'])
     iso = re.match(r'^(\d{4})-(\d{2})-(\d{2})', value)
     if iso: record['Date'] = f'{int(iso[2])}/{int(iso[3])}/{iso[1]}'
@@ -52,15 +55,21 @@ def production_record(source, status=None):
         if date: record['Date'] = date[1]
     return record
 
+def new_order_comment(status):
+    """Only the final production status determines the new Excel row's comment."""
+    return 'New Order' if ' '.join(str(status or '').casefold().split()) == 'search in progress' else ''
+
+
 def comparison_record(order):
     source = {'Date':order.get('arrival_date') or order.get('in_time',''),
         'Order Number':order.get('order_number',''), 'TraceQ Id':order.get('traceq_id',''),
         'State':order.get('state',''), 'County':order.get('county',''), 'Client':order.get('client',''),
         'Online/Ground':order.get('online_ground',''), 'Product':order.get('product',''),
-        'Comments':order.get('queue_comments',''), 'Assignee':order.get('assignee',''),
+        'Assignee':order.get('assignee',''),
         'Searcher':order.get('searcher',''), 'Typer':order.get('typer',''),
         'In-Time':order.get('in_time',''), 'Out Time':order.get('out_time','')}
     source.update(order.get('production_report') or {})
     source['SLA Expiration'] = order.get('sla_expiration','')
-    if order.get('eta_comments'): source['ETA Comments'] = order['eta_comments']
-    return production_record(source, order.get('sla_status',''))
+    record = production_record(source, order.get('sla_status', ''))
+    record['Comments'] = new_order_comment(record['Status'])
+    return record
