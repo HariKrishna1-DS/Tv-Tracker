@@ -161,6 +161,26 @@ export function currentReminder(order, workflow, reminders, now = Date.now()) {
 export function checkFuture(workflow, workflows, reminders, now = Date.now(), window = 0) {
   if (reminders.some(r => clean(r.related) === related(workflow) && clean(r.description).startsWith('(ETA)') && parseTime(r.due) > now + window)) throw new Review('An existing ETA for this task is outside this update window.', 'Already updated');
 }
+function reminderMatchesQueueTime(order, eta, now) {
+  const queueETA = queueEtaTime(order.eta_due, now);
+  return queueETA !== null && Math.floor(queueETA / 60000) === Math.floor(eta / 60000);
+}
+function canReconcileReminder(order, workflow, snapshot, current, eta, now) {
+  const product = related(workflow);
+  return classifyTaskStatus(order.task_status).process && !snapshot.notes_issue &&
+    !clean(order.eta_comment) && !order.eta_red &&
+    (!clean(order.eta_due) || reminderMatchesQueueTime(order, eta, now)) &&
+    parts(eta).second === 0 && !!reminderComment(current) &&
+    snapshot.workflows.filter(row => clean(row.product) === clean(workflow.product) && related(row) === product).length === 1 &&
+    matchingReminders(snapshot.reminders, product).filter(row => parseTime(row.due) === eta).length === 1;
+}
+function reminderComment(reminder) { return clean(reminder.description).replace(/^\(ETA\)\s*/, ''); }
+async function reminderReview(order, workflow, snapshot, current, eta, now) {
+  const comment = reminderComment(current), product = related(workflow);
+  return { eta, comment, related: product, workflowId: workflow.external_id,
+    id: await hash(stable([order.key, product, workflow.external_id, eta, comment])),
+    canResolve: canReconcileReminder(order, workflow, snapshot, current, eta, now) };
+}
 export function policyReason(order) {
   const state = clean(order.state).toUpperCase(), client = clean(order.client).toUpperCase();
   if (state === 'MD' && client === 'TELSIX') return 'Judgment copies pending';
@@ -245,7 +265,7 @@ export function reviewETA(plan, values, { reviewer, now = Date.now(), source = '
   const reviewed = source === 'manual' ? reviewManualComment(next, values.comment, { reviewer, now }) : reviewExcelComment(next, values.comment, { reviewer, now });
   return reviewed;
 }
-export async function makeCorrectionPlan(mode, order, snapshot, account, now = Date.now()) {
+export async function makeCorrectionPlan(mode, order, snapshot, account, now = Date.now(), { reconcile = false } = {}) {
   checkProductPolicy(order.product);
   assert(['ground', 'sla'].includes(mode) && clean(order.mode).toLowerCase() === (mode === 'ground' ? 'ground' : 'online'), 'This order is outside the selected workflow.');
   if (!classifyTaskStatus(order.task_status).process) throw new Review(statusRestriction(order.task_status), 'Excluded');
@@ -254,14 +274,20 @@ export async function makeCorrectionPlan(mode, order, snapshot, account, now = D
   checkProductPolicy(workflow.product);
   checkETAReview(snapshot, workflow);
   assert(workflow.alarm_id && current, 'A current ETA on the matching product is required before correcting its comment.');
-  const target = parseTime(current.due), queueETA = queueEtaTime(order.eta_due, now), original = clean(current.description).replace(/^\(ETA\)\s*/, '');
+  const target = parseTime(current.due), original = reminderComment(current);
   assert(parts(target).second === 0, 'This ETA includes seconds that the reminder form cannot preserve. Correct its comment directly in TitleVision to keep the exact ETA time.');
-  assert(target > now && queueETA !== null && Math.floor(queueETA / 60000) === Math.floor(target / 60000), 'The queue and product must show the same future ETA before correcting its comment.');
-  assert(original && queueCommentMatches(order.eta_comment, original), 'The queue ETA comment does not match the current product reminder. Refresh the queue before correcting it.');
+  if (reconcile && mode === 'ground' && !clean(order.eta_comment)) {
+    assert(target > now && canReconcileReminder(order, workflow, snapshot, current, target, now),
+      'The current reminder no longer qualifies for correction in Tracker. Refresh this order and check the reminder.');
+  } else {
+    assert(target > now && reminderMatchesQueueTime(order, target, now), 'The queue and product must show the same future ETA before correcting its comment.');
+    assert(original && queueCommentMatches(order.eta_comment, original), 'The queue ETA comment does not match the current product reminder. Refresh the queue before correcting it.');
+  }
   const reminders_before = remindersContent(snapshot.reminders), rel = related(workflow);
   return { mode, action: 'correction', order, workflow, notice_workflow: workflow, account, scanned_at: now, target, related: rel, base_eta: easternISO(target), old_reminder: current,
     reason: '', reason_source: 'Edit the current comment. Its ETA date and time will stay unchanged.', comment: original, correction_original_comment: original,
     reminders_before, notes_snapshot: snapshot.notes || [], notes_issue: '', policy: 'eta-comment-correction-v1', auto_ready: false,
+    ...(reconcile ? { reconcile_reminder: true, reminder_review: await reminderReview(order, workflow, snapshot, current, target, now) } : {}),
     operation_key: 'eta-correction:' + await hash(stable([account, order.key, workflow.external_id, rel, easternISO(target), reminders_before])) };
 }
 export async function makePlan(mode, order, snapshot, account, now = Date.now(), scanTime = now) {
@@ -280,7 +306,11 @@ export async function makePlan(mode, order, snapshot, account, now = Date.now(),
   // A blank queue cell is not proof that no ETA exists. An overdue reminder
   // still needs its normal revision; a current reminder needs reconciliation,
   // not a second initial notice at an invented or duplicate deadline.
-  if (blankGround && old && latest > now) throw new Review('The queue ETA comment is blank, but a current ETA already exists for this product. Refresh the queue and check the existing reminder; no duplicate was submitted.');
+  if (blankGround && old && latest > now) {
+    const review = new Review('The queue ETA comment is blank, but a current ETA already exists for this product. Refresh the queue and check the existing reminder; no duplicate was submitted.');
+    if (mode === 'ground') review.reminder_review = await reminderReview(order, workflow, snapshot, old, latest, now);
+    throw review;
+  }
   // A blank ETA comment does not mean the order has no notes. Final review
   // keeps approved wording as Excel/manual values even when it is unchanged.
   // Preserve the actual evidence so the form can detect real concurrent edits.

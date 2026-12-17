@@ -11,6 +11,8 @@ export function productOutcome(row, now = Date.now()) {
   if (run === 'uncertain' || row.pending_key || needsVerification(row.saved_update)) return 'uncertain';
   if (run === 'failed') return 'failed';
   if (row.status === 'Saved') return 'Saved';
+  if (row.status === 'Already updated' && row.reminder_review?.kept) return 'current';
+  if (row.plan?.reconcile_reminder) return 'Needs review';
   if (row.trigger === 'initial' && ['Already updated', 'Excluded'].includes(row.status) &&
       !row.status_count_only && !classifyTaskStatus(row.order.task_status).countOnly) return 'Needs review';
   if (row.status === 'Already updated') return 'current';
@@ -34,7 +36,7 @@ export function scanReportRows(rows) {
 }
 
 export function retryableRunRecords(run, pending) {
-  return (run?.records || []).filter(record => record.plan && !record.pendingKey &&
+  return (run?.records || []).filter(record => record.plan && !record.plan.reconcile_reminder && !record.pendingKey &&
     !record.queuePending && !record.verificationPending &&
     record.mayHaveSubmitted === false && runOutcome(record) === (pending ? 'pending' : 'failed'));
 }

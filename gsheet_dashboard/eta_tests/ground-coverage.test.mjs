@@ -80,6 +80,21 @@ test('A blank queue cell with a current existing ETA needs reconciliation and ne
   }
 });
 
+test('In-app Ground correction requires unambiguous, nonconflicting reminder evidence', async () => {
+  const f = await fixture('ground');
+  const reminder = {due:'09/24/2026 05:00 PM', description:'(ETA) Current comment.', related:R.related(f.snapshot.workflows[0])};
+  f.snapshot.reminders.push(reminder);
+  const check = (order, snapshot) => R.makeCorrectionPlan('ground', order, snapshot, f.account, NOW, {reconcile:true});
+  assert.equal((await check(f.order,f.snapshot)).comment,'Current comment.');
+  await assert.rejects(() => R.makeCorrectionPlan('ground',f.order,f.snapshot,f.account,NOW), /queue and product/);
+  await assert.rejects(() => check({...f.order,eta_due:'09/22/2026 05:00 PM'}, f.snapshot), /no longer qualifies/);
+  await assert.rejects(() => check({...f.order,eta_red:true}, f.snapshot), /no longer qualifies/);
+  await assert.rejects(() => check(f.order,{...f.snapshot,reminders:[reminder,{...reminder}]}), /no longer qualifies/);
+  await assert.rejects(() => check(f.order,{...f.snapshot,reminders:[{...reminder,approval_state:'pending'}]}), /pending ETAReview/);
+  const completed = {...f.snapshot.workflows[0],external_id:'P-002',completed:'09/22/2026 01:00 PM'};
+  await assert.rejects(() => check(f.order,{...f.snapshot,workflows:[...f.snapshot.workflows,completed]}), /no longer qualifies/);
+});
+
 test('Blank Ground revisions retain conflicting-reminder and stale-deadline guards', async () => {
   const f = await fixture('sla');
   f.snapshot.workflows[0].sla = '09/29/2026 01:00 PM [NB]';

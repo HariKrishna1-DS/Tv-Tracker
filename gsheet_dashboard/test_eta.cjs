@@ -171,6 +171,85 @@ test('desktop approval requires current review and submits once across duplicate
   assert.equal(fake.clicks,1);
 });
 
+test('Tracker resolves a verified Ground reminder and requires a new approval if the source changes', async t => {
+  const {session} = await import('./eta/session.js');
+  const {Site} = await import('./eta/lib/site.js');
+  const {BUILD} = await import('./eta/lib/runtime-client.js');
+  const {etaFields} = await import('./eta/lib/eta.js');
+  const {related} = await import('./eta/lib/rules.js');
+  const {fixture,FakeSite,NOW} = await import('./eta_tests/fixtures.mjs');
+  const folder = mkdtempSync(join(tmpdir(),'tv-reminder-review-'));
+  process.env.DATATRACE_DATA_DIR = folder;
+  process.env.DATATRACE_ETA_WRITES = '1';
+  t.mock.method(Date,'now',() => NOW);
+  t.mock.method(session,'page',async () => { throw Error('Unexpected portal access'); });
+  const f = await fixture('ground');
+  f.snapshot.reminders.push({due:'09/24/2026 05:00 PM', description:'(ETA) Original reminder.', related:related(f.snapshot.workflows[0])});
+  const fake = new FakeSite(f);
+  session.connected = true;
+  for (const name of ['queue','inspect','prepare','submit','verify','verifyQueueETA','cancel']) {
+    t.mock.method(Site.prototype,name,function(...args) {
+      this.generation = session.generation;
+      return fake[name](...args);
+    });
+  }
+  const worker = await import('./eta/background.js?reminder-resolution');
+  t.after(() => { worker.close(); rmSync(folder,{recursive:true,force:true}); });
+  const request = async (type,options={}) => {
+    const response = await worker.dispatch({clientVersion:BUILD,type,...options});
+    assert.ok(response.ok,response.error);
+    return response.data;
+  };
+  const idle = async () => {
+    for (let attempt=0;attempt<200;attempt++) {
+      const state = await request('state');
+      if (!state.busy) { assert.equal(state.error,''); return state; }
+      await new Promise(resolve => setTimeout(resolve,10));
+    }
+    assert.fail('Worker did not settle');
+  };
+  const id = f.order.key;
+  const product = state => state.rows.find(row => row.id === id);
+  const context = state => ({ id, previewId:state.previewId, revision:state.revision });
+  const apply = state => request('apply', {previewId:state.previewId, revision:state.revision, approved:[{id}], confirmed:true, approvalRequestId:crypto.randomUUID()});
+  await request('preview',{mode:'ground'});
+  let state = await idle();
+  assert.equal(product(state).status,'Needs review');
+  assert.equal(product(state).reminder_review.comment,'Original reminder.');
+  assert.equal(product(state).plan,null);
+  state = await request('prepare-manual',context(state));
+  assert.ok(product(state).plan.reconcile_reminder);
+  const workbook = await request('excel-export',{previewId:state.previewId,revision:state.revision});
+  assert.ok(workbook.model.entries.every(entry => !entry.editable));
+  state = await request('keep-existing-eta',context(state));
+  assert.ok(product(state).reminder_review.kept);
+  assert.equal(fake.clicks,0);
+  assert.deepEqual(await request('history'),[]);
+  await request('preview',{mode:'ground'});
+  state = await idle();
+  assert.ok(product(state).reminder_review.kept);
+  fake.snapshot.reminders[0].description = '(ETA) Changed before a new scan.';
+  await request('preview',{mode:'ground'});
+  state = await idle();
+  assert.equal(product(state).status,'Needs review');
+  assert.ok(!product(state).reminder_review.kept);
+  state = await request('prepare-manual',context(state));
+  const comment = 'Reviewed revised ETA from Tracker.';
+  state = await request('draft-eta',{...context(state), ...etaFields(product(state).plan.target), date:'2026-09-26',comment});
+  fake.snapshot.reminders[0].due = '09/25/2026 05:00 PM';
+  state = await apply(state);
+  assert.equal(state.refreshedCorrection,id);
+  assert.equal(product(state).plan.reminder_review.eta,Date.parse('2026-09-25T17:00:00-04:00'));
+  assert.equal(product(state).plan.comment,comment);
+  assert.equal(fake.clicks,0);
+  assert.deepEqual(await request('history'),[]);
+  await apply(state);
+  await idle();
+  assert.equal(fake.clicks,1);
+  assert.equal(fake.snapshot.reminders.length,2);
+  assert.equal((await request('history'))[0].status,'saved');
+});
+
 test('one scan serves both workspaces without crossing reviews, accounts or cancelled scans', async t => {
   const {session}=await import('./eta/session.js');
   const {Site}=await import('./eta/lib/site.js');
@@ -276,6 +355,8 @@ test('desktop History CSV preserves exact identity, Eastern time and uncertain r
   const {Journal,readImport,blocked} = await import('./eta/lib/journal.js');
   const {exportHistory} = await import('./eta/lib/history-csv.js');
   const {demoState} = await import('./eta/lib/demo.js');
+  const {NOW} = await import('./eta_tests/fixtures.mjs');
+  t.mock.method(Date,'now',() => NOW);
   const source = new Journal(':memory:'), restored = new Journal(':memory:');
   t.after(()=>{source.db.close();restored.db.close();});
   for (const mode of ['ground','sla']) {

@@ -21,18 +21,23 @@ async function setup(page, running=false) {
   await page.getByRole('button',{name:'Settings',exact:true}).click();
   await page.getByRole('tab',{name:'Updates',exact:true}).click();
 }
-async function openEtaWorkspace(page, writesEnabled) {
+async function openEtaWorkspace(page, writesEnabled, { mode = 'sla', configure, handle } = {}) {
   await setup(page);
   await page.getByRole('dialog', {name: 'Connections & settings'}).getByRole('button', {name: 'Close dialog'}).click();
-  const review = await page.evaluate(async enabled => {
+  let review = await page.evaluate(async ({ enabled, mode }) => {
     const {demoState} = await import('/eta/lib/demo.js');
-    const state = await demoState();
+    const state = await demoState(mode);
     return {...state, demo: false, writesEnabled: enabled, revision: 1};
-  }, writesEnabled);
+  }, {enabled:writesEnabled,mode});
+  if (configure) review = configure(review);
   await page.route('**/api/desktop/eta', async route => {
-    const {type, clientVersion} = route.request().postDataJSON();
-    expect(['state', 'compatibility', 'preferences', 'updates-check']).toContain(type);
-    const data = type === 'state' ? review : {};
+    const message = route.request().postDataJSON(), {type,clientVersion} = message;
+    const read = ['state', 'compatibility', 'preferences', 'updates-check'].includes(type);
+    if (!read) {
+      expect(handle).toBeDefined();
+      review = await handle(review,message);
+    }
+    const data = type === 'state' || !read ? review : {};
     await route.fulfill({json: {ok: true, build: clientVersion, protocol: 1, data}});
   });
   await page.getByRole('button', {name: 'SLA/ETA Update', exact: true}).first().click();
@@ -64,6 +69,80 @@ test('scan report is a page with an explicit export and no batch controls', asyn
   await eta.locator('#report-search').fill('no matching sample product');
   await expect(eta.locator('#report-range')).toHaveText('0 products');
   await expect(eta.locator('#report-download-count')).toHaveText(/\d+ products? in the Excel export/);
+});
+
+test('Ground review shows distinct actions and preserves the correction when TitleVision changes', async ({page}) => {
+  const {etaFields} = await import('../../eta/lib/eta.js');
+  let baseline, approvalRequests = 0;
+  const comment = 'Please use the revised ETA from this review.';
+  const eta = await openEtaWorkspace(page,true,{
+    mode:'ground',
+    configure(state) {
+      const [current,pending,stale] = state.rows;
+      const reminder = {eta:current.plan.target,comment:'Original reminder comment.',related:current.plan.related,workflowId:current.plan.workflow.external_id,canResolve:true};
+      baseline = {...current.plan,action:'correction',reconcile_reminder:true,correction_original_comment:reminder.comment,comment:reminder.comment,reminder_review:reminder};
+      return {...state, rows:[
+        {...current,plan:null,status:'Needs review',reminder_review:reminder,detail:'Queue comment is blank.'},
+        {...pending,plan:null,status:'Needs review',saved_update:{key:'pending-fixture',verificationPending:true},detail:'Previous send is unconfirmed.'},
+        {...stale,plan:{...stale.plan,scanned_at:0},detail:'Scan is out of date.'},
+      ]};
+    },
+    handle(state,message) {
+      const [row,...rest] = state.rows;
+      const update = plan => ({...state,revision:state.revision+1,rows:[{...row,plan,status:'Proposed'},...rest]});
+      if (message.type === 'prepare-manual') return update(baseline);
+      if (message.type === 'refresh-correction') {
+        const currentComment = 'Reminder comment refreshed in the editor.';
+        baseline = {...baseline,comment:currentComment,correction_original_comment:currentComment,
+          reminder_review:{...baseline.reminder_review,comment:currentComment}};
+        return {...update(baseline),refreshedCorrection:row.id};
+      }
+      if (message.type === 'draft-eta') {
+        expect(message.comment).toBe(comment);
+        return update({...baseline,comment:message.comment,comment_review:{type:'manual'},eta_review:etaFields(baseline.target)});
+      }
+      expect(message.type).toBe('apply');
+      expect(message.approved).toEqual([{id:row.id}]);
+      if (++approvalRequests === 2) {
+        return {...state,revision:state.revision+1,refreshedCorrection:undefined,
+          rows:[{...row,plan:null,status:'Saved',saved_update:{eta:row.plan.target,comment}},...rest]};
+      }
+      const reminder_review = {...baseline.reminder_review,comment:'Refreshed reminder comment.'};
+      return {...update({...row.plan,reminder_review}),refreshedCorrection:row.id};
+    },
+  });
+  await eta.getByRole('button',{name:'Needs review 3',exact:true}).click();
+  await expect(eta.getByText('From TitleVision reminder',{exact:true})).toBeVisible();
+  await expect(eta.getByRole('button',{name:'Check saved result',exact:true})).toBeVisible();
+  await expect(eta.getByRole('button',{name:/Refresh order TPS-DEMO/})).toBeVisible();
+  await eta.getByRole('button',{name:/Resolve in Tracker for/}).click();
+  await expect(eta.getByRole('heading',{name:'Resolve in Tracker'})).toBeVisible();
+  await expect(eta.getByRole('button',{name:'Keep existing ETA'})).toBeEnabled();
+  await eta.getByLabel('New comment',{exact:true}).fill(comment);
+  await expect(eta.getByRole('button',{name:'Keep existing ETA'})).toBeDisabled();
+  await eta.getByRole('button',{name:'Refresh reminder',exact:true}).click();
+  await expect(eta.locator('#draft-context')).toContainText('Reminder comment refreshed in the editor.');
+  await expect(eta.getByLabel('New comment',{exact:true})).toHaveValue(comment);
+  await eta.getByRole('button',{name:'Review correction',exact:true}).click();
+  await expect(eta.locator('#batch-list')).toContainText('Reminder comment refreshed in the editor.');
+  await expect(eta.locator('#batch-list')).toContainText(comment);
+  await eta.locator('#approval').check();
+  await eta.locator('#apply').click();
+  await expect(eta.locator('#correction-refresh-note')).toBeVisible();
+  await expect(eta.locator('#batch-list')).toContainText('Refreshed reminder comment.');
+  await expect(eta.locator('#batch-list')).toContainText(comment);
+  await expect(eta.locator('#apply')).toBeDisabled();
+  await eta.getByRole('button',{name:'Review refreshed details'}).click();
+  await expect(eta.locator('#approval')).toBeEnabled();
+  await expect(eta.locator('#approval')).not.toBeChecked();
+  await expect(eta.locator('#apply')).toBeDisabled();
+  await eta.locator('#approval').check();
+  await eta.locator('#apply').click();
+  await expect(eta.locator('#batch-dialog')).toBeHidden();
+  await eta.locator('#filter').selectOption('all');
+  const saved = eta.locator('#order-list tr').filter({hasText:'TPS-DEMO-1042'});
+  await expect(saved).toContainText(comment);
+  await expect(saved.getByRole('button',{name:/Resolve in Tracker/})).toHaveCount(0);
 });
 
 test('editing leaves selection alone and hidden selections are visible in the footer', async ({page}) => {

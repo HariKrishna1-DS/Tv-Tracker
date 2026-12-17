@@ -3,7 +3,7 @@ import { retryableRunRecords } from './lib/workspace-results.js';
 import { Site } from './lib/site.js';
 import { Engine, Stopped } from './lib/engine.js';
 import { Journal, readImport, blocked } from './lib/journal.js';
-import { assert, BASE, orderURL, reviewComment, reviewExcelComment, reviewManualComment, reviewETA, currentPlan, DEADLINE_POLICY } from './lib/rules.js';
+import { assert, BASE, orderURL, reviewComment, reviewExcelComment, reviewManualComment, reviewETA, currentPlan, unchangedPlan, DEADLINE_POLICY } from './lib/rules.js';
 import { createPreviewWorkbook, validateWorkbook, setWorkbookValues, EXCEL_LIMITS } from './lib/excel.js';
 import { classifyTaskStatus, summarizeTaskStatuses } from './lib/status.js';
 import { demoState } from './lib/demo.js';
@@ -21,7 +21,8 @@ let state = initial(), controlBusy = false, excelExport = null, excelReview = nu
 // don't regenerate preview IDs or invalidate reviewed workbooks.
 let other = null;
 const workspace = () => ({state, excelExport, excelReview, excelUploadBlocked, heldPreview});
-const hasEdits = w => !!w && (w.state.rows.some(r => r.status === 'Proposed' && r.plan?.comment_review) ||
+const hasPreparedDraft = row => !!row.correction_draft || row.status === 'Proposed' && !!row.plan?.comment_review;
+const hasEdits = w => !!w && (w.state.rows.some(hasPreparedDraft) ||
   !!w.excelReview?.entries?.some(entry => entry.changed));
 function clearPair() {
   if (other) state.revision = Math.max(state.revision, other.state.revision);
@@ -64,13 +65,21 @@ const engine = new Engine(site, journal, async patch => {
     if (engine.runLog?.id === patch.runLog.id) engine.runLog.previewId = patch.runLog.previewId;
     state.resultRunId = patch.runLog.id; state.resultPreviewId = patch.runLog.previewId;
   }
-  if (patch.row) { state.rows = state.rows.map(r => r.id === patch.row.id ? structuredClone(patch.row) : r); delete patch.row; }
+  if (patch.row) {
+    const row = restoreKeptReminder(patch.row, state.account);
+    state.rows = state.rows.map(r => r.id === row.id ? structuredClone(row) : r);
+    delete patch.row;
+  }
   if (patch.result) {
     const { id, ...result } = patch.result, record = engine.runLog?.records.find(item => item.id === id);
     state.rows = state.rows.map(row => {
       if (row.id !== id || record && (!sameResultOrder(row.order, record.plan?.order) || record.plan?.account !== state.account || row.plan && row.plan.operation_key !== record.plan.operation_key)) return row;
       if (!record && row.plan && result.saved_update?.key !== row.plan.operation_key) return row;
-      return { ...row, ...result, plan: null };
+      const plan = record?.plan;
+      const keepDraft = plan?.reconcile_reminder && plan.eta_review && result.status === 'Needs review' &&
+        record.mayHaveSubmitted === false && !result.pending_key;
+      return { ...row, ...result, plan: null,
+        ...(keepDraft ? { correction_draft: correctionDraft(plan) } : {}) };
     }); delete patch.result;
   }
   Object.assign(state, structuredClone(patch));
@@ -79,6 +88,44 @@ const engine = new Engine(site, journal, async patch => {
 });
 function sameResultOrder(left, right) {
   return !!left && !!right && ['key', 'url', 'number', 'product', 'arrival'].every(key => String(left[key] ?? '') === String(right[key] ?? ''));
+}
+function keptReminders() {
+  const { keptEtaReminders } = journal.settings.get('keptEtaReminders');
+  return Array.isArray(keptEtaReminders) ? keptEtaReminders : [];
+}
+function restoreKeptReminder(row, account, receipts) {
+  if (row.status === 'Needs review' && row.reminder_review?.canResolve && !row.pending_key &&
+      (receipts ?? keptReminders()).some(entry => entry.account === account && entry.id === row.reminder_review.id)) {
+    markReminderKept(row);
+  }
+  return row;
+}
+function markReminderKept(row) {
+  Object.assign(row, { status: 'Already updated', detail: 'Existing TitleVision reminder checked and kept.',
+    plan: null, manual_correction: false, reminder_review: { ...row.reminder_review, kept: true } });
+  delete row.manual_original;
+  delete row.correction_draft;
+  delete row.run_result;
+  return row;
+}
+function correctionDraft(plan) {
+  return { date: plan.eta_review.date, time: plan.eta_review.time, comment: plan.comment };
+}
+async function refreshReminderCorrection(row) {
+  const original = row.plan;
+  const checked = await engine.prepareCorrection(state.mode, row, state.account, { recheck: true, rows: state.rows });
+  if (unchangedPlan({ ...original, target: original.eta_review?.baseline_target ?? original.target }, checked.plan)) {
+    return workspaceState();
+  }
+  if (original.eta_review) {
+    const draft = correctionDraft(original);
+    try { checked.plan = reviewETA(checked.plan, draft, { reviewer: state.account, source: 'manual' }); }
+    catch { checked.correction_draft = draft; }
+  }
+  state.rows = state.rows.map(item => item.id === checked.id ? checked : item);
+  state.approvalContext = null;
+  await persist();
+  return { ...workspaceState(), refreshedCorrection: checked.id };
 }
 function projectRunResults() {
   const run = state.runLog;
@@ -187,7 +234,7 @@ function publishSummary() {
   const summary = state.demo ? '' : state.busy ? stage + (total ? ' ' + (done || 0) + '/' + total : '…')
     : state.error ? 'Check status' : state.phase === 'stopped' ? 'Stopped'
     : state.runSummary ? (state.runSummary.failed || state.runSummary.uncertain || state.runSummary.pending ? 'Check results' : 'Complete')
-    : state.stats ? state.rows.filter(readyExcelRow).length + ' ready' : '';
+    : state.stats ? state.rows.filter(row => readyExcelRow(row) && !row.plan.reconcile_reminder).length + ' ready' : '';
   if (summary !== lastSummary) {
     lastSummary = summary;
     process.stdout.write(JSON.stringify({summary}) + '\n');
@@ -200,7 +247,7 @@ function holdsRefresh(w) {
   const {state:s} = w;
   return w.excelExport || w.excelReview || w.excelUploadBlocked ||
     s.runLog && (!s.runLog.ended || s.runSummary?.failed || s.runSummary?.uncertain || s.runSummary?.pending) ||
-    s.previewId && (w.heldPreview === s.previewId || !s.automatic || s.rows.some(r => r.pending_key || r.plan?.comment_review));
+    s.previewId && (w.heldPreview === s.previewId || !s.automatic || s.rows.some(r => r.pending_key || hasPreparedDraft(r)));
 }
 export async function previewIfIdle(mode) {
   if (!['sla','ground'].includes(mode) || process.env.DATATRACE_HEADLESS !== 'true' ||
@@ -272,6 +319,10 @@ async function scanPair(force) {
       });
       engine.checkStop();
       assert(account && tab.stats && generation === session.generation && session.connected, 'The TitleVision session changed. Reconnect and preview both queues.');
+      if (mode === 'ground') {
+        const receipts = keptReminders();
+        for (const row of rows) restoreKeptReminder(row, account, receipts);
+      }
       Object.assign(tab, { rows, account, phase:'ready', previewComplete:true, scannedAt:Date.now() });
       tab.stats.statusBreakdown = summarizeTaskStatuses(rows);
       results.set(mode, tab);
@@ -358,11 +409,11 @@ async function handle(message, automatic = false) {
   }
   if (type === 'release-preview') {
     assert(!state.demo && !state.runLog && !excelExport && !excelReview && !excelUploadBlocked &&
-      !state.rows.some(row => row.pending_key || row.plan?.comment_review) && message.previewId === state.previewId,
+      !state.rows.some(row => row.pending_key || hasPreparedDraft(row)) && message.previewId === state.previewId,
       'Finish the current review or refresh the preview before resuming.');
     if (other) {
       assert(!other.heldPreview && !other.excelExport && !other.excelReview && !other.excelUploadBlocked &&
-        !other.state.rows.some(row => row.pending_key || row.plan?.comment_review) &&
+        !other.state.rows.some(row => row.pending_key || hasPreparedDraft(row)) &&
         !other.state.runSummary?.failed && !other.state.runSummary?.uncertain && !other.state.runSummary?.pending,
         'Finish the other queue’s review before resuming automatic previews.');
       other.state.automatic = true;
@@ -485,7 +536,7 @@ async function handle(message, automatic = false) {
     assert(!state.demo && message.previewId === state.previewId && message.revision === state.revision, 'The preview changed. Reopen the order and refresh it again.');
     const row = state.rows.find(r => r.id === message.id);
     assert(row && !row.pending_key && ['Needs review', 'Proposed', 'Not scanned'].includes(row.status), 'Use Check saved result for a pending attempt.');
-    assert(!row.plan?.comment_review || message.discardReviewed === true && message.discardRevision === state.revision, 'Refreshing will replace this prepared comment. Reopen the order and confirm the refresh first.');
+    assert(!hasPreparedDraft(row) || message.discardReviewed === true && message.discardRevision === state.revision, 'Refreshing will replace this prepared comment. Reopen the order and confirm the refresh first.');
     state.progress = { done: 0, total: 1, label: 'Refreshing this order from TitleVision…' };
     return run('refreshing-order', async () => { await engine.refreshOrder(state.mode, row, state.account, state.rows); state.progress = { done: 1, total: 1 }; });
   }
@@ -494,10 +545,11 @@ async function handle(message, automatic = false) {
     assert(message.previewId === state.previewId && message.revision === state.revision, 'This preview changed. Reopen the current order before preparing its correction.');
     assert(!excelReview && !excelUploadBlocked, 'Finish the pending review, or explicitly choose Use original drafts before preparing another correction.');
     const row = state.rows.find(item => item.id === message.id);
-    assert(row?.status === 'Already updated' && !row.pending_key && !countOnlyExcelRow(row), 'Only an already-current, eligible ETA can be prepared for correction.');
-    const prepared = await engine.prepareCorrection(state.mode, row, state.account);
+    assert(row && !row.pending_key && !countOnlyExcelRow(row), 'Only an already-current, eligible ETA can be prepared for correction.');
+    const prepared = await engine.prepareCorrection(state.mode, row, state.account, { recheck: !!row.plan?.reconcile_reminder, rows: state.rows });
     assert(message.previewId === state.previewId && message.revision === state.revision, 'This preview changed while the order was checked. Reopen it and try again.');
-    prepared.manual_original = { candidate: row.candidate, detail: row.detail, trigger: row.trigger };
+    prepared.manual_original = row.manual_original || { status: row.status, candidate: row.candidate, detail: row.detail, trigger: row.trigger };
+    if (row.plan?.reconcile_reminder && row.plan.eta_review) prepared.correction_draft = correctionDraft(row.plan);
     state.rows = state.rows.map(item => item.id === row.id ? prepared : item);
     state.approvalContext = null; state.runSummary = null;
     await persist(); return workspaceState();
@@ -506,11 +558,35 @@ async function handle(message, automatic = false) {
     assert(completedWorkspace() && message.previewId === state.previewId && message.revision === state.revision, 'This preview changed. Reopen the prepared correction before cancelling.');
     assert(!excelReview && !excelUploadBlocked, 'This correction already belongs to a review. Cancel only the current unsaved text, or use the review controls.');
     const row = state.rows.find(item => item.id === message.id);
-    assert(row?.status === 'Proposed' && row.plan?.action === 'correction' && !row.plan.comment_review && !row.pending_key, 'Only a correction that has not been kept for review can be cancelled.');
-    const restored = { ...row, ...row.manual_original, status: 'Already updated', plan: null, manual_correction: false };
+    const discard = row?.plan?.reconcile_reminder && message.discardReviewed === true && message.discardRevision === state.revision;
+    assert(row?.status === 'Proposed' && row.plan?.action === 'correction' && !row.pending_key &&
+      (discard || !hasPreparedDraft(row)), 'Confirm discarding the prepared correction before cancelling it.');
+    const restored = { ...row, status: 'Already updated', ...row.manual_original, plan: null, manual_correction: false };
     delete restored.manual_original;
+    delete restored.correction_draft;
     state.rows = state.rows.map(item => item.id === row.id ? restored : item);
     await persist(); return workspaceState();
+  }
+  if (type === 'keep-existing-eta') {
+    assert(!state.demo && completedWorkspace() && message.previewId === state.previewId && message.revision === state.revision,
+      'This preview changed. Reopen the reminder before keeping it.');
+    assert(!excelReview && !excelUploadBlocked, 'Finish the open batch review first.');
+    const row = state.rows.find(item => item.id === message.id);
+    assert(row?.plan?.reconcile_reminder && !row.plan.comment_review && !row.correction_draft && !row.pending_key, 'Open the current reminder before keeping it.');
+    const checked = await engine.prepareCorrection(state.mode, row, state.account, { recheck: true, rows: state.rows });
+    assert(checked.reminder_review.id === row.reminder_review.id, 'The reminder changed. Reopen it to review the current ETA.');
+    const receipt = { account: state.account, id: checked.reminder_review.id };
+    journal.settings.set({ keptEtaReminders: [receipt, ...keptReminders().filter(record => record.account !== receipt.account || record.id !== receipt.id)].slice(0, 300) });
+    state.rows = state.rows.map(item => item.id === row.id ? markReminderKept(checked) : item);
+    await persist(); return workspaceState();
+  }
+  if (type === 'refresh-correction') {
+    assert(!state.demo && completedWorkspace() && message.previewId === state.previewId && message.revision === state.revision,
+      'This preview changed. Reopen the correction before refreshing it.');
+    assert(!excelReview && !excelUploadBlocked, 'Finish the open batch review first.');
+    const row = state.rows.find(item => item.id === message.id);
+    assert(row?.plan?.reconcile_reminder && !row.pending_key, 'Reopen the correction before refreshing its reminder.');
+    return await refreshReminderCorrection(row);
   }
   if (type === 'draft-eta') {
     assert(completedWorkspace() && message.previewId === state.previewId && message.revision === state.revision,
@@ -521,6 +597,7 @@ async function handle(message, automatic = false) {
     assert(!blocked(await journal.all(), row.plan), 'An earlier attempt blocks this update. Check History.');
     assert(message.revision === state.revision && readyExcelRow(row), 'This preview changed. Reopen the draft.');
     row.plan = reviewETA(row.plan, message, {reviewer: state.account, source: 'manual'});
+    delete row.correction_draft;
     state.approvalContext = null;
     await persist();
     return workspaceState();
@@ -567,7 +644,8 @@ async function handle(message, automatic = false) {
     assert(completedWorkspace(), 'Finish the scan or update run before downloading editable Excel.');
     const scopeIds = excelScope(message), selectedRows = scopeIds === null ? state.rows : state.rows.filter(row => scopeIds.includes(row.id));
     if (scopeIds !== null) assert(selectedRows.length === scopeIds.length && selectedRows.every(readyExcelRow), 'One or more selected orders are no longer ready. Refresh the preview and review the ready updates again.');
-    else assert(selectedRows.filter(r => r.status === 'Proposed' && r.plan).every(r => currentPlan(r.plan)), 'This preview expired. Run Preview only again before downloading.');
+    else assert(selectedRows.filter(r => r.status === 'Proposed' && r.plan && !r.plan.reconcile_reminder).every(r => currentPlan(r.plan)), 'This preview expired. Run Preview only again before downloading.');
+    assert(scopeIds === null || !selectedRows.some(row => row.plan?.reconcile_reminder), 'Review this correction on its own in Tracker.');
     if (!excelExport || excelExport.meta.previewId !== state.previewId || String(excelExport.meta.revision) !== String(state.revision) || !sameExcelScope(excelExport.scopeIds, scopeIds)) {
       // Suspended orders remain visible as read-only context, never part of the
       // selected batch or the editable entries returned by workbook validation.
@@ -664,7 +742,14 @@ async function handle(message, automatic = false) {
     assert(message.revision === state.revision, 'This batch changed in another view. Close this review and review it again.');
     assert(['ready', 'stopped'].includes(state.phase), 'Preview again before applying this batch.');
     assert(Array.isArray(message.approved) && message.approved.every(entry => entry && typeof entry.id === 'string' && Object.keys(entry).every(key => key === 'id')), 'Approve only the current prepared updates.');
-    state.approvalContext = approvalContext(message, message.approved?.map?.(entry => entry.id));
+    const ids = message.approved.map(entry => entry.id), context = approvalContext(message, ids);
+    const resolution = state.rows.find(row => ids.includes(row.id) && row.plan?.reconcile_reminder);
+    if (resolution) {
+      assert(ids.length === 1 && resolution.plan.comment_review && resolution.plan.eta_review && !resolution.correction_draft, 'Review this correction on its own in Tracker.');
+      const checked = await refreshReminderCorrection(resolution);
+      if (checked.refreshedCorrection) return checked;
+    }
+    state.approvalContext = context;
     state.previewComplete = false; state.runSummary = null;
     state.progress = { done: 0, total: Array.isArray(message.approved) ? message.approved.length : 0, label: 'Rechecking selected updates before saving…' };
     return run('applying', () => engine.apply(state.rows, message.approved));
