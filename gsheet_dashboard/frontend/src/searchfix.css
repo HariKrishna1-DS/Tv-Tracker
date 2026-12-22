@@ -54,6 +54,9 @@
 .sf td .sf-badge {max-width:100%;white-space:normal}
 .sf td.sf-assessment>span {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .sf td button {background:none;border:0;padding:0;font-size:13px;color:var(--accent);font-weight:600;text-align:left}
+.sf td button.sf-order-details {width:100%;justify-content:space-between;gap:6px;cursor:pointer}
+.sf-order-details span {min-width:0;overflow-wrap:anywhere}
+.sf-order-details svg {flex:none}
 .sf tr:has(button) {cursor:pointer}
 .sf tr:has(button):hover,.sf-now {background:var(--hover)}
 .sf-badge {display:inline-flex;gap:6px;padding:4px 9px;border-radius:20px;font-size:12px;font-weight:600;background:color-mix(in srgb,currentColor 10%,transparent);white-space:nowrap}
@@ -109,10 +112,22 @@ dialog.sf-key-settings {width:min(500px,92vw)}
 .sf-verdict {justify-content:flex-start;gap:10px}
 .sf-reason {display:grid;gap:5px}
 .sf-reason p {white-space:pre-wrap}
+.sf-claims,.sf-claim-body {display:grid;gap:8px}
+.sf-claims > details {border:1px solid var(--line);border-radius:8px}
+.sf-claims summary {cursor:pointer;font-size:13px}
+.sf-claims > details > summary {display:flex;align-items:center;gap:9px;padding:9px 12px;font-weight:600}
+.sf-claims > details > summary::before {content:'▸';color:var(--muted)}
+.sf-claims > details[open] > summary::before {transform:rotate(90deg)}
+.sf-claims .sf-badge {margin-left:auto}
+.sf-claims .sf-claim-body {padding:0 12px 12px}
+.sf-claims .sf-claim-body > p:first-child {color:var(--ink);font-weight:550}
 .sf-supporting {border-top:1px solid var(--line);padding-top:12px}
 .sf-supporting summary {cursor:pointer;font-size:13px;color:var(--muted)}
 .sf-supporting-body {display:grid;gap:12px;padding-top:12px}
 .sf-supporting-body > button {justify-self:start}
+.sf-documents > div {display:grid;gap:9px;background:var(--canvas);padding:12px;border-radius:8px;margin-top:8px;font-size:14px}
+.sf-documents ul {margin:4px 0 0;padding-left:18px;line-height:1.55}
+.sf-documents li small + small {display:block}
 dialog.sf-trigger {width:min(480px,92vw)}
 .sf-progress .sf-actions {margin-top:12px}
 .sf-history select {max-width:260px}

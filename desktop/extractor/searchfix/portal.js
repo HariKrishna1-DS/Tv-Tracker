@@ -6,7 +6,7 @@ import {openQueueFromRvsi} from './account.js';
 import {DEFAULT_SETTINGS, validateOrder, parseRecencyScore, selectEvidenceAttachments} from './core.js';
 import {readAttachment, readOrderPage, readSupportingView, openSupportingLink, saveAndCloseTypingAssistant} from './page-reader.js';
 import {pause} from './services/gemini.service.js';
-import {attachmentFormat,extractWordText} from './services/documentSources.service.js';
+import {attachmentFormat,verifyReport} from './services/documentSources.service.js';
 import storage from './storage.cjs';
 
 const origin='https://tv.datatracetitle.com';
@@ -30,7 +30,7 @@ async function openQueuePage(page,url) {
   const response=await page.goto(url,{waitUntil:'domcontentloaded',timeout:queueTimeout});
   if(response && !response.ok()) {
     const status=response.status();
-    if(status===401 || status===403) throw pause('TitleVision denied access to the task queue (HTTP '+status+'). Check your account access before resuming.');
+    if(status===401 || status===403) throw pause('Queue access denied ('+status+'). Check your TitleVision login.');
     throw Object.assign(new Error('TitleVision could not open the task queue.'),{status});
   }
 }
@@ -64,7 +64,7 @@ async function authenticate(page, settings, progress) {
     progress('Waiting for TitleVision sign-in. If prompted, open the SearchFix Chrome window from the taskbar.');
     await page.waitForFunction(host => location.origin===host && !document.querySelector('#signInName,#txtUserName,[name*="UserName"]'),
       {timeout:180000,polling:500},origin).catch(()=>{
-        throw pause('TitleVision sign-in was not confirmed. Check your connection and retry. Open the SearchFix Chrome window if TitleVision needs your attention.');
+        throw pause('TitleVision sign-in was not confirmed. Check Chrome.');
       });
   }
   if (login || page.url()!==queue.href) await openQueuePage(page,queue.href);
@@ -99,13 +99,13 @@ export async function readQueue(page,settings,refreshQueue,progress,check,{wait=
       check();
       if(page.isClosed()) throw pause('SearchFix Chrome was closed. Resume to reopen TitleVision.');
       if(error.status===401 || error.status===403)
-        throw pause('TitleVision denied access while refreshing the task queue (HTTP '+error.status+'). Check your account access before resuming.');
+        throw pause('Queue access denied ('+error.status+'). Check your TitleVision login.');
       const transient=error.queueRetry || error.name==='TimeoutError' ||
         [408,500,502,503,504].includes(error.status) ||
         /Execution context was destroyed|Refresh View was not found|Queue refresh failed|net::ERR_(?:TIMED_OUT|CONNECTION_RESET|NETWORK_CHANGED)/.test(error.message);
       if(error.pause || !transient) throw error;
       if(attempt===attempts)
-        throw pause('Could not verify the complete TitleVision queue after '+attempts+' attempts. SearchFix kept the last successful queue check. Resume to try again.');
+        throw pause('Queue incomplete. Showing the last check. Resume to retry.');
       progress('Retrying the TitleVision queue · attempt '+(attempt+1)+' of '+attempts);
       await wait(attempt*1500);
     }
@@ -392,7 +392,7 @@ export class Portal {
       if(error.pause) throw error;
       this.attachmentProblem='The Attachment Manager could not be verified for this order.';
     }
-    return order;
+    return {...order,history:[...this.snapshot.archivedComments,...(this.savedComments?.(task)||[])]};
   }
   async unchanged() {
     const current=await this.page.evaluate(readOrderPage,DEFAULT_SETTINGS);
@@ -420,7 +420,7 @@ export class Portal {
         try {
           let view=await read();
           if (kind==='attachments') {
-            if (!view.attachments.length && i<10) {await sleep(500); continue;}
+            if ((!view.attachments.length || !view.complete) && i<10) {await sleep(500); continue;}
             this.manager=tab;
             return view;
           }
@@ -441,10 +441,7 @@ export class Portal {
               const file={fileName:view.docxName,fileType:'TYPED_REPORT'};
               try {
                 file.bytes=await download(tab,{name:file.fileName,url:preview.href,timeout:45000});
-                const format=attachmentFormat(file);
-                if(format==='pdf') return file;
-                const inlineText=await extractWordText(file.bytes);
-                return {fileName:file.fileName,fileType:file.fileType,inlineText};
+                return await verifyReport(file);
               } catch {
                 this.check();
                 view=await read();
@@ -468,14 +465,18 @@ export class Portal {
     if(!fresh.attachments.some(a=>a.url===file.url && a.name===file.name)) throw Error('Attachment listing changed.');
     return download(this.manager,file);
   }
-  async typingAssistant() {
-    const attached=this.files.filter(f=>f.isTxt).sort((a,b)=>parseRecencyScore(b)-parseRecencyScore(a))[0];
-    if (attached) {
+  async typingAssistant(attachedOnly=false) {
+    const named=file=>/\b(?:typing ?assistant|ta)\b/i.test(file.name.replace(/[_-]/g,' '));
+    const notes=this.files.filter(f=>f.isTxt).sort((a,b)=>Number(named(b))-Number(named(a)) || parseRecencyScore(b)-parseRecencyScore(a));
+    for (const attached of notes) {
+      this.check();
       try {
         const text=new TextDecoder('utf-8',{fatal:true}).decode(await this.attachment(attached)).trim();
-        if (text && text.length<=120000 && !/<html|<!doctype/i.test(text)) return text;
-      } catch { /* Check the dedicated TA view below. */ }
+        const recognized=named(attached) || /--\s*(?:names? searched|internal comments|property info|deeds|mortgages)|\bvesting\s*:/i.test(text);
+        if (recognized && text && text.length<=120000 && !/<html|<!doctype/i.test(text)) return text;
+      } catch(error) {if(error.pause) throw error;}
     }
+    if(attachedOnly) return '';
     this.check();
     await this.unchanged();
     const {url}=await this.page.evaluate(openSupportingLink,'ta',this.task.url);
@@ -517,24 +518,39 @@ export class Portal {
     }
   }
   async documents(issues) {
-    const required=[...new Set(issues.flatMap(issue=>issue.requiredDocuments))];
+    const required=[...new Set(issues.flatMap(issue=>[...issue.requiredDocuments,...(issue.supportingDocuments||[])]))];
+    const mandatoryTA=issues.some(issue=>issue.requiredDocuments.includes('TA'));
     const files=selectEvidenceAttachments(this.files,required,issues.map(issue=>({...issue,
       requiredFiles:issue.requiredDocuments.map(fileType=>({fileType}))})));
-    const uploaded=[], failed=[];
+    const uploaded=[], failed=[],failures=[];
+    const readFile=async (file,alternateCopy=false)=>{
+      this.check();
+      this.progress('Reading '+file.name);
+      try {
+        const source={fileName:file.name,fileType:file.type,bytes:await this.attachment(file),
+          location:file.location,timestamp:file.timestamp};
+        if(source.fileType==='TYPED_REPORT') await verifyReport(source);
+        else source.format=attachmentFormat(source);
+        uploaded.push(source);
+        return true;
+      } catch(error) {
+        if(error.pause) throw error;
+        for(const alternate of file.alternates||[]) {
+          if(await readFile(alternate,true)) return true;
+        }
+        if(!alternateCopy) failures.push({name:file.name,type:file.type,timestamp:file.timestamp});
+        return false;
+      }
+    };
     if(this.attachmentProblem) failed.push(this.attachmentProblem);
     if(required.includes('TYPED_REPORT')) {
-      const attached=files.find(file=>file.type==='TYPED_REPORT');
+      const attached=files.filter(file=>file.type==='TYPED_REPORT');
       if(this.reportPath) {
         this.progress('Reading the selected local Typed Report');
         try {uploaded.push(await localTypedReport(this.reportPath));}
         catch {throw pause('Could not read the selected Typed Report. Resume and select a valid Word or PDF file.');}
-      } else if(attached) {
-        this.progress('Reading the attached Typed Report');
-        try {
-          const file={fileName:attached.name,fileType:'TYPED_REPORT',bytes:await this.attachment(attached)};
-          attachmentFormat(file);
-          uploaded.push(file);
-        } catch(error) {if(error.pause) throw error;}
+      } else {
+        for(const file of attached) await readFile(file);
       }
       if(!uploaded.length) {
         this.progress('Looking for the Typed Report in Tasks');
@@ -546,30 +562,26 @@ export class Portal {
         } catch(error) {
           if(error.pause) throw error;
           failed.push(error.code==='REPORT_ACCESS_DENIED' ?
-            'Typed Report · '+error.message+' Recheck with an authorized local report or contact your TitleVision administrator.'
+            'Typed Report · Access denied (HTTP 403). Try a local report.'
             : 'Typed Report unavailable in attachments and the Typing Module');
         }
       }
     }
     for(const file of files) {
-      if(file.type==='TYPED_REPORT') continue;
-      this.check();
-      this.progress('Reading '+file.name);
-      try {uploaded.push({fileName:file.name,fileType:file.type,bytes:await this.attachment(file)});}
-      catch(error) {if(error.pause) throw error;failed.push(file.name);}
+      if(file.type!=='TYPED_REPORT') await readFile(file);
     }
-    if(required.includes('TA')) {
+    if(mandatoryTA || (required.includes('TA') && this.files.some(file=>file.isTxt))) {
       this.progress('Reading Typing Assistant');
       try {
-        const text=await this.typingAssistant();
+        const text=await this.typingAssistant(!mandatoryTA);
         if (text) uploaded.push({fileName:'Typing Assistant text',fileType:'TA',inlineText:text});
-        else failed.push('Empty or ambiguous Typing Assistant');
+        else if(mandatoryTA) failed.push('Empty or ambiguous Typing Assistant');
       } catch(error) {
         if (error.pause) throw error;
-        failed.push('Typing Assistant');
+        if(mandatoryTA) failed.push('Typing Assistant');
       }
     }
-    return {uploaded,failed};
+    return {uploaded,failed,failures};
   }
   async cleanup() {
     if (this.manager) await this.manager.close().catch(()=>{});

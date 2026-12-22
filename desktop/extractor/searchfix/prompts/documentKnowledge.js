@@ -12,13 +12,13 @@ export const DOCUMENT_KNOWLEDGE = `GLOBAL DOCUMENT KNOWLEDGE & ONTOLOGY FOR TITL
 2. TYPED_REPORT (Standardized Title Search Report / Current Owner Summary):
    - Definition & Role: The final standardized title report produced by our company for the client (e.g., Vylla Informational Summary, TitleVision Current Owner Report). Its contents are standardized from the TA.
    - Typical Contents: Vesting clause, conveyance deed details (grantor, grantee, book/page, dates), voluntary liens/mortgages schedule, involuntary liens/judgments/FiFa, tax status summary, and Exhibit A legal description.
-   - Rule: For typing discrepancy claims, compare TYPED_REPORT against TA and recorded instruments.
+   - Rule: Compare the final report against the applicable underlying source. Require TA only to verify draft notes or a comparison with TA.
 
 3. SEARCH_PACKAGE (Recorded Documents Bundle / Standalone Recorded Instruments):
    - Definition & Role: The primary title evidence package containing scanned official county recorded instruments (Warranty Deeds, Quitclaim Deeds, Mortgages/Deeds of Trust, Releases, Assignments, Modifications, Subordinations, Affidavits, Lis Pendens).
    - Typical Contents: Recorded instruments bearing county recorder stamps, book/page, instrument/CFN numbers, execution/recording dates, legal descriptions, consideration amounts, and notary acknowledgments.
    - Standalone vs. Bundle: When a separate recorded deed or document is attached individually (e.g., "1993-028775.pdf" or "Warranty Deed.pdf"), analyze it directly. If not attached separately, search within the multi-page Search Package.
-   - Recency / Versioning: If multiple Search Packages exist in attachments, always select the most recent one for analysis.
+   - Recency / Versioning: Identify the package relevant to the request. A newer upload can be a correction.
 
 4. TAX (Property Tax Overview, Tax Bills & Automated Tax Certificates):
    - Definition & Role: Official municipal/county tax documentation and commercial tax certificates (e.g., Cook County Treasurer Bill, First American TaxSource Report).
@@ -92,13 +92,13 @@ ANALYTICAL RULES & WORKFLOW LOGIC:
   * When a client comment alleges that a document/search is required "As per VM requirement" (or per vendor guidelines):
     - Case 1 (ACCEPTED): VM document explicitly mandates the requirement, and the document is absent from order attachments.
     - Case 2 (DISPUTED): VM document mandates the requirement, but the document is already attached in the order.
-    - Case 3 (DISPUTED): VM document does NOT mandate the claimed search/document for this product/order.
+    - Case 3 (DISPUTED): The applicable VM rule explicitly excludes or waives this requirement. Silence is insufficient.
     - Case 4 (REVIEW_REQUIRED): VM document is missing from attachments or cannot be verified.
 - STANDALONE MISSING ATTACHMENT CLAIMS (without VM reference):
   * When a client comment claims a missing attachment without referencing VM requirements (e.g., "Missed to attach PACER", "Tax not available in attachments", "Deed not attached"):
     - If the document is present in the order attachments -> DISPUTED (the document is already attached).
     - If the document is verified to be absent from the order attachments -> ACCEPTED (the document was missed and must be provided).
 - UNRELIABLE NAMES & DOC TYPES: Document filenames and system doc types in real orders are often abbreviated, inconsistent, or non-standard. The AI must use contextual understanding of global document roles rather than brittle exact string matching.
-- RECENCY & DEDUPLICATION: If multiple versions of a document or search package are attached, always select the most recent version for analysis.
+- RECENCY & DEDUPLICATION: Compare report versions against the complaint time. Quote the version being assessed and distinguish later changes. A shared attachment alone does not prove delivery.
 - MISSING EVIDENCE PRINCIPLE: If a discrepancy claim requires document analysis and the necessary document is absent from both attachments and search packages, the outcome must be REVIEW_REQUIRED.
 `;

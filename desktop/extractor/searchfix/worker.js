@@ -87,10 +87,11 @@ export async function processQueue({run,portal,config,db,check,progress,save,ana
     config.order=task.id;
     task.modelStages=[];
     config.restartId=task.reviewRetryId || (run.restart ? run.id : undefined);
+    config.reviewRetry=!!task.reviewRetryId;
     progress((task.reviewRetryId?'Rechecking Needs review order ':'Opening order ')+(index+1)+' of '+run.orders.length);
     let result;
     try {
-      result = task.url ? await analyzeOrder(portal,task,progress,check) :
+      result = task.url ? await analyzeOrder(portal,task,progress,check,db) :
         {status:'REVIEW_REQUIRED',reason:'The queue row has no safe Order Overview link.'};
     } catch(error) {
       if (error.pause) throw error;
@@ -152,6 +153,7 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
     }
     if(reportPath && (!run.recheck || run.orders.length!==1)) throw pause('Choose one order for the local Typed Report.');
     portal=new Portal(page,progress,check,reportPath);
+    portal.savedComments=task=>db.read(storage.commentKey(task))?.comments || [];
     portal.onComments=(task,snapshot)=>{
       if(!snapshot.commentPages.length && (snapshot.commentTotal==null || snapshot.archivedComments.length>=snapshot.commentTotal))
         captureComments(task,snapshot);
@@ -205,7 +207,7 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
     run.state='paused';
     run.current=null;
     run.until=null;
-    run.message=error.pause ? error.message : 'Could not finish '+run.message.toLowerCase()+'. Check the browser, credentials and connection, then resume.';
+    run.message=error.pause ? error.message : 'TitleVision check interrupted. Check Chrome and resume.';
     if (error.keyRejected) run.keyRejected=true;
     if (/sign-in was not confirmed|TitleVision needs your attention/.test(run.message)) run.loginIssue=true;
     if(portal?.ta) {

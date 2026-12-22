@@ -91,11 +91,11 @@ test('unfinished work from an earlier model is regenerated with Flash-Lite',asyn
 
 test('503 uses increasing backoff and then pauses',async t=>{
   const h=await harness(t,unavailable);
-  await assert.rejects(h.api().generateJSON('s','p'),/Waiting for Gemini service/);
+  await assert.rejects(h.api().generateJSON('s','p'),/Gemini is unavailable/);
   assert.deepEqual(h.calls.map(r=>r.model),[lite,lite,lite]);
   const [a,b,c]=h.calls.map(r=>r.at);
   assert.ok(b-a>=2000 && c-b>b-a);
-  await assert.rejects(h.api().generateJSON('s','another'),/Waiting for Gemini service/);
+  await assert.rejects(h.api().generateJSON('s','another'),/Gemini is unavailable/);
   assert.equal(h.calls.length,3);
 });
 
@@ -114,7 +114,7 @@ test('temporary RPM limit honors RetryInfo and Retry-After, stays on the same mo
 test('the Flash-Lite daily limit pauses analysis and survives reopening',async t=>{
   const h=await harness(t,({model})=>limited(model));
   const run=()=>h.api().generateJSON('s','p','documents');
-  for(let i=0;i<2;i++) await assert.rejects(run(),e=>e.pause && /Waiting for Gemini quota/.test(e.message));
+  for(let i=0;i<2;i++) await assert.rejects(run(),e=>e.pause && /Gemini daily quota used up/.test(e.message));
   assert.deepEqual(h.calls.map(r=>r.model),[lite]);
   assert.ok(h.db.read('usage').models[lite].blocked-h.calls[0].at>12*3600000);
   assert.equal(h.db.read('usage').blocked,0);
@@ -124,8 +124,8 @@ test('project limit stops all routes, even alongside a model violation',async t=
   const h=await harness(t,({model})=>Response.json({error:{details:[{violations:[
     {quotaId:'GenerateRequestsPerDayPerProjectPerModel',quotaDimensions:{model}},
     {quotaId:'GenerateRequestsPerDayPerProject'}]}]}},{status:429}));
-  await assert.rejects(h.api().generateJSON('s','p'),/Waiting for Gemini quota/);
-  await assert.rejects(h.api().generateContentWithFiles('s','another'),/Waiting for Gemini quota/);
+  await assert.rejects(h.api().generateJSON('s','p'),/Gemini daily quota used up/);
+  await assert.rejects(h.api().generateContentWithFiles('s','another'),/Gemini daily quota used up/);
   assert.equal(h.calls.length,1);
 });
 
@@ -133,8 +133,8 @@ test('a shared project cap with a message-only delay stops immediately and persi
   const h=await harness(t,(_request,n)=>n===1?Response.json({error:{
     message:'Project-wide limit reached across all models. Please retry in 180.5s.'
   }},{status:429}):answer({ok:true}));
-  await assert.rejects(h.api().generateJSON('s','p'),/Waiting for Gemini quota/);
-  await assert.rejects(h.api().generateJSON('s','v','documents'),/Waiting for Gemini quota/);
+  await assert.rejects(h.api().generateJSON('s','p'),/Gemini quota exhausted/);
+  await assert.rejects(h.api().generateJSON('s','v','documents'),/Gemini quota exhausted/);
   assert.equal(h.calls.length,1);
   assert.equal(h.db.read('usage').blocked,h.calls[0].at+180500);
   h.advance(180500);
@@ -147,14 +147,14 @@ test('standard billing advice on a model limit stays scoped to the model',async 
     message:'You exceeded your current quota, please check your plan and billing details.',
     details:[{violations:[{quotaId:'GenerateRequestsPerDayPerProjectPerModel-FreeTier',quotaDimensions:{model}}]}]
   }},{status:429}));
-  await assert.rejects(h.api().generateJSON('s','comment'),/Waiting for Gemini quota/);
+  await assert.rejects(h.api().generateJSON('s','comment'),/Gemini daily quota used up/);
   assert.deepEqual(h.calls.map(c=>c.model),[lite]);
   assert.equal(h.db.read('usage').blocked,0);
 });
 
 test('exhausted per-minute retries pause without blocking the project',async t=>{
   const h=await harness(t,({model})=>limited(model,'Minute',8));
-  await assert.rejects(h.api().generateJSON('s','v','documents'),/Waiting for Gemini quota/);
+  await assert.rejects(h.api().generateJSON('s','v','documents'),/Gemini rate limit reached/);
   assert.deepEqual(h.calls.map(c=>c.model),[lite,lite]);
   assert.equal(h.calls[1].at-h.calls[0].at,8000);
   assert.equal(h.db.read('usage').blocked,0);
@@ -162,8 +162,37 @@ test('exhausted per-minute retries pause without blocking the project',async t=>
 
 test('a missing model pauses promptly without retrying it',async t=>{
   const h=await harness(t,()=>new Response(null,{status:404}));
-  await assert.rejects(h.api().generateJSON('s','v','documents'),/Waiting for Gemini service/);
+  await assert.rejects(h.api().generateJSON('s','v','documents'),/Flash-Lite unavailable/);
   assert.deepEqual(h.calls.map(c=>c.model),[lite]);
+});
+
+test('overload, rate, exhausted and unavailable notices are short and survive cooldown',async t=>{
+  for(const [status,error,expected] of [
+    [503,{message:'High demand. Private error text.'},'Gemini is busy. Resume shortly.'],
+    [502,{message:'Private error text.'},'Gemini is unavailable. Resume later.'],
+    [429,{message:'You exceeded your current quota.',details:[{violations:[{quotaId:'RequestsPerMinutePerProjectPerModel'}]}]},'Gemini rate limit reached. Resume shortly.'],
+    [429,{message:'Project-wide quota exhausted. limit: 0'},'Gemini quota exhausted. Check your project limits.'],
+    [429,{message:'Daily quota exceeded'},'Gemini daily quota used up. Resume after midnight Pacific time.']
+  ]) {
+    const h=await harness(t,()=>Response.json({error},{status}));
+    await assert.rejects(h.api().generateJSON('s','prompt'),e=>e.pause && e.message===expected);
+    const count=h.calls.length;
+    await assert.rejects(h.api().generateJSON('s','next'),e=>e.pause && e.message===expected);
+    assert.equal(h.calls.length,count);
+    if(status===503) assert.ok(h.waiting.some(row=>row.label==='Gemini is busy. Retrying'));
+    assert.ok(h.calls.every(c=>c.model===lite));
+  }
+});
+
+test('connection checks distinguish temporary demand from a daily quota without generating content',async()=>{
+  const {testConnection}=await gemini();
+  for(const [status,message,pattern] of [[503,'high demand',/busy/],[429,'daily quota',/daily quota used up/]]) {
+    await assert.rejects(testConnection('fixture',async(url,init)=>{
+      assert.equal(init.method,'GET');
+      assert.ok(url.endsWith('/'+lite));
+      return Response.json({error:{message}},{status});
+    }),pattern);
+  }
 });
 
 test('authentication, bad input and incomplete answers cannot trigger a fallback',async t=>{
@@ -198,7 +227,7 @@ test('all services unavailable leaves the task queued with no saved verdict',asy
   const run={id:'1234567891111',orders:[{id:'synthetic',url:'fixture',status:'QUEUED'}]};
   await assert.rejects(processQueue({run,config:h.config,db:h.db,portal:{async cleanup(){}},
     check(){},save(){},progress(){},analyzeOrder:()=>geminiService.generateJSON('s','p','documents')}),
-    e=>e.pause && /Waiting for Gemini service/.test(e.message));
+    e=>e.pause && /Gemini is unavailable/.test(e.message));
   assert.deepEqual(h.calls.map(c=>c.model),[lite,lite,lite]);
   assert.equal(run.orders[0].status,'QUEUED');
   assert.equal(h.db.read('result-'+run.id+'-0'),null);
@@ -217,7 +246,7 @@ test('resuming a paused verdict reuses completed comments and evidence',async t=
     await api.generateContentWithFiles('s','batch',[{text:'exact source'}]);
     return api.generateJSON('s','verdict','documents');
   };
-  await assert.rejects(run(),/Waiting for Gemini service/);
+  await assert.rejects(run(),/Gemini is unavailable/);
   const before=h.calls.length;
   down=false;
   h.advance(90000);
@@ -312,6 +341,6 @@ test('no model may decide without a valid source quote, resolvable citations and
       assert.equal(result.decision,'REVIEW_REQUIRED');
       assert.match(result.reason,reason);
     }
-    assert.equal(h.stages.length,2);
+    assert.deepEqual(h.stages.map(s=>s.stage),['Evidence','Evidence','Verdict','Verdict']);
   assert.equal(decisionEngine.calculateOverallDecision([{decision:'ACCEPTED'},{decision:'REVIEW_REQUIRED'}]),'REVIEW_REQUIRED');
 });

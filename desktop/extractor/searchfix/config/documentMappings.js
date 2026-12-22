@@ -88,5 +88,5 @@ export const DOCUMENT_MAPPINGS = {
  */
 export function getRequiredDocumentTypes(issueType) {
     const types = DOCUMENT_MAPPINGS[issueType] || [];
-    return [...new Set(types.includes("TYPED_REPORT") ? [...types, "TA"] : types)];
+    return [...new Set(types)];
 }

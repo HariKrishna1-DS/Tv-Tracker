@@ -3,7 +3,7 @@ import {Activity, CheckCircle2, RotateCcw, CircleAlert, Copy, FileSearch, Histor
 import {Dialog} from './DesktopExperience';
 import {saveBlob} from './workspaceUtils';
 import {exportReport} from './searchfixExport';
-import {firstDay,labels,queueLabels,savedReason,title,stamp,totals,findings} from './searchfixReport';
+import {documentName,documentReport,firstDay,labels,queueLabels,savedReason,title,stamp,totals,findings} from './searchfixReport';
 import './searchfix.css';
 
 const call=(action,input)=>window.desktop.searchFix(action,input);
@@ -174,6 +174,74 @@ function Comments({order,close}) {
   </Dialog>;
 }
 
+function Documents({result}) {
+  const {mode,required,missing,warnings,listed,groups,total}=documentReport(result);
+  const notes={
+    unplanned:'Analysis stopped during comment review. No files were analyzed.',
+    unverified:'The attachment list could not be verified. No files were analyzed.',
+    comment:'Only comments were needed. No files were analyzed.',
+    list:'Only attachment names were checked. No file contents were analyzed.'
+  };
+  const summary=total ? groups.analyzed.length+' of '+total+(total===1?' source':' sources')+' analyzed' :
+    mode==='files'?'No files obtained':mode==='list'?'Attachment list only':'';
+  const headings={analyzed:'Analyzed by Gemini',partial:'Partly analyzed',skipped:'Not analyzed',unknown:'Analysis not recorded'};
+  return <details className="sf-documents">
+    <summary>Documents{summary&&' · '+summary}{missing.length>0&&' · '+missing.length+' missing or unverified'}</summary>
+    <div>
+      {notes[mode]&&<p>{notes[mode]}</p>}
+      {mode==='list'&&<small>{listed.length?'Attachment names checked ('+listed.length+')':'No attachments found.'}</small>}
+      {listed.map((file,i)=><p key={i}>{file.name}</p>)}
+      {mode==='history'&&!total&&<p>No file breakdown was saved for this assessment.</p>}
+      {(required.length>0||mode==='files')&&<p><strong>Required types ({required.length})</strong> {required.map(documentName).join(', ')}</p>}
+      {mode==='files'&&result.issues?.some(issue=>issue.issueType==='UNCLASSIFIED')&&<small>Counts cover classified claims only.</small>}
+      {missing.length>0&&<p><strong>Missing or unverified ({missing.length})</strong> {missing.map(documentName).join(', ')}</p>}
+      {mode==='files'&&!total&&<p>{result.documentCheck.emptyManifest?'No files found.':'No relevant files were obtained.'} Gemini analyzed no documents.</p>}
+      {warnings.map((warning,i)=><small key={i}>{warning}</small>)}
+      {Object.entries(groups).map(([key,files])=>files.length>0&&<div key={key}>
+        <strong>{headings[key]} ({files.length})</strong>
+        <ul>{files.map((file,i)=><li key={i}>{file.name} <small>· {documentName(file.type)}</small>
+          {file.note&&<small>{file.note}</small>}</li>)}</ul>
+      </div>)}
+      {total>0&&<small>Each file or text source counts once, including saved analysis. One file can cover several types.</small>}
+    </div>
+  </details>;
+}
+
+function ClaimDetails({issue,multiple=false,reason}) {
+  const hasEvidence=issue.evidence?.length||issue.context?.length||issue.reused;
+  const evidence=<>
+        {issue.reused&&<small>Verified earlier with the same evidence</small>}
+        {!!issue.context?.length&&<details><summary>Related comments ({issue.context.length})</summary>
+          {issue.context.map((row,j)=><blockquote key={j}>{row.text}{row.truncated?'…':''}<small>{row.author} · {row.date} {row.time}</small></blockquote>)}
+        </details>}
+        {issue.evidence?.map((item,j)=><blockquote key={j}><strong>{item.document}{item.page?' · Page '+item.page:''}</strong>
+          {(item.location||item.verification)&&<small>{[item.location,item.uploaded,item.timing==='after'?'After request':item.timing==='before'?'Before request':'',
+            item.verification==='matched'?'OCR matched':item.verification==='unverified'?'Local OCR unverified':''].filter(Boolean).join(' · ')}</small>}
+          {item.quotedText&&<p>“{item.quotedText}”</p>}<p>{item.finding}</p></blockquote>)}
+  </>;
+  return <div className="sf-claim-body">
+    <p>{issue.claim}</p>
+    {issue.reason&&issue.reason!==reason&&<p>{issue.reason}</p>}
+    {!multiple&&evidence}
+    {multiple&&!!hasEvidence&&<details><summary>Evidence and context</summary>{evidence}</details>}
+    {issue.nextSteps?.map((s,k)=><p key={k}>• {s}</p>)}
+  </div>;
+}
+
+function ClaimResults({issues}) {
+  const counts=['ACCEPTED','DISPUTED','REVIEW_REQUIRED'].map(status=>{
+    const count=issues.filter(issue=>issue.decision===status).length;
+    return count ? count+' '+labels[status].toLowerCase() : '';
+  }).filter(Boolean);
+  return <div className="sf-claims">
+    <div className="sf-line"><h3>Claim results</h3><small aria-label="Claim outcomes">{counts.join(' · ')}</small></div>
+    {issues.map((issue,i)=><details key={i} open={issue.decision==='REVIEW_REQUIRED'}>
+      <summary><span>{i+1}. {title(issue.issueType)}</span><Badge status={issue.decision}/></summary>
+      <ClaimDetails issue={issue} multiple/>
+    </details>)}
+  </div>;
+}
+
 function Assessment({detail,close,retry,restart,disabled}) {
   const {order,result}=detail;
   const [copied,setCopied]=useState(false);
@@ -184,26 +252,26 @@ function Assessment({detail,close,retry,restart,disabled}) {
   const briefReason=reason.length>420?reason.slice(0,420).replace(/\s+\S*$/,'').trimEnd()+'…':reason;
   const savedAt=order.review?.at||order.finished;
   const localRetry=retry&&(/typed[ _]report/i.test(analysisReason)||result.issues?.some(issue=>issue.requiredDocuments?.includes('TYPED_REPORT')));
-  const hasDetails=briefReason!==reason||comment||order.review||order.firstSeen||order.linked===false||localRetry||result.suggestion||
-    [result.issues,result.documents,result.nextSteps,result.modelStages,result.checks,result.reviews].some(items=>items?.length);
-  const issueOutcomes=['ACCEPTED','DISPUTED','REVIEW_REQUIRED'].map(status=>{
-    const count=result.issues?.filter(issue=>issue.decision===status).length;
-    return count ? count+' '+labels[status].toLowerCase() : '';
-  }).filter(Boolean);
+  const multiple=result.issues?.length>1;
   return <Dialog title={'Order '+order.orderNumber} className="sf-modal" onClose={close}>
     <div className="sf-body">
       <div className="sf-line sf-verdict">
         <Badge status={order.status}/>
         {savedAt&&<small>Saved {stamp(savedAt)} IST</small>}
       </div>
-      <div className="sf-reason"><h3>Reason</h3><p>{briefReason}</p></div>
+      <div className="sf-reason"><h3>Reason</h3><p>{briefReason}</p>
+        {!result.issues?.length&&analysisReason==='Could not classify one of the client requests.'&&
+          <small>This run stopped before document checks. Restart analysis for a claim breakdown.</small>}
+      </div>
       <div className="sf-actions">
         {retry&&<button className="primary" onClick={()=>retry(false)}>Recheck this order</button>}
         <button className="secondary" disabled={disabled} onClick={restart}><RotateCcw size={16}/>Restart analysis</button>
       </div>
-      {hasDetails&&<details className="sf-supporting"><summary>Supporting details</summary><div className="sf-supporting-body">
+      {multiple&&<ClaimResults issues={result.issues}/>}
+      <details className="sf-supporting"><summary>Supporting details</summary><div className="sf-supporting-body">
       {briefReason!==reason&&<div><h3>Full reason</h3><p>{reason}</p></div>}
       {localRetry&&<button className="secondary" onClick={()=>retry(true)}>Recheck with local Typed Report</button>}
+      <Documents result={result}/>
       {order.firstSeen&&<small>First seen {stamp(order.firstSeen)} IST</small>}
       {!!result.modelStages?.length&&<details><summary>Gemini models used</summary>
         {result.modelStages.map(({stage,model,cached},i)=><p key={i}>{stage} · {model}{cached?' · Reused':''}</p>)}</details>}
@@ -218,21 +286,16 @@ function Assessment({detail,close,retry,restart,disabled}) {
         {analysisReason&&<p>{analysisReason}</p>}
       </div>}
       {order.linked===false&&<small>No saved order link. Use Restart analysis on the SearchFix page to scan active orders.</small>}
-      {issueOutcomes.length>1&&<p aria-label="Claim outcomes">{issueOutcomes.join(' · ')}</p>}
       {comment&&<><h3>Comment reviewed</h3><blockquote>{comment.text}<small>{comment.author} · {comment.date} {comment.time}</small></blockquote>
         <p>{result.commentAnalysis.selectionReason} {result.commentAnalysis.roleReason}</p></>}
-      {result.issues?.map((issue,i)=><section key={i}>
+      {!multiple&&result.issues?.map((issue,i)=><section key={i}>
         <h3>{title(issue.issueType)} · {labels[issue.decision]}</h3>
-        <p>{issue.claim}</p>{issue.reason!==reason&&<p>{issue.reason}</p>}
-        {issue.evidence?.map((item,j)=><blockquote key={j}><strong>{item.document}{item.page?' · Page '+item.page:''}</strong>
-          {item.quotedText&&<p>“{item.quotedText}”</p>}<p>{item.finding}</p></blockquote>)}
-        {issue.nextSteps?.map((s,k)=><p key={k}>• {s}</p>)}
+        <ClaimDetails issue={issue} reason={reason}/>
       </section>)}
-      {result.documents?.length>0&&<details><summary>Documents ({result.documents.length})</summary>{result.documents.map((item,i)=><p key={i}>{item.name} · {title(item.type)}</p>)}</details>}
       {!!result.nextSteps?.length&&<div><h3>Next steps</h3>{result.nextSteps.map((s,i)=><p key={i}>• {s}</p>)}</div>}
       {result.suggestion&&<div><h3>Suggested comment</h3>{result.suggestion.needsCompletion&&<p>Complete and verify the correction before using this draft.</p>}
         <blockquote>{result.suggestion.text}</blockquote><button className="secondary" onClick={async()=>{try{await navigator.clipboard.writeText(result.suggestion.text);setCopied('Copied');}catch{setCopied('Select the text to copy');}}}><Copy size={15}/>{copied||'Copy draft'}</button></div>}
-      </div></details>}
+      </div></details>
     </div>
   </Dialog>;
 }
@@ -381,7 +444,7 @@ export default function SearchFix() {
         {(data.active||watch.nextCheck)&&<small>{data.active?'· In progress':'Next check '+clock(watch.nextCheck)+' IST'}</small>}
       </div>
     </div>
-    {(error||(data.warning&&!(run?.analysisWaiting&&run.message===data.warning)))&&
+    {(error||(data.warning&&run?.message!==data.warning))&&
       <div className="notice error" role="alert">{error||data.warning}</div>}
     {!data.connected&&<div className="notice warning">Add your TitleVision login to start. <button className="secondary" onClick={()=>window.dispatchEvent(new Event('datatrace:settings'))}>Connections &amp; settings</button></div>}
     {data.connected&&!data.hasKey&&<div className="notice warning">Checks work without Gemini. Add a key once to analyze new orders automatically.</div>}
@@ -438,7 +501,10 @@ export default function SearchFix() {
           <select aria-label="Filter by status" value={filter} onChange={e=>setFilter(e.target.value)}><option value="">All statuses</option>{Object.entries(labels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></div>
         <table aria-label="SearchFix orders"><thead><tr><th>Order number</th><th>Arrival</th><th>County / State</th><th>Status</th><th className="sf-comments-heading">Comments</th><th>Assessment</th><th aria-label="Restart order"/></tr></thead>
           <tbody>{matches.slice(0,limit).map(o=><tr key={o.runId+'-'+o.index} className={o.status==='ACTIVE'?'sf-now':''} onClick={o.ready?()=>inspect(o):undefined}>
-            <td>{o.ready?<button onClick={e=>{e.stopPropagation();inspect(o);}}>{o.orderNumber}</button>:o.orderNumber}
+            <td>{o.ready?<button type="button" className="sf-order-details" title="View order details" aria-haspopup="dialog"
+              onClick={e=>{e.stopPropagation();inspect(o);}}>
+              <span>{o.orderNumber}</span><Eye size={15} aria-hidden="true"/>
+            </button>:o.orderNumber}
               {o.presence&&<small className={'sf-presence '+o.presence}>{queueLabels[o.presence]}</small>}
               {o.firstSeen&&<small className="sf-arrival">First seen {stamp(o.firstSeen)} IST</small>}</td>
             <td>{o.arrivalTime || '—'}<small className="sf-arrival">TitleVision</small></td>

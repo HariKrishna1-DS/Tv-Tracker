@@ -2,6 +2,8 @@ import { geminiService } from "./gemini.service.js";
 import {describeDocumentTypes,missingEvidenceTypes} from './evidenceCoverage.service.js';
 import { getDecisionSystemPrompt, getDecisionUserPrompt } from "../prompts/decision.prompt.js";
 
+import {checkVerdict,conflictingCopies} from './verdictChecks.js';
+
 const sourceNames=items=>new Intl.ListFormat('en').format([...new Set(items.map(item=>item.document).filter(Boolean))]);
 
 export class DecisionEngine {
@@ -23,7 +25,8 @@ export class DecisionEngine {
                 nextSteps:["Obtain readable supporting evidence and review the claim again."]
             };
         }
-        const failed=evidence.filter(item=>item.field==='documentAnalysisStatus' && item.value==='Processing Error');
+        const mandatory=evidence.filter(item=>!issue.supportingDocuments?.includes(item.sourceType));
+        const failed=mandatory.filter(item=>item.field==='documentAnalysisStatus' && item.value==='Processing Error');
         if (failed.length) {
             const why=[...new Set(failed.map(item=>item.finding).filter(Boolean))];
             const reason='Could not verify '+(sourceNames(failed)||'the source files')+'.';
@@ -32,7 +35,7 @@ export class DecisionEngine {
         }
 
         const review=reason=>({decision:'REVIEW_REQUIRED',reason,nextSteps:['Check the original sources before deciding this issue.']});
-        const unreadable=evidence.filter(item=>item.evidenceStatus==='UNREADABLE');
+        const unreadable=mandatory.filter(item=>item.evidenceStatus==='UNREADABLE');
         if(unreadable.length) return review('Could not read the relevant evidence in '+(sourceNames(unreadable)||'the source files')+'.');
         const conflicts=evidence.filter(item=>item.evidenceStatus==='CONFLICTING');
         if(conflicts.length) return review('The evidence needed to decide the claim conflicts in '+(sourceNames(conflicts)||'the source files')+'.');
@@ -44,50 +47,57 @@ export class DecisionEngine {
         const uncited=items=>missingEvidenceTypes(issue.requiredDocuments,
             items.map(item=>({fileName:item.document,fileType:item.sourceType})),items,issue);
         const cited=[...citations.values()];
+        const conflict=conflictingCopies(cited);
+        if(conflict) return review(conflict);
         const missing=uncited(cited);
         if(!cited.length || missing.length) {
             const sources=missing.length?describeDocumentTypes(missing):sourceNames(evidence);
             return review('No verifiable quotation was found for '+(sources||'the required evidence')+'.');
         }
         const systemPrompt = getDecisionSystemPrompt();
-        const userPrompt = getDecisionUserPrompt(issue.issueType, issue.claim, issue.requiredDocuments, evidence);
+        const userPrompt = getDecisionUserPrompt(issue.issueType, issue.claim, issue.requiredDocuments, evidence,issue);
 
-        try {
-            const rawResponse = await geminiService.generateJSON(systemPrompt, userPrompt, "documents");
-            const parsed = typeof rawResponse === "string" ? JSON.parse(rawResponse) : rawResponse;
-
-            const decision = ["ACCEPTED", "DISPUTED", "REVIEW_REQUIRED"].includes(parsed.decision)
-                ? parsed.decision
-                : "REVIEW_REQUIRED";
-
-            const reason = typeof parsed.reason==='string'?parsed.reason.trim():'';
-            if(!reason) return review('The verdict lacks an evidence-based explanation.');
+        let problem='';
+        for(let attempt=0;attempt<2;attempt++) {
+            let parsed;
+            try {
+                const prompt=problem?JSON.stringify({...JSON.parse(userPrompt),verification:
+                    'Recheck the original evidence once. '+problem+' Use only supplied IDs. If unresolved, return REVIEW_REQUIRED.'}):userPrompt;
+                const raw=await geminiService.generateJSON(systemPrompt,prompt,'documents');
+                parsed=typeof raw==='string'?JSON.parse(raw):raw;
+            } catch(error) {
+                if(error.pause || (!error.incomplete && !(error instanceof SyntaxError))) throw error;
+                problem='Gemini could not compare the evidence for '+(sourceNames(evidence)||'this claim')+'.';
+                continue;
+            }
+            const decision=parsed?.decision;
+            const reason=typeof parsed?.reason==='string'?parsed.reason.trim():'';
+            if(!reason || !['ACCEPTED','DISPUTED','REVIEW_REQUIRED'].includes(decision)) {
+                problem='The verdict lacks an evidence-based explanation.';
+                continue;
+            }
             const ids=Array.isArray(parsed.supportingIds)?[...new Set(parsed.supportingIds)]:[];
             if(decision!=='REVIEW_REQUIRED') {
                 if(parsed.conflicting===true || parsed.unreadable===true)
-                    return review('Gemini flagged conflicting or unreadable evidence in '+(sourceNames(evidence)||'the source files')+'.');
-                if(!ids.length || ids.some(id=>!citations.has(id)))
-                    return review('The verdict did not identify a verified quotation from '+(sourceNames(cited)||'the source files')+'.');
-                const unsupported=uncited(ids.map(id=>citations.get(id)));
-                if(unsupported.length)
-                    return review('The verdict did not cite verified evidence for '+describeDocumentTypes(unsupported)+'.');
+                    return review('Conflicting or unreadable evidence in '+(sourceNames(evidence)||'the source files')+'.');
+                if(!ids.length || ids.some(id=>!citations.has(id))) {
+                    problem='The verdict did not identify a verified quotation from '+(sourceNames(cited)||'the source files')+'.';
+                    continue;
+                }
+                const used=ids.map(id=>citations.get(id));
+                const unsupported=uncited(used);
+                problem=unsupported.length?'The verdict did not cite verified evidence for '+describeDocumentTypes(unsupported)+'.':
+                    checkVerdict(issue,cited,used,decision,reason);
+                if(problem) continue;
             }
-
             return {
-                decision,
-                supportingIds:decision==='REVIEW_REQUIRED'?[]:ids,
-                reason,
-                commentSuggestion: ['ACCEPTED','DISPUTED'].includes(decision) && typeof parsed.commentSuggestion === 'string' && !/\b(?:accept(?:ed)?|disput(?:e|ed))\b/i.test(parsed.commentSuggestion) ? parsed.commentSuggestion.trim() : '',
-                nextSteps: Array.isArray(parsed.nextSteps) && parsed.nextSteps.some(s=>typeof s === "string" && s.trim()) ? parsed.nextSteps.filter(s=>typeof s === "string" && s.trim()) : ["Review the cited evidence with the search team before taking action."]
-            };
-        } catch (error) {
-            if (error.pause) throw error;
-            return {
-                decision: "REVIEW_REQUIRED",
-                reason: 'Gemini could not complete the evidence comparison for '+(sourceNames(evidence)||'this claim')+'.',
-                nextSteps:["Retry the evidence comparison before resolving this claim."]
+                decision,reason,supportingIds:decision==='REVIEW_REQUIRED'?[]:ids,
+                commentSuggestion: decision!=='REVIEW_REQUIRED' && typeof parsed.commentSuggestion==='string' &&
+                    !/\b(?:accept(?:ed)?|disput(?:e|ed))\b/i.test(parsed.commentSuggestion) ? parsed.commentSuggestion.trim() : '',
+                nextSteps:Array.isArray(parsed.nextSteps)?parsed.nextSteps.filter(s=>typeof s==='string' && s.trim()):[]
             };
         }
+        return review(problem);
     }
 
     /**

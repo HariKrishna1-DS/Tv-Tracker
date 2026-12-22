@@ -34,7 +34,7 @@ CRITICAL WORKFLOW RULES:
      * If the claimed document is ABSENT from attachments -> mark disposition as ACCEPTED, mark issue decision as ACCEPTED, explain that the file was missed and must be provided.
    - If CLIENT alleges a substantive discrepancy requiring document analysis (vesting error, mortgage discrepancy, legal description mismatch, typing error, tax discrepancy, etc.):
      * disposition ANALYZE.
-     * Classify the issue using ALLOWED DISCREPANCY TYPES.
+     * Classify each issue using ALLOWED DISCREPANCY TYPES. Return the requests in client order, including each separate heading (e.g. Vesting, Legal Description, Chain of Title, Missing Documents). Quote each request in claim. For a request without a supported type, use UNCLASSIFIED and a brief reason for that request only. Keep disposition ANALYZE and return the other issues as usual. Never invent a category or omit a request.
      * DYNAMIC DOCUMENT SELECTION & TYPED REPORT RULE:
        - Treat each allegation as a separate issue. Require only evidence that can establish that issue.
        - Standard supporting documents (Search Package, Tax Cert, PACER, Plat Map, Liens, Index, etc.) reside in the order's attachments.
@@ -42,7 +42,9 @@ CRITICAL WORKFLOW RULES:
        - SPECIAL EXCEPTION FOR TYPED REPORT: The 'TYPED_REPORT' (final standardized customer deliverable) may be stored in a separate location outside of attachments. Therefore, whenever an issue requires verifying what was typed or comparing report contents against search source documents (e.g. typing errors, legal description mismatches, deed discrepancies, missing items on report), YOU MUST REQUEST 'TYPED_REPORT' even if it is NOT listed in the 'availableAttachments' list.
        - Always specify the 'requiredDocuments' array (e.g. ["SEARCH_PACKAGE", "TYPED_REPORT", "TA"]) from ALLOWED GLOBAL DOCUMENT TYPES based on the specific evidence required.
        - Do NOT include 'decision' on the issue (the decision will be determined in Step 2 after document analysis).
-       - If multiple versions or search packages are attached, always prioritize the most recent attachment.
+       - Split every numbered item and independent assertion. Keep exact identifiers, names and units. Separate an unavailable THR or checklist exception from a chain gap. Distinguish a request for an explanation of a mismatch from a request to determine true ownership. Never downgrade a discrepancy to a client task or simple file lookup.
+       - Only require TA for a specific claim about draft notes, searches recorded there or a draft comparison. A map is not mandatory to compare written acreage or parcel IDs. Do not require THR to read recorded deeds. Request CHECKLIST for conditional requirements and VENDOR_MANAGEMENT for VM instructions.
+       - The last upload may be a correction. Compare dates with the complaint. A shared copy is not proof of delivery. Do not decide from the manifest for versions, coverage, contents, certificates, an exception or delivery.
 
 4. RETURN SCHEMA:
    Return a JSON object with:
@@ -69,6 +71,7 @@ export function getCommentAnalysisUserPrompt(candidates, availableAttachments = 
         recentComments: candidates.map(({ id, date, time, author, text }) => ({ id, date, time, author, text })),
         availableAttachments: availableAttachments.map(a => ({
             fileName: a.fileName || a.name,
+            location: a.location,
             docType: a.docType || a.type || '',
             uploadDate: a.uploadDate || (a.attachedDate ? (a.attachedTime ? `${a.attachedDate} ${a.attachedTime}` : a.attachedDate) : ''),
             isTxt: !!a.isTxt

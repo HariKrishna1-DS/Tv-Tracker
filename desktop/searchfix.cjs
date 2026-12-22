@@ -7,9 +7,9 @@ const {pathToFileURL} = require('node:url');
 // Match the extension's header checks. Google verifies the key and model access.
 function normalizeApiKey(value) {
   const key=typeof value==='string' ? value.trim() : '';
-  if (/\s/.test(key)) throw Error('The key contains spaces or line breaks. Copy the complete key again from Google AI Studio.');
+  if (/\s/.test(key)) throw Error('Remove spaces or line breaks from the key.');
   if (key.length<20 || key.length>4096 || /[^a-zA-Z0-9._-]/.test(key)) {
-    throw Error('Paste only the complete Gemini API key from Google AI Studio, without quotes or a variable name. Both AIza and AQ. keys are supported.');
+    throw Error('Paste the complete Gemini API key without quotes.');
   }
   return key;
 }
@@ -24,7 +24,7 @@ function preferredBrowser(settings, fallback) {
 
 function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,detectBrowser,launch=fork,
     notify=()=>{},canRun=()=>true,clock=Date.now,after=setTimeout,cancel=clearTimeout,sendGeminiCheck=fetch}) {
-  const {atomic,store,geminiBudget,defaults,digest,day,limits,usage,identity,commentKey}=require(path.join(workerRoot,'storage.cjs'));
+  const {atomic,store,geminiBudget,defaults,digest,day,limits,usage,identity,commentKey,geminiMessage}=require(path.join(workerRoot,'storage.cjs'));
   let child, active, stopping, key, account, db, lastError='', timer, nextCheck, monitor, config;
   let summaries, catalog, changed, commentIndex, reviews, version=0;
   function open() {
@@ -347,9 +347,7 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
     const budget=geminiUsage();
     const dailyLimit=budget.rpd>=limits(config).rpd;
     const projectHold=budget.blocked>clock()+130000;
-    const quotaHold=dailyLimit
-      ? 'Waiting for Gemini quota. The local daily request allowance resets at midnight Pacific time.'
-      : projectHold ? 'Waiting for Gemini quota. Google restricted requests for this key’s project.' : '';
+    const quotaHold=dailyLimit ? geminiMessage('local') : projectHold ? geminiMessage(budget.kind) : '';
     if(run.restart) {
       if(!config.key || monitor.keyError) throw Error('Check Gemini settings before restarting analysis.');
       if(quotaHold) throw Error(quotaHold);

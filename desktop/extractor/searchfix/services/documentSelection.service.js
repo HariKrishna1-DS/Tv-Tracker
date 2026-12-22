@@ -1,4 +1,6 @@
 import { DOCUMENT_TYPES, getRequiredDocumentTypes } from "../config/documentMappings.js";
+import {guessDocumentType,parseRecencyScore} from '../core.js';
+export {guessDocumentType,parseRecencyScore};
 
 // A claim about the pages of the plat attachment can be checked independently.
 // Claims comparing the plat with the completed report still need that report.
@@ -11,58 +13,6 @@ function isPlatAttachmentPageClaim(issue, requiredDocs) {
         /\b(?:missing|incomplete|omitted)\s+(?:(?:plat|map)\s+)?(?:sheets?|pages?)\b/i.test(claim) ||
         /\bonly\s+(?:\d+|one|two|a single)\s+(?:sheets?|pages?)\b/i.test(claim);
     return mentionsPlat && describesPageCount && !comparesOtherContent;
-}
-
-export function guessDocumentType(name) {
-    if (!name || typeof name !== "string") return "";
-    const words = name.toUpperCase().replace(/[^A-Z0-9]+/g, " ");
-    const rules = [
-        [/\bTYPING ?ASSISTANT\b/, "TA"],
-        [/\b(ATTORNEY(?: S)?(?: TITLE)? OPINION|AO|ATO)\b/, "ATTORNEY_OPINION"],
-        [/\b(VENDOR ?MANAGEMENT|VENDOR ?INSTRUCTIONS?|VENDOR ?REQUIREMENTS?|VM|ORIGINAL ?REQUEST|SPECIAL ?REQUIREMENTS?|CLIENT ?REQUIREMENTS?|CLIENT ?INSTRUCTIONS?|ORDER ?INSTRUCTIONS?|REAL ?ESTATE ?REQUEST(?: FORM)?|REQUEST ?FORM|GUIDELINES)\b/, "VENDOR_MANAGEMENT"],
-        [/\b(HOA|HOMEOWNERS? ASSOCIATION)\b/, "HOA_DOCUMENT"],
-        [/\bPROPERTY (?:VIEW )?REPORT\b/, "PROPERTY_REPORT"],
-        [/\bLIEN REGISTR[YI]\b/, "LIEN_REGISTRY"],
-        [/\b(COVER ?SHEET|RUN ?SHEET)\b/, "COVER_SHEET"],
-        [/\bCHECK ?LIST\b/, "CHECKLIST"],
-        [/\b(TYPED|REPORT TYPED|TYPING|TA)\b/, "TYPED_REPORT"],
-        [/\b(PACER|BANKRUPTCY)\b/, "PACER"],
-        [/\bPATRIOT\b/, "PATRIOT"],
-        [/\b(THR|TRANSACTION ?HISTORY)\b/, "THR"],
-        [/\bTAX\b/, "TAX"],
-        [/\b(PA|PASANP|PASNAP|PASNAPSHOT|PROPERTY ASSESSMENT)\b/, "PA"],
-        [/\bLEGAL\b/, "LEGAL_DESCRIPTION"],
-        [/\b(MAP|PLAT)\b/, "MAP"],
-        [/\bLIEN\b/, "LIEN"],
-        [/\bCOST\b/, "COST_WORKSHEET"],
-        [/\b(SEARCH ?INDEX|SEARCH ?INDEXES|INDEX|INDEXES)\b/, "INDEX"],
-        [/\bSEARCH ?PACKAGE\b/, "SEARCH_PACKAGE"]
-    ];
-    return rules.find(([pattern]) => pattern.test(words))?.[1] || "";
-}
-
-export function parseRecencyScore(file) {
-    if (typeof file?.timestamp === 'number' && !isNaN(file.timestamp)) return file.timestamp;
-    const name = file?.fileName || file?.name || "";
-    const uploadDate = file?.uploadDate || file?.attachedDate || file?.date || "";
-    if (uploadDate) {
-        const combined = file?.attachedTime ? `${uploadDate} ${file.attachedTime}` : uploadDate;
-        const parsed = Date.parse(combined);
-        if (!isNaN(parsed)) return parsed;
-    }
-    const iso = name.match(/(20\d{2})[-_./](\d{1,2})[-_./](\d{1,2})/);
-    if (iso) {
-        const t = new Date(`${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`).getTime();
-        if (!isNaN(t)) return t;
-    }
-    const us = name.match(/(\d{1,2})[-_./](\d{1,2})[-_./](20\d{2})/);
-    if (us) {
-        const t = new Date(`${us[3]}-${us[1].padStart(2, "0")}-${us[2].padStart(2, "0")}`).getTime();
-        if (!isNaN(t)) return t;
-    }
-    const ver = name.match(/(?:[_\b]v|version|rev)[-_.]?(\d+)/i);
-    if (ver) return Number(ver[1]) * 1000;
-    return 0;
 }
 
 export class DocumentSelectionService {
@@ -111,7 +61,8 @@ export class DocumentSelectionService {
             let requiredDocs = [];
             if (Array.isArray(issue.requiredDocuments) && issue.requiredDocuments.length > 0) {
                 requiredDocs = issue.requiredDocuments.filter(docType => DOCUMENT_TYPES.includes(docType));
-            } else if (issue.issueType) {
+            }
+            if (!requiredDocs.length && issue.issueType) {
                 requiredDocs = getRequiredDocumentTypes(issue.issueType);
             }
 
@@ -123,13 +74,57 @@ export class DocumentSelectionService {
                 }
             }
 
-            // Deduplicate and ensure TA is included when TYPED_REPORT is requested for comparison
-            const finalDocs = [...new Set(requiredDocs.includes("TYPED_REPORT") ? [...requiredDocs, "TA"] : requiredDocs)];
+            const claim=issue.claim||'';
+            const optional=new Set();
+            const support=type=>{
+                if(requiredDocs.includes(type)) {
+                    requiredDocs=requiredDocs.filter(doc=>doc!==type);
+                    optional.add(type);
+                }
+            };
+            const vendor=/\b(?:vm|vendor management|vendor instructions?)\b/i.test(claim) ||
+                issue.issueType==='VENDOR_REQUIREMENT_DISCREPANCY';
+            if(vendor) requiredDocs.push('VENDOR_MANAGEMENT');
+            const checklist=/\bcheck\s*list\b/i.test(claim) || issue.issueType==='CHECKLIST_DISCREPANCY';
+            if(checklist) requiredDocs.push('CHECKLIST');
+            if(issue.issueType==='NAME_SEARCH_MISSING' && /\b(?:names searched|name list)\b/i.test(claim) &&
+                /\b(?:typing assistant|ta|typed report)\b/i.test(claim) && !/\b(?:index|indexes|indices)\b/i.test(claim))
+                support('INDEX');
+            if(!vendor && checklist && !issue.requiredDocuments?.includes('VENDOR_MANAGEMENT')) support('VENDOR_MANAGEMENT');
+            if(/\b(?:typed report|final report|on (?:the )?report)\b/i.test(claim) || issue.issueType==='TYPING_ERROR')
+                requiredDocs.push('TYPED_REPORT');
+            if(/\b(?:ta|typing assistant|draft notes)\b/i.test(claim)) requiredDocs.push('TA');
+            else if(requiredDocs.includes('TYPED_REPORT')) support('TA');
+            if(requiredDocs.includes('TYPED_REPORT') && !requiredDocs.includes('TA')) optional.add('TA');
+            if(!vendor && requiredDocs.includes('SEARCH_PACKAGE')) {
+                if(['CHAIN_BREAK','ASSIGNMENT_CHAIN_DISCREPANCY','VESTING_DISCREPANCY','DEED_DISCREPANCY'].includes(issue.issueType)
+                    && !/\b(?:thr|transaction history)\b/i.test(claim)) support('THR');
+                if(['LEGAL_DESCRIPTION_MISMATCH','PARCEL_MISMATCH','PROPERTY_IDENTIFICATION'].includes(issue.issueType) &&
+                    /\b(?:acreage|acres?|parcel|apn|section|tax id)\b/i.test(claim) && !/\b(?:map|plat|survey|boundary|boundaries)\b/i.test(claim)) {
+                    support('MAP');
+                    if(!/\b(?:legal description (?:file|attachment)|standalone legal)\b/i.test(claim) &&
+                        (requiredDocs.includes('PA') || requiredDocs.includes('TAX'))) support('LEGAL_DESCRIPTION');
+                }
+            }
+            const hasChecklist=availableAttachments.some(f=>guessDocumentType(f.name||f.fileName)==='CHECKLIST');
+            const conditionalTHR=requiredDocs.includes('THR') && hasChecklist &&
+                /\b(?:not attached|missing|unavailable|not available|not provided|no open mortgage)\b/i.test(claim) &&
+                /\b(?:thr|transaction history)\b/i.test(claim) &&
+                !availableAttachments.some(f=>guessDocumentType(f.name||f.fileName)==='THR');
+            if(conditionalTHR) {
+                // Can the original work document a permitted exception? Never
+                // infer compliance just because the THR is absent.
+                support('THR');
+                requiredDocs.push('CHECKLIST','TYPED_REPORT');
+            } else if(/\b(?:thr|transaction history|no open mortgage)\b/i.test(claim) && hasChecklist) optional.add('CHECKLIST');
+            const finalDocs=[...new Set(requiredDocs)];
 
             return {
                 ...issue,
                 decision: undefined, // Clear any premature decision; final decision occurs in Step 2
-                requiredDocuments: finalDocs
+                requiredDocuments: finalDocs,
+                conditionalTHR,
+                supportingDocuments:[...optional].filter(type=>!finalDocs.includes(type))
             };
         });
     }

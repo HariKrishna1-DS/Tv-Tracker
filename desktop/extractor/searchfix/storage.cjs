@@ -67,7 +67,21 @@ function usage(data, now=Date.now()) {
   const today = day(now,'America/Los_Angeles');
   const events = (data?.events || []).filter(e => e.at > now - 61000);
   return {today, events, rpm: events.length, tpm: events.reduce((n,e) => n + e.tokens,0),
-    rpd: today===data?.today ? data.rpd : 0, blocked: data?.blocked || 0};
+    rpd: today===data?.today ? data.rpd : 0, blocked: data?.blocked || 0,
+    kind:data?.blocked>now ? data.kind : undefined};
+}
+// The scheduler and worker must describe the same hold, even after a restart.
+function geminiMessage(kind) {
+  switch(kind) {
+    case 'daily': return 'Gemini daily quota used up. Resume after midnight Pacific time.';
+    case 'local': return 'Daily safety limit reached. Resume after midnight Pacific time.';
+    case 'rate': return 'Gemini rate limit reached. Resume shortly.';
+    case 'timeout': return 'Gemini response timed out. Resume shortly.';
+    case 'busy': return 'Gemini is busy. Resume shortly.';
+    case 'access': return 'Flash-Lite unavailable. Check model access.';
+    case 'service': return 'Gemini is unavailable. Resume later.';
+    default: return 'Gemini quota exhausted. Check your project limits.';
+  }
 }
 // Row positions change between checks. A missing link must never mask a
 // later real order with a verified public ID.
@@ -76,4 +90,4 @@ function identity(task) {
   return 'unlinked:'+JSON.stringify([task.orderNumber,task.state,task.county,task.arrivalTime]);
 }
 const commentKey = task => 'comments-'+digest(identity(task));
-module.exports = {identity, store, geminiBudget, atomic, day, digest, defaults, limits, usage, commentKey};
+module.exports = {identity, store, geminiBudget, atomic, day, digest, defaults, limits, usage, commentKey, geminiMessage};

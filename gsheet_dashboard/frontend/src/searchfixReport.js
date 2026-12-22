@@ -6,6 +6,46 @@ const istDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'num
 export const firstDay=order=>order.firstSeen ? istDate.format(order.firstSeen) : '';
 export const stamp=time=>time ? new Date(time).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'medium',timeZone:'Asia/Kolkata'}) : '';
 
+const documentLabels={TA:'Typing Assistant text',PA:'PA snapshot',PACER:'PACER',THR:'THR',
+  TYPED_REPORT:'Typed Report',SEARCH_PACKAGE:'Search Package',HOA_DOCUMENT:'HOA document'};
+export const documentName=type=>documentLabels[type]||title(type);
+
+// Count a source once across claims, pages and retries. A verified negative
+// search is a completed read, while a download alone proves nothing.
+export function documentReport(result) {
+  const check=result.documentCheck,documents=result.documents||[],issues=result.issues||[];
+  const required=[...new Set(issues.flatMap(issue=>issue.requiredDocuments||[]))];
+  const listed=documents.filter(file=>file.type==='LISTED');
+  const mode=check?.mode || (listed.length?'list':result.decisionBasis==='CLIENT_TASK'?'comment':'history');
+  const warnings=check?.warnings || documents.filter(file=>file.type==='Unavailable').map(file=>file.name);
+  const sources=documents.filter(file=>!['LISTED','Unavailable'].includes(file.type));
+  const rows=new Map();
+  for(const issue of issues) for(const item of issue.evidence||[]) {
+    if(!item.document || item.relatedClaim) continue;
+    if(!rows.has(item.document)) rows.set(item.document,[]);
+    rows.get(item.document).push(item);
+  }
+  const groups={analyzed:[],partial:[],skipped:[],unknown:[]};
+  for(const file of sources) {
+    if(file.unavailable) {
+      groups.skipped.push({...file,note:'Could not retrieve or open this file.'});
+      continue;
+    }
+    const matches=rows.get(file.name)||[];
+    const error=matches.find(item=>item.field==='documentAnalysisStatus'||item.evidenceStatus==='UNREADABLE');
+    const read=matches.some(item=>item.field!=='documentAnalysisStatus' &&
+      (['CITED','NO_MATCH','CONFLICTING'].includes(item.evidenceStatus)||(!item.evidenceStatus && item.quotedText)));
+    if(error) {
+      groups[read?'partial':'skipped'].push({...file,note:error.finding||'Unreadable content.'});
+    } else if(read) {
+      groups.analyzed.push(file);
+    } else if(mode==='files') {
+      groups.skipped.push({...file,note:'Collected but skipped before document analysis.'});
+    } else groups.unknown.push(file);
+  }
+  return {mode,required,missing:check?.missing||[],warnings,listed,groups,total:sources.length};
+}
+
 export function savedReason(result) {
   const primary=typeof result?.reason==='string' ? result.reason.trim() : '';
   const reason=primary || result?.issues?.find(issue=>issue.decision===result.status && issue.reason)?.reason;

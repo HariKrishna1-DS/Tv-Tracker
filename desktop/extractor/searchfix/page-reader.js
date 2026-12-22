@@ -244,11 +244,11 @@ export async function readAttachment(url, expectedPageUrl, transfer = false, cap
     return await readChunk(record,transfer.id,transfer.offset);
   }
   let response;
-  // Word attachments may redirect to a download response instead of a viewer.
+  // Office attachments may redirect to a download response instead of a viewer.
   // same-origin mode blocks cross-site redirects before fetching their content.
-  const wordDownload = /\.docx?$/i.test(transfer?.fileName || target.pathname);
+  const officeDownload = /\.(?:docx?|xlsx)$/i.test(transfer?.fileName || target.pathname);
   try {
-    response = await fetch(target.href, { method: "GET", credentials: "same-origin", mode: "same-origin", redirect: wordDownload ? "follow" : "error", signal: AbortSignal.timeout(transfer?.timeout || 300000) });
+    response = await fetch(target.href, { method: "GET", credentials: "same-origin", mode: "same-origin", redirect: officeDownload ? "follow" : "error", signal: AbortSignal.timeout(transfer?.timeout || 300000) });
   } catch (error) {
     if (error.name === 'TimeoutError' || error.name === 'AbortError') throw failure('PDF_TIMEOUT', 'The PDF download timed out. Retry after checking the website connection.');
     throw failure('PDF_NETWORK_OR_REDIRECT', 'The PDF request failed or redirected. Confirm the file opens in this signed-in browser, then retry.');
@@ -265,7 +265,7 @@ export async function readAttachment(url, expectedPageUrl, transfer = false, cap
     try {
       const htmlText = await blob.text();
       const redirectMatch = htmlText.match(/<iframe[^>]+src=["']([^"']+)["']/i) ||
-                            htmlText.match(/<a[^>]+href=["']([^"']+\.(?:docx?|pdf)[^"']*)["']/i) ||
+                            htmlText.match(/<a[^>]+href=["']([^"']+\.(?:docx?|pdf|xlsx)[^"']*)["']/i) ||
                             htmlText.match(/window\.location(?:\.href)?\s*=\s*["']([^"']+)["']/i) ||
                             htmlText.match(/content=["']\d+;\s*url=([^"']+)["']/i);
       if (redirectMatch) {
@@ -325,7 +325,8 @@ export function readSupportingView(orderNumber, publicOrderId, kind, captureErro
   const numberMatches = (orderNumber && new RegExp(`(^|[^A-Za-z0-9-])${escapedFull}($|[^A-Za-z0-9-])`, "i").test(allPageText)) ||
                         (escapedStripped && new RegExp(`(^|[^A-Za-z0-9-])${escapedStripped}($|[^A-Za-z0-9-])`, "i").test(allPageText));
 
-  if ((publicOrderId && ids.length && !urlMatches) || (!urlMatches && !numberMatches && kind !== "exam")) {
+  if ((managerId && (!urlMatches || ids.some(id=>id.toLowerCase()!==publicOrderId.toLowerCase()))) ||
+      (publicOrderId && ids.length && !urlMatches) || (!urlMatches && !numberMatches && kind !== "exam")) {
     throw new Error("Cannot confirm this popup belongs to the selected order. Paste the TA text or select downloaded PDFs manually after checking the order number.");
   }
   const visible = el => el?.getClientRects?.()?.length && !el.closest?.('[hidden], [aria-hidden="true"]');
@@ -506,10 +507,10 @@ export function readSupportingView(orderNumber, publicOrderId, kind, captureErro
   const anchors = document.querySelectorAll ? [...document.querySelectorAll('a[href]')] : [];
   // Background Chrome can leave the selected manager panel without layout
   // boxes. Read the primary table by its verified order ID and row structure.
-  // Never activate a shared/inactive tab or run a filename's JavaScript.
-  const primary = a => !!(managerId && urlMatches && a.closest('#tblAttachments') &&
+  // Read already loaded Shared rows without activating a tab or running a handler.
+  const managerRow = a => !!(managerId && urlMatches && a.closest('#tblAttachments, #tblSharedAttachments') &&
     a.closest('td.filenameCell') && !a.closest('tr[hidden],tbody[hidden],tr[aria-hidden="true"]'));
-  const listedLink = a => visible(a) || primary(a);
+  const listedLink = a => visible(a) || managerRow(a);
   const fileLabel = a => (a.getAttribute('download') || a.innerText || a.textContent || '').trim();
   const attachments = anchors.filter(listedLink).flatMap(a => {
     try {
@@ -524,12 +525,13 @@ export function readSupportingView(orderNumber, publicOrderId, kind, captureErro
             !a.closest('td.filenameCell') || !a.closest('#tblAttachments, #tblSharedAttachments')) return [];
         const handler = (a.getAttribute('onclick') || '').trim();
         const match = handler.match(/^openAttachment\(\s*(['"])([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\1\s*\)\s*;?\s*(?:this\.style\.color\s*=\s*(['"])purple\3\s*;?)?\s*$/i);
-        if (!match || a.closest('tbody')?.id.toLowerCase() !== match[2].toLowerCase() || !/\.(pdf|docx?|txt)$/i.test(name)) return [];
+        if (!match || a.closest('tbody')?.id.toLowerCase() !== match[2].toLowerCase() || !/\.(pdf|docx?|xlsx|txt)$/i.test(name)) return [];
         url = new URL(`/AttachmentViewer.aspx?PublicAttachmentId=${encodeURIComponent(match[2])}`, location.origin);
       } else {
         url = new URL(raw, location.href);
+        if (!visible(a) && a.closest('#tblSharedAttachments') && !/^\/AttachmentViewer\.aspx$/i.test(url.pathname)) return [];
       }
-      if (url.origin !== location.origin || url.username || url.password || !/^https?:$/.test(url.protocol) || !/\.(pdf|docx?|txt)(?:$|[?\s])/i.test(name + " " + url.pathname)) return [];
+      if (url.origin !== location.origin || url.username || url.password || !/^https?:$/.test(url.protocol) || !/\.(pdf|docx?|xlsx|txt)(?:$|[?\s])/i.test(name + " " + url.pathname)) return [];
       const isTxt = /\.txt$/i.test(name);
 
       const tbody = a.closest('tbody');
@@ -540,7 +542,7 @@ export function readSupportingView(orderNumber, publicOrderId, kind, captureErro
       let timestamp = null;
 
       const lastRow = tbody?.querySelector?.('tr.lastrow i, tr.lastrow td');
-      const footerText = lastRow?.innerText?.trim() || "";
+      const footerText = (lastRow?.innerText || lastRow?.textContent || "").trim();
       if (footerText) {
         const stampMatch = footerText.match(/(?:Attached|Modified)\s+by\s+(.+?)\s+on\s+(\d{1,2}\/\d{1,2}\/\d{4})\s*@\s*(\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)?)/i);
         if (stampMatch) {
@@ -557,6 +559,7 @@ export function readSupportingView(orderNumber, publicOrderId, kind, captureErro
         url: url.href,
         pageUrl: location.href,
         isTxt,
+        location: a.closest('#tblSharedAttachments') ? 'Shared' : 'Attachments',
         docType: attType || undefined,
         attachedBy: attachedBy || undefined,
         attachedDate: attachedDate || undefined,
@@ -565,9 +568,12 @@ export function readSupportingView(orderNumber, publicOrderId, kind, captureErro
       }];
     } catch {return [];}
   });
-  const listed = anchors.filter(a=>listedLink(a) && (a.closest('td.filenameCell') || /\.(pdf|docx?|txt)$/i.test(fileLabel(a))));
-  const otherNames=listed.map(fileLabel).filter(name=>name && !/\.(pdf|docx?|txt)$/i.test(name));
-  const complete = (attachments.length>0 || /no attachments|no records/i.test(text)) &&
+  const listed = anchors.filter(a=>listedLink(a) && (a.closest('td.filenameCell') || /\.(pdf|docx?|xlsx|txt)$/i.test(fileLabel(a))));
+  const otherNames=listed.map(fileLabel).filter(name=>name && !/\.(pdf|docx?|xlsx|txt)$/i.test(name));
+  const shared=document.querySelector('#tblSharedAttachments');
+  const sharedPending=(document.querySelector('a[href="#tabs-shared-attachments"]') && !shared) ||
+    (shared && !shared.querySelector('td.filenameCell a[href]') && !/no (?:shared )?(attachments|records|data)/i.test(shared.textContent));
+  const complete = !sharedPending && (attachments.length>0 || /no attachments|no records/i.test(text)) &&
     listed.length<=attachments.length+otherNames.length && !document.querySelector('.rgPageNext:not(:disabled):not(.rgPageNextDisabled)');
   return {complete, otherNames, attachments:[...new Map(attachments.map(file=>[file.url,file])).values()], pageUrl:location.href};
   } catch (error) {

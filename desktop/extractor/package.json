@@ -6,6 +6,8 @@
     "dotenv": "16.6.1",
     "pdf-lib": "1.17.1",
     "puppeteer-core": "25.11.0",
-    "word-extractor": "1.0.4"
+    "saxes": "5.0.1",
+    "word-extractor": "1.0.4",
+    "yauzl": "2.10.0"
   }
 }

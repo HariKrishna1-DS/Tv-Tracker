@@ -41,14 +41,17 @@ test('SearchFix saves settings, lists the active order and restores history acro
         data.active=current.id;current.state='running';current.current=2;
       }
       if(action==='details'){
-        const issues=[{claim:'Check deed',issueType:'MISSING_DEED',decision:'ACCEPTED',evidence:[{document:'Search package.pdf',page:7,finding:'Instrument found.'}]}];
+        const issues=[{claim:'Check deed',issueType:'MISSING_DEED',decision:input.index===1?'DISPUTED':'ACCEPTED',requiredDocuments:['SEARCH_PACKAGE'],
+          context:[{author:'Client',date:'2026-12-11',time:'12:00',text:'Original parcel instruction'}],
+          evidence:[{document:'Search package.pdf',page:7,location:'Shared',timing:'before',verification:'matched',finding:'Instrument found.',evidenceStatus:'CITED'}]}];
         if(input.index===2) issues.push({claim:'Check the report comment',issueType:'REPORT_COMMENT_DISCREPANCY',
-          decision:'REVIEW_REQUIRED',reason:'Missing Typed Report',evidence:[{document:'Typed Report',field:'documentAnalysisStatus',
+          decision:'REVIEW_REQUIRED',requiredDocuments:['TYPED_REPORT','SEARCH_PACKAGE'],reason:'Missing Typed Report',evidence:[{document:'Typed Report',field:'documentAnalysisStatus',
             finding:'TitleVision denied access to the Typing Module (HTTP 403).'}]});
         const reasons=['Page 7 of Search package.pdf shows the recorded deed was omitted.',
           'Page 7 of Search package.pdf confirms the deed is present.','The supplied evidence could not be processed.'];
         return {reason:input.id==='2'?'A previous assessment':reasons[input.index],
-          status:orders[input.index].status,issues};
+          status:orders[input.index].status,issues,documentCheck:{mode:'files',missing:input.index===2?['TYPED_REPORT']:[]},
+          documents:[{name:'Search package.pdf',type:'SEARCH_PACKAGE'},...(input.index===2?[{name:'Report.docx',type:'TYPED_REPORT',unavailable:true}]:[])]};
       }
       if(action==='pause'){data.active=null;current.state='paused';current.current=null;current.message='Paused';}
       if(action==='resume'){data.active=current.id;current.state='running';current.current=3;}
@@ -106,6 +109,7 @@ test('SearchFix saves settings, lists the active order and restores history acro
   await expect(button('Start analysis')).toHaveCount(0);
   await expect(page.getByText('3 of 6 processed')).toBeVisible();
   await expect(page.locator('.sf-now')).toContainText('DEMO-1045');
+  await expect(page.locator('.sf-now td:first-child svg')).toHaveCount(0);
   await page.screenshot({path:'../../desktop/test-output/searchfix-preview.png'});
   await expect(page.getByText('6 new')).toBeVisible();
   await expect(page.getByRole('table',{name:'SearchFix orders'})).toContainText('12/14/2026 8:40 AM');
@@ -116,14 +120,32 @@ test('SearchFix saves settings, lists the active order and restores history acro
   await expect(page.getByRole('dialog')).toContainText('A previous assessment');
   await page.keyboard.press('Escape');
   await page.getByRole('searchbox',{name:'Search orders'}).fill('');
-  await button('DEMO-1042').click();
+  const detailsButton=button('DEMO-1042');
+  await expect(detailsButton).toHaveAttribute('title','View order details');
+  const eye=detailsButton.locator('svg');
+  await expect(eye).toBeVisible();
+  await eye.click();
+  await expect(page.getByRole('dialog',{name:'Order DEMO-1042'})).toBeVisible();
   await expect(page.locator('.sf-reason')).toContainText('Page 7 of Search package.pdf shows the recorded deed was omitted.');
   await expect(page.getByText('Search package.pdf · Page 7',{exact:true})).toBeHidden();
   await page.getByText('Supporting details',{exact:true}).click();
   await expect(page.getByRole('dialog')).toContainText('Search package.pdf · Page 7');
+  await expect(page.getByText('Shared · Before request · OCR matched')).toBeVisible();
+  const docs=page.locator('.sf-documents');
+  await docs.locator('summary').click();
+  await expect(docs).toContainText('1 of 1 source analyzed');
+  await expect(docs).toContainText('Analyzed by Gemini (1)');
+  await expect(docs.getByRole('listitem')).toContainText('Search package.pdf');
+  await expect(page.getByText('Original parcel instruction')).toBeHidden();
+  await page.getByText('Related comments (1)').click();
+  await expect(page.getByText('Original parcel instruction')).toBeVisible();
   await page.keyboard.press('Escape');
   await button('DEMO-1043').click();
   await expect(page.locator('.sf-reason')).toContainText('Page 7 of Search package.pdf confirms the deed is present.');
+  await page.getByText('Supporting details',{exact:true}).click();
+  await docs.locator('summary').click();
+  await expect(docs).toContainText('Required types (1) Search Package');
+  await expect(docs).toContainText('Analyzed by Gemini (1)');
   await page.keyboard.press('Escape');
   await button('SLA Status').click();
   await button('SearchFix').click();
@@ -137,10 +159,24 @@ test('SearchFix saves settings, lists the active order and restores history acro
   expect(await page.evaluate(()=>window.starts)).toBe(2);
   await button('Pause').click();
   await button('DEMO-1044').click();
+  const claims=page.locator('.sf-claims > details');
+  await expect(claims).toHaveCount(2);
+  await expect(claims.last().getByText('Check the report comment')).toBeVisible();
+  await expect(claims.last().getByText('Missing Typed Report')).toBeVisible();
+  await expect(claims.first().getByText('Check deed')).toBeHidden();
+  await claims.first().locator('summary').first().click();
+  await claims.first().getByText('Evidence and context').click();
+  await expect(claims.first().getByText('Search package.pdf · Page 7')).toBeVisible();
   await expect(page.locator('.sf-reason')).toHaveText(/Could not verify Typed Report.*HTTP 403/);
   await expect(button('Recheck with local Typed Report')).toBeHidden();
   await page.getByText('Supporting details',{exact:true}).click();
   await expect(page.getByRole('dialog').getByLabel('Claim outcomes')).toHaveText('1 accepted · 1 needs review');
+  await docs.locator('summary').click();
+  await expect(docs).toContainText('1 of 2 sources analyzed');
+  await expect(docs).toContainText('Required types (2)');
+  await expect(docs).toContainText('Missing or unverified (1) Typed Report');
+  await expect(docs).toContainText('Not analyzed (1)');
+  await expect(docs).toContainText('Report.docx');
   await expect(button('Recheck with local Typed Report')).toBeVisible();
   await button('Recheck this order').click();
   await expect(page.locator('.sf-now')).toContainText('DEMO-1044');
@@ -167,7 +203,9 @@ test('manual restart separates old results, filtered saved orders and the live q
     window.restarts=[];
     window.desktop={onCommand:()=>()=>{},getSettings:async()=>({}),searchFix:async(action,input)=>{
       if(action==='badge'||action==='seen')return {unread:0};
-      if(action==='details')return {reason:'Earlier result',status:orders[input.index].status};
+      if(action==='details')return {reason:'Earlier result',status:orders[input.index].status,
+        ...(input.index===0?{documentCheck:{mode:'files',missing:['PACER'],emptyManifest:true},documents:[],
+          issues:[{issueType:'NAME_SEARCH_MISSING',decision:'REVIEW_REQUIRED',requiredDocuments:['PACER']}]}:{})};
       if(action==='comments')return {captured:created+10000,comments:[
         {author:'Client',date:'2026-12-14',time:'09:25:00',text:'Please check the name in PACER and Patriot.'},
         {author:'Search team',date:'2026-12-13',time:'08:14:00',text:'The recorded deed is in the Search Package.'}
@@ -191,6 +229,12 @@ test('manual restart separates old results, filtered saved orders and the live q
   await expect(page.locator('.sf tbody tr').first()).toContainText('Saved');
   await expect(page.getByRole('columnheader',{name:'Comments'})).toBeVisible();
   await expect(button('View comments for SAMPLE-1000')).toContainText('Please check the name');
+  await button('SAMPLE-1000').click();
+  await dialog.getByText('Supporting details',{exact:true}).click();
+  await dialog.locator('.sf-documents summary').click();
+  await expect(dialog).toContainText('No files found. Gemini analyzed no documents.');
+  await expect(dialog).toContainText('Missing or unverified (1) PACER');
+  await page.keyboard.press('Escape');
   await page.screenshot({path:'../../desktop/test-output/searchfix-comments.png'});
   await button('View comments for SAMPLE-1000').click();
   await expect(dialog).toContainText('The recorded deed is in the Search Package.');
@@ -259,7 +303,7 @@ test('SearchFix shows the full active queue and keeps first seen IST filters, re
           data.lastQueueAt=seen;
           data.lastCheck={at:seen,total:3,added:1,skipped:2,pending:1};
           data.current={id:'2',created:seen,finished:seen,state:'complete',orders:[],analysisWaiting:true,scan:data.lastCheck,
-            message:'1 order awaiting analysis. Waiting for Gemini quota.'};
+            message:'1 order awaiting analysis. Gemini daily quota used up. Resume after midnight Pacific time.'};
           fn({unread:1});
         };
         return ()=>{};
@@ -362,7 +406,7 @@ test('SearchFix shows the full active queue and keeps first seen IST filters, re
   await filter.selectOption('queue');
   await page.evaluate(()=>window.nextQueue());
   await expect(page.getByText('1 new',{exact:true})).toBeVisible();
-  await expect(page.locator('.sf-progress.sf-warn')).toContainText('1 order awaiting analysis. Waiting for Gemini quota.');
+  await expect(page.locator('.sf-progress.sf-warn')).toContainText('1 order awaiting analysis. Gemini daily quota used up.');
   await expect(rows).toHaveCount(3);
   await expect(rows.first()).toContainText('NEW-ORDER');
   await expect(rows.first()).toContainText('Queued');

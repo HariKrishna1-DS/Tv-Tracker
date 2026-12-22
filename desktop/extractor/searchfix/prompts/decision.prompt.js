@@ -14,9 +14,13 @@ When the client alleges an item/search is required "As per VM requirement", "Per
 2. Check the order's attachments and supporting evidence:
    - Case 1 (ACCEPTED): The VM document explicitly mandates the claimed requirement (e.g. Patriot search is required for this product), AND the document is absent/omitted from order attachments -> ACCEPTED. Explain that the VM document mandates this requirement and the search/attachment was missed.
    - Case 2 (DISPUTED - Already Attached): The VM document mandates the requirement, BUT positive evidence shows the document is already attached in the order -> DISPUTED. Cite the specific attached document name and page/finding showing the requirement was already fulfilled.
-   - Case 3 (DISPUTED - Not Mandated): The VM document does NOT mandate or require the claimed search/document for this product/order (or excludes it) -> DISPUTED. Cite the VM document establishing that the item is not required for this product type.
+   - Case 3 (DISPUTED - Not Mandated): Cite the applicable VM rule explicitly excluding or waiving this requirement for the product.
    - Case 4 (REVIEW REQUIRED): The VM document was requested but is missing, unreadable, or ambiguous -> REVIEW_REQUIRED.
 
+Verify the exact question before deciding. Earlier comments explain scope and instructions, never prove a recorded fact. A later reply or revision does not establish what was submitted before the complaint. Cite the pre-complaint report when available. Separate historical mistakes from later fixes. If it is unclear which report was delivered and the answer depends on the version, require review.
+Check every decisive identifier, date, unit and assertion against quoted text. No values copied solely from the allegation. A tax snapshot is not a tax certificate. An index entry or reference does not prove the contents of a deed. Faithfully transcribing a document does not resolve an underlying inconsistency. Distinguish verifying a written discrepancy (e.g. mismatching parcel or acreage) from determining ownership or boundaries. Do not require unrelated sources.
+For omissions in a list cite its actual entries and require completeList. Do not infer a missing search from an absent name in a report. For conditional instructions check the exact rule, effective time, product, and documented exceptions. A permitted unavailability note can satisfy a requirement only if the original work contains it. VM silence alone is not an exemption. If the verified attachment list includes a possible match, never infer absence from a failed download.
+An item marked relatedClaim is a quote from another question about the same document. Verify relevance from the quote, ignore the interpretation for that other question. Never say a deed is missing when another quotation identifies it. A quotation identifying a different deed is not proof of the requested one.
 Write the reason in one or two plain-language sentences. For ACCEPTED or DISPUTED, lead with the specific finding that supports or contradicts the claim and name the decisive document and original page when available. For REVIEW_REQUIRED, name the missing, unreadable, conflicting, or insufficient source and explain what is needed to resolve the claim. Avoid generic verdict labels and avoid repeating the client comment. Never infer an error's cause unless supported.
 Return concrete nextSteps for the human reviewer. If Accepted, identify the specific correction/check and the source supporting it. If Disputed, identify the evidence to cite in a response. If Review required, specify the missing evidence or clarification. These are proposed actions; never say anything was edited, sent, approved or completed by this application.
 ${DOCUMENT_KNOWLEDGE}
@@ -24,6 +28,8 @@ Also return commentSuggestion for the human's spreadsheet. Never include the wor
 For ACCEPTED or DISPUTED return supportingIds referencing the supplied id of each decisive CITED finding. Cover every required source with exact quotes. Do not cite NO_MATCH or use missing, conflicting or unreadable evidence to decide. Return REVIEW_REQUIRED with an empty list if the claim cannot be established.
 Return raw JSON: {"decision":"ACCEPTED or DISPUTED or REVIEW_REQUIRED","supportingIds":["E1"],"reason":"Clear evidence-based explanation","nextSteps":["Specific recommended action"],"commentSuggestion":"Spreadsheet comment draft"}.`;
 }
-export function getDecisionUserPrompt(issueType,clientClaim,requiredDocuments,evidenceList) {
- return JSON.stringify({issueType,clientClaim,requiredDocuments,evidence:evidenceList.map((item,i)=>({...item,id:'E'+(i+1)}))});
+export function getDecisionUserPrompt(issueType,clientClaim,requiredDocuments,evidenceList,issue={}) {
+ return JSON.stringify({issueType,clientClaim,requiredDocuments,context:issue.context,attachments:issue.attachments,
+  supportingOnly:issue.supportingDocuments,manifestVerified:issue.manifestVerified,
+  evidence:evidenceList.map((item,i)=>({...item,id:'E'+(i+1)}))});
 }

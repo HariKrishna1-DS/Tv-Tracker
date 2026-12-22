@@ -17,10 +17,14 @@ STRICT CONSTRAINTS:
 ${DOCUMENT_KNOWLEDGE}
 
 Mark a finding UNREADABLE if the source cannot be read, CONFLICTING for unresolved conflicting evidence about the same fact, NO_MATCH for a readable segment with no pertinent facts, or CITED for a fact with a verbatim quote. A difference between reported and recorded facts can establish a discrepancy and is not itself an unresolved conflict.
+Keep each version and page separate. For scanned deeds read the body and exhibits, not just headers. Check continuation pages. Return separate contiguous quotes for each page, including exact numbers, units, qualifiers, names, instrument type and record references. Distinguish an instrument from a mention of it. If a quote cannot be read, say so.
+For an omission in an enumeration, quote the list header and actual entries. Set completeList true only if the entire relevant list, its scope and its end are visible and readable, with no unexamined continuation. Never quote an absent name. A list proves what is documented, not what a person did elsewhere. Quote checklist rules, exceptions and the relevant product. Never infer fulfillment from an instruction.
 REQUIRED JSON RESPONSE FORMAT:
 {
   "evidence": [
     {
+      "issueIds": ["I1"],
+      "completeList": false,
       "documentTypes": ["<types actually found in this source, e.g. SEARCH_PACKAGE or INDEX>"],
       "document": "<fileName>",
       "evidenceStatus": "CITED or NO_MATCH or UNREADABLE or CONFLICTING",

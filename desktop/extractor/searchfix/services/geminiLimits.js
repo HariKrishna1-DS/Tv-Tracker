@@ -36,7 +36,9 @@ export function restriction(response,error,now,attempt) {
     const timedOut=response.status===408 || response.status===504;
     const retry=!missing && !timedOut && attempt<2 && delay<=15000;
     const wait=retry ? 2000*2**attempt : missing ? 3600000 : 60000;
-    return {modelOnly:true,kind:timedOut?'timeout':'service',retry,until:now+Math.max(delay,wait)};
+    const busy=/high demand|overload|high traffic|capacity|busy/i.test(message);
+    const kind=missing?'access':timedOut?'timeout':busy?'busy':'service';
+    return {modelOnly:true,kind,retry,until:now+Math.max(delay,wait)};
   }
   const violations=details.flatMap(d=>Array.isArray(d.violations)?d.violations:[]);
   const named=/per[ _-]?model|model[- ](?:specific|level|quota|rate limit)|\bmodel\s*[:=]\s*gemini-|(?:quota|limit) (?:for|on) (?:model )?gemini-/i;
@@ -51,15 +53,14 @@ export function restriction(response,error,now,attempt) {
   const zero=violations.some(v=>String(v?.quotaValue)==='0') || /\blimit[:= ]+0\b/i.test(message);
   const minute=/per[ _-]?minute|\b[rt]pm\b|minute limit|rate limit/i.test(description);
   const exhausted=daily || zero || (!minute && (project.test(message) ||
-    /quota (?:is )?exhausted|no (?:remaining )?quota|project (?:is )?capped|spend limit/i.test(message)));
+    /quota (?:is )?exhausted|exceeded (?:your )?(?:current )?quota|no (?:remaining )?quota|project (?:is )?capped|spend limit/i.test(message)));
   const retry=!exhausted && attempt<(modelOnly?1:2) && delay<=90000;
   const minimum=daily ? nextReset(now)-now : exhausted ? delay||3600000 :
     delay && (modelOnly || minute) ? delay : 65000*2**attempt;
-  return {modelOnly,kind:'quota',retry,until:now+Math.max(delay,minimum)};
+  return {modelOnly,kind:zero?'quota':daily?'daily':exhausted?'quota':'rate',retry,until:now+Math.max(delay,minimum)};
 }
 
-// Each saved credential has its own encrypted local ledger. Both models
-// share its allowance, including retries and token counts.
+// Each saved credential has its own encrypted ledger, including retries and token counts.
 export function ledger({budget,config,now,progress,check,wait,pause}) {
   const caps=storage.limits(config);
   function read() {
@@ -69,18 +70,19 @@ export function ledger({budget,config,now,progress,check,wait,pause}) {
     return state;
   }
   async function reserve(model,tokens) {
-    if(tokens>caps.tpm) throw pause('This request exceeds the local token budget. Check your project limits before resuming.');
+    if(tokens>caps.tpm) throw pause('This request exceeds the local token budget.');
     while(true) {
       check();
       const state=read(),time=now();
-      if(state.rpd>=caps.rpd) throw pause('Waiting for Gemini quota. Daily request budget reached. Resume after midnight Pacific time.');
-      if(state.blocked>time+130000) throw pause('Waiting for Gemini quota. Project limit reached. Completed work is saved.');
+      if(state.rpd>=caps.rpd) throw pause(storage.geminiMessage('local'));
+      if(state.blocked>time+130000 || (state.blocked>time && state.kind && state.kind!=='rate'))
+        throw pause(storage.geminiMessage(state.kind));
       const {events}=state;
       const until=Math.max(state.blocked,
         events.length ? events.at(-1).at+Math.ceil(61000/caps.rpm) : 0,
         (state.rpm>=caps.rpm || state.tpm+tokens>caps.tpm) && events.length ? events[0].at+61000 : 0);
       if(until>time) {
-        progress('Waiting for Gemini quota',until);
+        progress(state.blocked>time?'Gemini rate limit. Retrying':'Next Gemini request',until);
         await wait(Math.min(until-time,1000));
         continue;
       }

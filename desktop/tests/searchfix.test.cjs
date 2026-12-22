@@ -170,7 +170,7 @@ test('real PDF chunking and comment to evidence to decision preserve page refere
   const {geminiService}=await import('../extractor/searchfix/services/gemini.service.js');
   const {PDFDocument}=require('../extractor/node_modules/pdf-lib');
   const doc=await PDFDocument.create();
-  doc.addPage();
+  doc.addPage().drawText('Tax due is 20',{x:40,y:500});
   const bytes=Buffer.from(await doc.save());
   const comments=[{date:'2026-12-14',time:'08:30',text:'Check the tax amount',author:'Outsource'}];
   const portal={open:async()=>({comments}),unchanged(){},files:[],manifestVerified:true,
@@ -383,8 +383,8 @@ test('replacing an exhausted key retries every active queued order using the sav
   finish(waiting.db,waiting.run);
   const held=app.handle('state');
   assert.equal(held.current.analysisWaiting,true);
-  assert.match(held.current.message,/2 orders awaiting analysis.*Waiting for Gemini quota/);
-  assert.ok(held.warning.includes('local daily request allowance'));
+  assert.match(held.current.message,/2 orders awaiting analysis.*Daily safety limit reached/);
+  assert.ok(held.warning.includes('Daily safety limit'));
   assert.equal(held.history.filter(row=>row.status==='QUEUED').length,2);
   assert.equal(app.handle('save',{key:oldKey}).usage.rpd,80);
   assert.equal(timer.wait,15*60000);
@@ -499,7 +499,7 @@ test('a blocked report skips Gemini for that claim while a separate supported is
   const comments=[{date:'2026-12-14',time:'08:30',text:'Check vesting and a tax issue',author:'Client'}];
   const {PDFDocument}=require('../extractor/node_modules/pdf-lib');
   const doc=await PDFDocument.create();
-  doc.addPage();
+  doc.addPage().drawText('Tax due is 20',{x:40,y:500});
   const bytes=Buffer.from(await doc.save());
   const calls=[];
   const portal={open:async()=>({comments}),unchanged(){},files:[],manifestVerified:true,
@@ -546,7 +546,7 @@ test('a plat attachment page-count claim uses the map even if the classifier ask
   const portal={open:async()=>({comments}),unchanged(){},files,manifestVerified:true,
     documents:async issues=>{
       assert.deepEqual(issues.map(issue=>issue.requiredDocuments),[
-        ['MAP','SEARCH_PACKAGE'],['SEARCH_PACKAGE','TYPED_REPORT','TA']]);
+        ['MAP','SEARCH_PACKAGE'],['SEARCH_PACKAGE','TYPED_REPORT']]);
       return {uploaded:[
         {fileName:'Plat Map.pdf',fileType:'MAP',bytes:mapBytes},
         {fileName:'Search Package.pdf',fileType:'SEARCH_PACKAGE',bytes:packageBytes},
