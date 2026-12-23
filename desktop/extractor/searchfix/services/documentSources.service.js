@@ -4,7 +4,7 @@ import {checklistText} from './checklist.js';
 
 // These are per-model-call batch targets, not upload/file-count restrictions.
 export const PDF_BATCH_BYTES=8*1024*1024;
-export const PDF_BATCH_PAGES=60;
+export const PDF_BATCH_PAGES=16;
 export function attachmentFormat(file){
  const head=file.bytes.subarray(0,8);
  if(head.subarray(0,5).toString()==='%PDF-')return 'pdf';

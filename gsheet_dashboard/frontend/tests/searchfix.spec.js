@@ -47,11 +47,20 @@ test('SearchFix saves settings, lists the active order and restores history acro
         if(input.index===2) issues.push({claim:'Check the report comment',issueType:'REPORT_COMMENT_DISCREPANCY',
           decision:'REVIEW_REQUIRED',requiredDocuments:['TYPED_REPORT','SEARCH_PACKAGE'],reason:'Missing Typed Report',evidence:[{document:'Typed Report',field:'documentAnalysisStatus',
             finding:'TitleVision denied access to the Typing Module (HTTP 403).'}]});
+        const extra=[];
+        if(input.index===1) {
+          issues[0].evidence[0].verificationMethod='embedded';
+          issues[0].evidence[0].rechecked=true;
+          issues[0].evidence.push(
+            {document:'Tax.pdf',field:'documentAnalysisStatus',failureKind:'verification',page:5,finding:'The quote differs from the page text.'},
+            {document:'Map.pdf',field:'documentAnalysisStatus',failureKind:'unreadable',finding:'Could not read the source.'});
+          extra.push({name:'Tax.pdf',type:'TAX'},{name:'Map.pdf',type:'MAP'},{name:'Index.pdf',type:'INDEX'});
+        }
         const reasons=['Page 7 of Search package.pdf shows the recorded deed was omitted.',
           'Page 7 of Search package.pdf confirms the deed is present.','The supplied evidence could not be processed.'];
         return {reason:input.id==='2'?'A previous assessment':reasons[input.index],
           status:orders[input.index].status,issues,documentCheck:{mode:'files',missing:input.index===2?['TYPED_REPORT']:[]},
-          documents:[{name:'Search package.pdf',type:'SEARCH_PACKAGE'},...(input.index===2?[{name:'Report.docx',type:'TYPED_REPORT',unavailable:true}]:[])]};
+          documents:[{name:'Search package.pdf',type:'SEARCH_PACKAGE'},...extra,...(input.index===2?[{name:'Report.docx',type:'TYPED_REPORT',unavailable:true}]:[])]};
       }
       if(action==='pause'){data.active=null;current.state='paused';current.current=null;current.message='Paused';}
       if(action==='resume'){data.active=current.id;current.state='running';current.current=3;}
@@ -143,9 +152,14 @@ test('SearchFix saves settings, lists the active order and restores history acro
   await button('DEMO-1043').click();
   await expect(page.locator('.sf-reason')).toContainText('Page 7 of Search package.pdf confirms the deed is present.');
   await page.getByText('Supporting details',{exact:true}).click();
+  await expect(page.getByText('Shared · Before request · PDF text matched · Rechecked')).toBeVisible();
   await docs.locator('summary').click();
   await expect(docs).toContainText('Required types (1) Search Package');
   await expect(docs).toContainText('Analyzed by Gemini (1)');
+  await expect(docs).toContainText('Verification failed (1)');
+  await expect(docs).toContainText('Page 5 · The quote differs from the page text.');
+  await expect(docs).toContainText('Unreadable (1)');
+  await expect(docs).toContainText('Not analyzed (1)');
   await page.keyboard.press('Escape');
   await button('SLA Status').click();
   await button('SearchFix').click();
@@ -291,7 +305,7 @@ test('SearchFix shows the full active queue and keeps first seen IST filters, re
       {orderNumber:'FIRST-SEEN-ONLY'}
     ].map((row,index)=>({...row,firstSeen:firstSeen-(index===1?1:index===3?8:0)*86400000,index,id:String(index),
       runId:'1',ready:true,linked:true,status:'ACCEPTED',categories:['MISSING_DEED','MISSING_DEED']}));
-    const lastCheck={at:firstSeen+60000,total:3,added:0,skipped:3};
+    const lastCheck={at:firstSeen+60000,total:3,added:0,updated:1,skipped:2};
     const data={connected:true,hasKey:true,today:'2026-12-15',trend:[],runs:[],history,lastQueueAt:lastCheck.at,lastCheck};
     window.desktop={onCommand:()=>()=>{},getSettings:async()=>({}),
       onSearchFix:fn=>{
@@ -327,6 +341,7 @@ test('SearchFix shows the full active queue and keeps first seen IST filters, re
   const filter=page.getByLabel('Filter SearchFix orders');
   await expect(filter).toHaveValue('queue');
   await expect(page.getByRole('heading',{name:'Active orders (3)'})).toBeVisible();
+  await expect(page.getByText(/3 found.*1 updated/)).toBeVisible();
   await expect(rows).toHaveCount(3);
   await expect(rows.last()).toContainText('HISTORY-ONLY');
   await expect(rows.last()).toContainText('Active in TitleVision');

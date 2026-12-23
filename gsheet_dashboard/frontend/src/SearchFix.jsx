@@ -175,7 +175,7 @@ function Comments({order,close}) {
 }
 
 function Documents({result}) {
-  const {mode,required,missing,warnings,listed,groups,total}=documentReport(result);
+  const {mode,required,absent,unverified,warnings,listed,groups,total}=documentReport(result);
   const notes={
     unplanned:'Analysis stopped during comment review. No files were analyzed.',
     unverified:'The attachment list could not be verified. No files were analyzed.',
@@ -184,17 +184,22 @@ function Documents({result}) {
   };
   const summary=total ? groups.analyzed.length+' of '+total+(total===1?' source':' sources')+' analyzed' :
     mode==='files'?'No files obtained':mode==='list'?'Attachment list only':'';
-  const headings={analyzed:'Analyzed by Gemini',partial:'Partly analyzed',skipped:'Not analyzed',unknown:'Analysis not recorded'};
+  const headings={analyzed:'Analyzed by Gemini',partial:'Partly analyzed',verification:'Verification failed',
+    unreadable:'Unreadable',unavailable:'Could not retrieve',incomplete:'Analysis incomplete',skipped:'Not analyzed',unknown:'Analysis not recorded'};
+  const uncertain=result.documentCheck?.absentTypes?'Unverified':'Missing or unverified';
   return <details className="sf-documents">
-    <summary>Documents{summary&&' · '+summary}{missing.length>0&&' · '+missing.length+' missing or unverified'}</summary>
+    <summary>Documents{summary&&' · '+summary}{absent.length>0&&' · '+absent.length+' missing'}
+      {unverified.length>0&&' · '+unverified.length+' '+uncertain.toLowerCase()}</summary>
     <div>
       {notes[mode]&&<p>{notes[mode]}</p>}
       {mode==='list'&&<small>{listed.length?'Attachment names checked ('+listed.length+')':'No attachments found.'}</small>}
+      {mode==='files'&&listed.length>0&&<small>Checked by filename only ({listed.length})</small>}
       {listed.map((file,i)=><p key={i}>{file.name}</p>)}
       {mode==='history'&&!total&&<p>No file breakdown was saved for this assessment.</p>}
       {(required.length>0||mode==='files')&&<p><strong>Required types ({required.length})</strong> {required.map(documentName).join(', ')}</p>}
       {mode==='files'&&result.issues?.some(issue=>issue.issueType==='UNCLASSIFIED')&&<small>Counts cover classified claims only.</small>}
-      {missing.length>0&&<p><strong>Missing or unverified ({missing.length})</strong> {missing.map(documentName).join(', ')}</p>}
+      {absent.length>0&&<p><strong>Missing ({absent.length})</strong> {absent.map(documentName).join(', ')}</p>}
+      {unverified.length>0&&<p><strong>{uncertain} ({unverified.length})</strong> {unverified.map(documentName).join(', ')}</p>}
       {mode==='files'&&!total&&<p>{result.documentCheck.emptyManifest?'No files found.':'No relevant files were obtained.'} Gemini analyzed no documents.</p>}
       {warnings.map((warning,i)=><small key={i}>{warning}</small>)}
       {Object.entries(groups).map(([key,files])=>files.length>0&&<div key={key}>
@@ -207,6 +212,15 @@ function Documents({result}) {
   </details>;
 }
 
+function verificationLabel(item) {
+  if(item.verificationMethod==='embedded') return 'PDF text matched';
+  if(item.verificationMethod==='detail') return 'Close-up OCR matched';
+  if(item.verification==='corroborated') return 'Cross-checked with '+item.corroboratedBy;
+  if(item.verification==='matched') return 'OCR matched';
+  if(item.verification==='unverified') return 'Local OCR unverified';
+  return '';
+}
+
 function ClaimDetails({issue,multiple=false,reason}) {
   const hasEvidence=issue.evidence?.length||issue.context?.length||issue.reused;
   const evidence=<>
@@ -215,8 +229,8 @@ function ClaimDetails({issue,multiple=false,reason}) {
           {issue.context.map((row,j)=><blockquote key={j}>{row.text}{row.truncated?'…':''}<small>{row.author} · {row.date} {row.time}</small></blockquote>)}
         </details>}
         {issue.evidence?.map((item,j)=><blockquote key={j}><strong>{item.document}{item.page?' · Page '+item.page:''}</strong>
-          {(item.location||item.verification)&&<small>{[item.location,item.uploaded,item.timing==='after'?'After request':item.timing==='before'?'Before request':'',
-            item.verification==='matched'?'OCR matched':item.verification==='unverified'?'Local OCR unverified':''].filter(Boolean).join(' · ')}</small>}
+          {(item.location||item.verification||item.rechecked)&&<small>{[item.location,item.uploaded,item.timing==='after'?'After request':item.timing==='before'?'Before request':'',
+            verificationLabel(item),item.rechecked?'Rechecked':''].filter(Boolean).join(' · ')}</small>}
           {item.quotedText&&<p>“{item.quotedText}”</p>}<p>{item.finding}</p></blockquote>)}
   </>;
   return <div className="sf-claim-body">
@@ -385,7 +399,7 @@ export default function SearchFix() {
   const current=orders[run?.current];
   // All orders keeps the last completed result on disk. Show live progress
   // in its place while a manual restart or scheduled recheck is active.
-  const live=active ? new Map(orders.filter(row=>row.linked && (run.restart || row.reviewRetryId)).map(row=>[row.id.toLowerCase(),row])) : null;
+  const live=active ? new Map(orders.filter(row=>row.linked && (run.restart || row.reviewRetryId || row.newRequest)).map(row=>[row.id.toLowerCase(),row])) : null;
   const rows=selected || !data.history ? orders : live ?
     data.history.map(row=>(row.linked && live.get(row.id.toLowerCase()))||row) : data.history;
   const restartDisabled=busy || !!data.active || !data.hasKey || !data.connected;
@@ -421,7 +435,7 @@ export default function SearchFix() {
     catch(e){setError(errorMessage(e));}
   }
   return <div className="sf">
-    <div className="sf-line sf-heading"><div><h1>SearchFix</h1><p>Start analysis checks the live queue for new orders and retries active Needs review orders once.</p></div>
+    <div className="sf-line sf-heading"><div><h1>SearchFix</h1><p>Checks new orders and new client requests. Retries active Needs review orders once.</p></div>
       <div className="sf-actions">
         <button className="secondary" disabled={!!data.active||!data.connected} onClick={()=>setShow('key')}><KeyRound size={16}/>{data.hasKey?'Gemini settings':'Add Gemini key'}</button>
         {data.active ? active?<button className="secondary" disabled={busy||data.stopping||run.state==='paused'} onClick={()=>act('pause')}><Pause size={16}/>{data.stopping?'Pausing…':'Pause'}</button>:
@@ -440,7 +454,8 @@ export default function SearchFix() {
         <small>Chrome starts minimized</small>
       </div>
       <div className="sf-actions">
-        {last&&<small title={stamp(last.at)+' IST'}>Last check {stamp(last.at)} IST · {last.total} found · <b>{last.added} new</b></small>}
+        {last&&<small title={stamp(last.at)+' IST'}>Last check {stamp(last.at)} IST · {last.total} found · <b>{last.added} new</b>
+          {!!last.updated && <> · {last.updated} updated</>}</small>}
         {(data.active||watch.nextCheck)&&<small>{data.active?'· In progress':'Next check '+clock(watch.nextCheck)+' IST'}</small>}
       </div>
     </div>

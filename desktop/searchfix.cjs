@@ -105,9 +105,9 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
     const run=db.read('run-'+id);
     if(!run) {summaries.delete(id);return;}
     const {created,state,day:date}=run;
-    const orders=run.orders.map(({id:orderId,record,url,orderNumber,county,state,status,arrivalTime,firstSeen,finished,categories,reason,reviewRetryId,modelStages},index)=>({
+    const orders=run.orders.map(({id:orderId,record,url,orderNumber,county,state,status,arrivalTime,firstSeen,finished,categories,reason,reviewRetryId,newRequest,modelStages},index)=>({
       id:orderId,orderNumber,county,state,status,arrivalTime,firstSeen:firstSeen||run.scan?.at||created,
-      finished,categories,reason,reviewRetryId,modelStages:record?undefined:modelStages,ready:!!record,linked:!!url,runId:id,index
+      finished,categories,reason,reviewRetryId,newRequest,modelStages:record?undefined:modelStages,ready:!!record,linked:!!url,runId:id,index
     }));
     summaries.set(id,{id,created,state,date,orders,restart:run.restart,reviewRetriesIndexed:true});
   }
@@ -164,7 +164,7 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       catalog=null;
     }
     if(catalog) return catalog;
-    const runs=[], rows=new Map(), days=new Map(), reviewRetries=new Map();
+    const runs=[], rows=new Map(), days=new Map(), reviewRetries=new Map(), requestBoundary=new Set();
     for(const run of [...summaries.values()].sort((a,b)=>b.id.localeCompare(a.id))) {
       runs.push({id:run.id,created:run.created,state:run.state,count:run.orders.length,restart:run.restart});
       for(const order of run.orders) {
@@ -172,10 +172,12 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
         const id=identity(order);
         const previous=rows.get(id);
         const checkedAgain=order.ready && (previous?.ready || !!order.reviewRetryId);
-        if(order.reviewRetryId || checkedAgain) {
+        if(!requestBoundary.has(id) && (order.reviewRetryId || checkedAgain)) {
           const retry=reviewRetries.get(id);
           reviewRetries.set(id,{id:retry?.id || order.reviewRetryId,used:retry?.used || checkedAgain});
         }
+        // Older complaints must not use up a new request's one review retry.
+        if(order.ready && order.newRequest) requestBoundary.add(id);
         const best=(!previous || (!previous.ready && order.ready))?order:previous;
         rows.set(id,{...best,firstSeen:Math.min(previous?.firstSeen||Infinity,order.firstSeen)});
       }
@@ -298,7 +300,7 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       if(target.origin!=='https://tv.datatracetitle.com' || target.username || target.password ||
           !/^\/OrderOverview\.aspx$/i.test(target.pathname) || ids.length!==1 || ids[0][1].toLowerCase()!==identity(row))
         throw Error('Cannot verify this saved order link. Check the active queue again.');
-      const {record,finished,categories,reason,reviewRetryId,modelStages,...source}=row;
+      const {record,finished,categories,reason,reviewRetryId,newRequest,replaces,modelStages,...source}=row;
       orders.set(identity(row),{...source,status:'QUEUED',firstSeen:row.firstSeen||run.scan?.at||run.created});
     }
     return [...orders.values()];
@@ -315,6 +317,7 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       const id=identity(row);
       const retry=reviewRetries.get(id);
       return [id,{ready:row.ready,firstSeen:row.firstSeen,status:row.status,
+        record:row.ready?'result-'+row.runId+'-'+row.index:undefined,
         reviewRetryId:retry?.id,reviewRetryUsed:retry?.used}];
     });
     const id=action==='resume'?input.id:String(Math.max(created,Number(runs[0]?.id||0)+1));
@@ -391,6 +394,9 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
           updateMonitor({...presence,lastCheck:message.scan,unread:(monitor.unread||0)+message.scan.added,problem:null});
           catalog=null;
           changed=id;
+        } else if(message?.type==='request' && monitor.lastCheck?.at===message.at) {
+          const delta=message.updated-(monitor.lastCheck.updated||0);
+          if(delta>0) updateMonitor({lastCheck:{...monitor.lastCheck,updated:message.updated},unread:(monitor.unread||0)+delta});
         } else if(message==='orders') changed=id;
         else if(message==='comments') commentIndex=catalog=null;
       } catch {lastError='Could not save the last SearchFix check.';}

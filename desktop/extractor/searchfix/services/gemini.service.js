@@ -151,7 +151,7 @@ export function client({db,budget=db,config,progress,check,now=Date.now,wait=sle
     return result;
   }
   return {
-    generateJSON:(system,prompt,stage)=>generate(stage==='documents'?'Verdict':'Comments',system,prompt),
+    generateJSON:(system,prompt,stage,parts,pages)=>generate(stage==='documents'?'Verdict':'Comments',system,prompt,parts,pages),
     generateContentWithFiles:(system,prompt,parts,pages)=>generate('Evidence',system,prompt,parts,pages)
   };
 }

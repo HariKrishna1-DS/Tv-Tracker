@@ -175,7 +175,8 @@ test('real PDF chunking and comment to evidence to decision preserve page refere
   const comments=[{date:'2026-12-14',time:'08:30',text:'Check the tax amount',author:'Outsource'}];
   const portal={open:async()=>({comments}),unchanged(){},files:[],manifestVerified:true,
     documents:async()=>({uploaded:[{fileName:'tax.pdf',fileType:'TAX',bytes}],failed:[]})};
-  geminiService.generateJSON=async(_,prompt,stage)=>stage==='documents'?{decision:'DISPUTED',supportingIds:['E1'],reason:'Tax matches'}:
+  geminiService.generateJSON=async(_,prompt,stage)=>stage==='documents'?{decision:'DISPUTED',supportingIds:['E1'],reason:'Tax matches',
+    pageChecks:[{id:'E1',page:1,quotedText:'20'}]}:
     {selectedRole:'CLIENT',selectedCommentId:'C1',roleReason:'Client',selectionReason:'Latest',contextCommentIds:[],disposition:'ANALYZE',
       issues:[{issueType:'TAX_DISCREPANCY',claim:comments[0].text,requiredDocuments:['TAX']}]};
   geminiService.generateContentWithFiles=async(_,prompt,parts)=>{
@@ -506,7 +507,8 @@ test('a blocked report skips Gemini for that claim while a separate supported is
     documents:async()=>({uploaded:[{fileName:'tax.pdf',fileType:'TAX',bytes},{fileName:'Typing Assistant text',fileType:'TA',inlineText:'fixture notes'}],
       failed:['Typed Report blocked (HTTP 403)']})};
   geminiService.generateJSON=async(_,prompt,stage)=>{
-    if(stage==='documents'){calls.push('decide');return {decision:'ACCEPTED',supportingIds:['E1'],reason:'Mismatch'};}
+    if(stage==='documents'){calls.push('decide');return {decision:'ACCEPTED',supportingIds:['E1'],reason:'Mismatch',
+      pageChecks:[{id:'E1',page:1,quotedText:'20'}]};}
     calls.push('claim');
     return {selectedRole:'CLIENT',selectedCommentId:'C1',roleReason:'Client',selectionReason:'Latest',contextCommentIds:[],disposition:'ANALYZE',
       issues:[{issueType:'VESTING_DISCREPANCY',claim:'Check vesting',requiredDocuments:['TYPED_REPORT']},
@@ -564,7 +566,8 @@ test('a plat attachment page-count claim uses the map even if the classifier ask
       assert.equal(issueType,'PLAT_MAP_DISCREPANCY');
       assert.deepEqual(requiredDocuments,['MAP','SEARCH_PACKAGE']);
       assert.equal(evidence[0].sourcePageCount,1);
-      return {decision:'ACCEPTED',supportingIds:['E1','E2'],reason:'The attached PDF has one page labeled sheet 1 of 2.'};
+      return {decision:'ACCEPTED',supportingIds:['E1','E2'],reason:'The attached PDF has one page labeled sheet 1 of 2.',
+        pageChecks:[{id:'E1',page:1,quotedText:'SHEET 1 OF 2'},{id:'E2',page:1,quotedText:'Plat Book 5'}]};
     }
     return {selectedRole:'CLIENT',selectedCommentId:'C1',roleReason:'Client',selectionReason:'Latest',
       contextCommentIds:[],disposition:'ANALYZE',issues:[mapIssue,reportIssue]};
@@ -734,6 +737,112 @@ test('a fresh active scan deduplicates within the queue, counts only new arrival
   assert.equal(app.handle('state',{id:active}).current.restart,'active');
   geminiBudget(folder,input.secret,'synthetic-key-for-order-restart').write('usage',{...usage(),rpd:80});
   assert.throws(()=>app.handle('restart',{scope:'active'}),/daily/i);
+});
+
+test('only a fresh client request reopens an assessed order, even with duplicated workflow comments',async()=>{
+  const {threadHead,nextClientRequest}=await import('../extractor/searchfix/services/commentSelection.service.js');
+  const client={author:'RVSI-Outsource: Sample_FAI',text:'(WFID:123) Check the deed.',date:'2026-12-21',time:'10:20'};
+  const other={...client,text:'Check the missing PACER attachment.'};
+  const latest={...other,time:'11:00'};
+  const internal={...latest,time:'11:01',author:'Person_ADSSearchType',text:'Checked the sources.'};
+  const base=threadHead([client]);
+  const check=(comments,extra={})=>nextClientRequest({comments,...extra},base);
+  for(const rows of [[client],[internal,latest,client],[{...client,time:'11:00',text:'(WFID:456) Check the deed.'}],
+    [{...latest,text:'Thanks!'},client],[{...latest,author:'OWLServiceUser'},client],
+    [{...latest,text:'SUSPEND: Product - TV Auto Suspend'},client],[{...other,time:'09:00'}],[other]])
+    assert.equal(check(rows),null);
+  assert.equal(check([latest,client],{commentsIncomplete:true}),null);
+  assert.equal(check([latest,client],{commentsVisible:false}),null);
+  assert.ok(check([other,client]));
+  assert.equal(nextClientRequest({comments:[client,other]},threadHead([other,client])),null);
+  assert.ok(check([latest,client]));
+});
+
+test('a new client request survives a quota hold, refreshes a saved result and has its own bounded retry',async t=>{
+  const {planCheck,queueChangedRequest,processQueue}=await import('../extractor/searchfix/worker.js');
+  const {geminiService}=await import('../extractor/searchfix/services/gemini.service.js');
+  const savedModel=geminiService.generateJSON;
+  t.after(()=>{geminiService.generateJSON=savedModel;});
+  let now=Date.parse('2026-12-14T04:30Z'),job,input;
+  const options={folder:workspace(t),clock:()=>now,settings:()=>({username:'tester',password:'mock',browserPath:process.execPath}),
+    safeStorage:{isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
+    workerRoot:path.resolve(__dirname,'../extractor/searchfix'),
+    after(){return {};},cancel(){},launch(){job=new EventEmitter();job.send=data=>{input=data;};return job;}};
+  let app=createSearchFix(options);
+  t.after(()=>app.stop());
+  app.handle('save',{key:'synthetic-key-for-new-client-request'});
+  const task={id:'abc',orderNumber:'SAMPLE',url:'https://example.invalid/sample'};
+  const scan=()=>{
+    now+=60000;
+    app.handle('start');
+    const db=store(input.folder,input.secret);
+    const run=db.read('run-'+input.id);
+    const {orders,scan,activeIds}=planCheck([task],input.known,true,now,false,run.id);
+    Object.assign(run,{orders,scanned:true,scan});
+    db.write('run-'+run.id,run);
+    job.emit('message',{type:'scan',scan,activeIds});
+    return {run,db,previous:new Map(input.known).get('abc')};
+  };
+  const finish=({run,db})=>{
+    db.write('run-'+run.id,{...run,state:'complete'});
+    job.emit('close',0);
+  };
+  const old={author:'Staff_ADSSearchType',date:'2026-12-14',time:'09:00',text:'Completed.'};
+  const followup={author:'Client',date:old.date,time:'10:00',text:'Missing PACER attachment'};
+  const snapshot={comments:[followup,old],commentsVisible:true};
+  const initial=scan();
+  const row=initial.run.orders[0];
+  const record='result-'+initial.run.id+'-0';
+  // Legacy results have no stored thread fingerprint.
+  Object.assign(row,{status:'IGNORED',record});
+  initial.db.write(record,{status:'IGNORED',commentAnalysis:{selectedComment:old}});
+  finish(initial);
+  const changed=scan();
+  const {run,db,previous}=changed;
+  assert.equal(run.orders.length,0);
+  assert.equal(previous.record,record);
+  const queue=can=>queueChangedRequest(run,task,snapshot,previous,db,can);
+  assert.equal(queue(false),false);
+  assert.equal(run.scan.pending,1);
+  assert.equal(queue(true),true);
+  assert.equal(queue(true),false);
+  assert.equal(run.orders.length,1);
+  assert.equal(run.scan.added,0);
+  assert.equal(run.scan.updated,1);
+  assert.equal(run.orders[0].firstSeen,row.firstSeen);
+  job.emit('message',{type:'request',at:run.scan.at,updated:run.scan.updated});
+  let calls=0;
+  geminiService.generateJSON=async()=>{
+    calls++;
+    return {selectedRole:'INTERNAL',selectedCommentId:'C2',selectionReason:'Employee',roleReason:'Internal',contextCommentIds:[]};
+  };
+  const portal={open:async()=>snapshot,unchanged(){},cleanup(){},files:[],manifestVerified:true};
+  await processQueue({run,db,portal,config:{},check(){},progress(){},save(){}});
+  assert.equal(calls,2);
+  assert.equal(run.orders[0].status,'REVIEW_REQUIRED');
+  assert.match(run.orders[0].reason,/new client request/);
+  finish(changed);
+  app.stop();
+  app=createSearchFix(options);
+  const restored=app.handle('state');
+  assert.equal(restored.lastCheck.updated,1);
+  assert.equal(restored.history.length,1);
+  assert.equal(restored.history[0].firstSeen,row.firstSeen);
+  assert.equal(app.handle('state',{id:initial.run.id}).current.orders[0].status,'IGNORED');
+  const retry=scan();
+  assert.ok(retry.run.orders[0].reviewRetryId);
+  assert.equal(queueChangedRequest(retry.run,task,snapshot,retry.previous,retry.db),false);
+  geminiService.generateJSON=async()=>({selectedRole:'CLIENT',selectedCommentId:'C1',selectionReason:'New request',roleReason:'Client',
+    contextCommentIds:[],disposition:'DISPUTED',issues:[{issueType:'MISSING_DOCUMENT',claim:followup.text,
+      targetAttachmentNames:['PACER.pdf'],decision:'DISPUTED',reason:'Listed.'}]});
+  portal.files=[{name:'PACER.pdf'}];
+  await processQueue({...retry,portal,config:{},check(){},progress(){},save(){}});
+  assert.equal(retry.run.orders[0].status,'DISPUTED');
+  finish(retry);
+  const repeat=scan();
+  assert.equal(repeat.run.orders.length,0);
+  assert.equal(queueChangedRequest(repeat.run,task,snapshot,repeat.previous,repeat.db),false);
+  finish(repeat);
 });
 
 test('Start analysis and the timer refresh presence and share a single Needs review retry across interruptions',async t=>{

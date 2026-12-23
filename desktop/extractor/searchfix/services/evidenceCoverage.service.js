@@ -7,8 +7,12 @@ export function describeDocumentTypes(types) {
 export const isBundle=file=>['SEARCH_PACKAGE','PROPERTY_REPORT'].includes(file.fileType);
 export function relevantEvidenceFiles(issue,files){
  const needBundle=issue.requiredDocuments.some(type=>!separate.has(type) && !files.some(file=>file.fileType===type));
- return files.filter(file=>issue.requiredDocuments.includes(file.fileType) || issue.supportingDocuments?.includes(file.fileType) ||
-  (isBundle(file) && needBundle));
+ return files.filter(file=>{
+  if(file.fileType==='RECORDED_DOCUMENT') return issue.supportingDocuments?.includes(file.fileType) &&
+   [/\bprobates?\b/i,/\baffidavits?\b/i].some(pattern=>pattern.test(file.fileName.replace(/[_-]/g,' ')) && pattern.test(issue.claim));
+  return issue.requiredDocuments.includes(file.fileType) || issue.supportingDocuments?.includes(file.fileType) ||
+   (isBundle(file) && needBundle);
+ });
 }
 export function missingEvidenceTypes(required,files,evidence,issue={}){
  const isVmClaim = required.includes('VENDOR_MANAGEMENT') && (

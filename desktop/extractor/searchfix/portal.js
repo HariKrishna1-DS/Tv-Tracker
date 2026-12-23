@@ -526,9 +526,11 @@ export class Portal {
     const readFile=async (file,alternateCopy=false)=>{
       this.check();
       this.progress('Reading '+file.name);
+      let retrieved=false;
       try {
         const source={fileName:file.name,fileType:file.type,bytes:await this.attachment(file),
           location:file.location,timestamp:file.timestamp};
+        retrieved=true;
         if(source.fileType==='TYPED_REPORT') await verifyReport(source);
         else source.format=attachmentFormat(source);
         uploaded.push(source);
@@ -538,7 +540,8 @@ export class Portal {
         for(const alternate of file.alternates||[]) {
           if(await readFile(alternate,true)) return true;
         }
-        if(!alternateCopy) failures.push({name:file.name,type:file.type,timestamp:file.timestamp});
+        if(!alternateCopy) failures.push({name:file.name,type:file.type,timestamp:file.timestamp,
+          failureKind:retrieved?'unreadable':'unavailable'});
         return false;
       }
     };

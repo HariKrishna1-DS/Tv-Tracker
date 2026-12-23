@@ -287,7 +287,7 @@ test('Flash-Lite returns the evidence reason and original PDF page for Accepted 
     portal.open=async()=>({comments:[{date:'2026-12-14',time:'09:00',author:'Client',text:claim}]});
     const reason='Page 61 of tax.pdf shows tax due of 20. '+(expected==='ACCEPTED'?
       'The typed amount of 30 needs correction.':'The documented amount matches the report.');
-    const h=await harness(t,({model,body,method})=>{
+    const h=await harness(t,async ({model,body,method})=>{
       const parts=body.contents[0].parts;
       const isVerdict=parts[0].text.startsWith('{"issueType":');
       if(!isVerdict && parts.length===1) {
@@ -299,21 +299,28 @@ test('Flash-Lite returns the evidence reason and original PDF page for Accepted 
       if(method==='countTokens') return Response.json({totalTokens:1000});
       if(isVerdict) {
         const {evidence}=JSON.parse(parts[0].text);
-        assert.equal(evidence[1].page,61);
-        assert.equal(evidence[1].quotedText,baseline.quotedText);
-        return answer({decision:expected,reason,supportingIds:['E2']});
+        const citation=evidence.find(e=>e.page===61);
+        assert.equal(citation.quotedText,baseline.quotedText);
+        assert.match(parts[1].text,/"originalPages":\[61\]/);
+        const pages=await PDFDocument.load(Buffer.from(parts[2].inlineData.data,'base64'));
+        assert.equal(pages.getPageCount(),1);
+        return answer({decision:expected,reason,supportingIds:[citation.id],
+          pageChecks:[{id:citation.id,page:61,quotedText:baseline.quotedText}]});
       }
-      const end=parts[1].text.includes('original page 61');
-      return answer({evidence:[{document:'tax.pdf',page:end?1:null,quotedText:end?'Tax due: 20':'',
+      const start=Number(parts[1].text.match(/beginning at original page (\d+)/)[1]);
+      const count=Number(parts[1].text.match(/batch contains (\d+)/)[1]);
+      const end=start+count-1===61;
+      return answer({evidence:[{document:'tax.pdf',page:end?61-start+1:null,quotedText:end?'Tax due: 20':'',
         finding:end?'Tax due is 20':'No relevant facts',evidenceStatus:end?'CITED':'NO_MATCH'}]});
     });
     configureGemini(h.options());
     const result=await analyze(portal,{},()=>{},()=>{});
     assert.equal(result.status,expected,result.reason);
     assert.equal(result.reason,reason);
-    const {document,page,quotedText}=result.issues[0].evidence[1];
+    const {document,page,quotedText}=result.issues[0].evidence.find(e=>e.page===61);
     assert.deepEqual({document,page,quotedText},baseline);
-    assert.deepEqual(h.stages.map(s=>s.model),[lite,lite,lite,lite]);
+    assert.deepEqual(h.stages.map(s=>s.model),[lite,lite,lite,lite,lite,lite]);
+    assert.deepEqual(h.stages.map(s=>s.stage),['Comments','Evidence','Evidence','Evidence','Evidence','Verdict']);
     assert.deepEqual(bytes,copy);
   }
 });

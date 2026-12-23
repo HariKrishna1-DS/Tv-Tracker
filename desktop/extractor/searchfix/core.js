@@ -88,6 +88,9 @@ export function validateOrder(order) {
 // Retain independent versions. The newest file may be a correction.
 export function selectEvidenceAttachments(attachments, required, issues = []) {
   const files = [...new Map(attachments.map(file => [file.url, { ...file, type: guessDocumentType(file.name) }])).values()];
+  // Stable tie-breakers for duplicate versions and portal rows that move.
+  files.sort((a,b)=>a.name.localeCompare(b.name,'en') ||
+    String(a.location||'').localeCompare(String(b.location||''),'en') || String(a.url).localeCompare(String(b.url),'en'));
   const preferred = files.filter(file => {
     if(!/\.docx?$/i.test(file.name)) return true;
     const pdf=files.find(other=>/\.pdf$/i.test(other.name) && other.timestamp && other.timestamp===file.timestamp &&
@@ -99,6 +102,14 @@ export function selectEvidenceAttachments(attachments, required, issues = []) {
   const deedIssues = new Set(['MISSING_DEED', 'DEED_DISCREPANCY', 'VESTING_DISCREPANCY', 'CHAIN_BREAK', 'LENDER_NAME_DISCREPANCY']);
   const needsDeed = issues.some(issue => deedIssues.has(issue.issueType) || /\bdeed\b/i.test(issue.claim || issue.clientClaim || ''));
   const deeds = needsDeed ? preferred.filter(file => !file.type && /\bdeed\b/i.test(file.name.replace(/[_-]/g, ' ')) && !/\b(?:trust|mortgage)\b/i.test(file.name)) : [];
+  // A separate affidavit/probate can corroborate the package, but it is not
+  // itself a search package. Restrict collection to the requested record types.
+  const records=required.includes('RECORDED_DOCUMENT')?preferred.filter(file=>{
+    if(file.type || deeds.includes(file) || !/\.(?:pdf|docx?)$/i.test(file.name)) return false;
+    const name=file.name.replace(/[_-]/g,' ');
+    return [/\bprobates?\b/i,/\baffidavits?\b/i].some(pattern=>
+      pattern.test(name) && issues.some(issue=>pattern.test(issue.claim)));
+  }):[];
 
   // Sort matching candidates by recency descending
   const candidateFiles = preferred.filter(file => file.type !== 'TA' && !file.isTxt && required.includes(file.type) &&
@@ -119,8 +130,9 @@ export function selectEvidenceAttachments(attachments, required, issues = []) {
   }
 
   selected.unshift(...deeds.map(file => ({ ...file, type: 'SEARCH_PACKAGE' })));
+  selected.push(...records.map(file=>({...file,type:'RECORDED_DOCUMENT'})));
 
-  const needsBundle = required.some(type => !['TA', 'TYPED_REPORT'].includes(type) && !selected.some(file => file.type === type));
+  const needsBundle = required.some(type => !['TA', 'TYPED_REPORT','RECORDED_DOCUMENT'].includes(type) && !selected.some(file => file.type === type));
   if (needsBundle) {
     const packages = preferred.filter(file => file.type === 'SEARCH_PACKAGE');
     const bundles = packages.length ? packages : preferred.filter(file => file.type === 'PROPERTY_REPORT');

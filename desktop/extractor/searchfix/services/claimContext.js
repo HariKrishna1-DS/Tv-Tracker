@@ -31,6 +31,15 @@ export function claimContext(issue,analysis,comments) {
   return ranked.sort((a,b)=>b.score-a.score).slice(0,6).map(item=>item.entry);
 }
 
+// A standalone checklist question sometimes follows an instrument request
+// without a new heading or even a full stop. Require both explicit intents.
+export function separateChecklist(text) {
+  const start=text.search(/\b(?:for|as per|per|regarding)\s+(?:the\s+)?(?:no\s+(?:open\s+)?mortgage\s+)?check\s*list\b(?=[\s,:.-]*(?:the\s+)?(?:thr\b|transaction history\b))/i);
+  if(start<1 || !/\b(?:instruments?|recording references?|recorded documents?)\b/i.test(text.slice(0,start)) ||
+      !/\b(?:not (?:available|attached|provided)|unavailable|missing|absent)\b/i.test(text.slice(start))) return [text];
+  return [text.slice(0,start).trim(),text.slice(start).trim()];
+}
+
 // Use explicit boundaries only. A decimal acreage or instrument number
 // inside a sentence must not turn into a separate client request.
 export function requestParts(text) {
@@ -39,14 +48,19 @@ export function requestParts(text) {
     if(Number(match[1])===starts.length+1) starts.push(match.index+match[0].indexOf(match[1]));
   }
   if(starts.length<2) {
-    return [...text.matchAll(/(?:^|[.)!?\n]\s*)(vesting|legal description|chain of title|missing documents?|parcel id|tax(?:es)?|probate|liens?|mortgages?)\s*:/gi)]
+    const sections=[...text.matchAll(/(?:^|[.)!?\n]\s*)(vesting|legal description|chain of title|missing documents?|parcel id|tax(?:es)?|probate|liens?|mortgages?|(?:no (?:open )?mortgage )?checklist|thr|transaction history report)\s*:/gi)]
       .map((match,i,all)=>text.slice(match.index+match[0].indexOf(match[1]),all[i+1]?.index).trim());
+    if(sections.length) return sections.flatMap(separateChecklist);
+    const pair=separateChecklist(text);
+    return pair.length>1?pair:[];
   }
-  return starts.map((start,i)=>text.slice(start,starts[i+1]).trim());
+  return starts.map((start,i)=>text.slice(start,starts[i+1]).trim()).flatMap(separateChecklist);
 }
 
 export function missingParts(text,parsed) {
   if(parsed?.selectedRole!=='CLIENT' || !['ANALYZE','ACCEPTED','DISPUTED'].includes(parsed.disposition)) return false;
-  const count=requestParts(text).length;
-  return count>1 && count>(parsed.issues?.length||0);
+  const parts=requestParts(text);
+  if(parts.length<2) return false;
+  if(!Array.isArray(parsed.issues) || parts.length>parsed.issues.length) return true;
+  return parsed.issues.some(i=>typeof i?.claim==='string' && separateChecklist(i.claim).length>1);
 }

@@ -1,6 +1,7 @@
 import { DOCUMENT_TYPES, getRequiredDocumentTypes } from "../config/documentMappings.js";
 import {guessDocumentType,parseRecencyScore} from '../core.js';
 export {guessDocumentType,parseRecencyScore};
+const checklistMentioned=claim=>/\bcheck\s*list\b/i.test(claim);
 
 // A claim about the pages of the plat attachment can be checked independently.
 // Claims comparing the plat with the completed report still need that report.
@@ -85,7 +86,41 @@ export class DocumentSelectionService {
             const vendor=/\b(?:vm|vendor management|vendor instructions?)\b/i.test(claim) ||
                 issue.issueType==='VENDOR_REQUIREMENT_DISCREPANCY';
             if(vendor) requiredDocs.push('VENDOR_MANAGEMENT');
-            const checklist=/\bcheck\s*list\b/i.test(claim) || issue.issueType==='CHECKLIST_DISCREPANCY';
+            // Anchor parcel comparisons to the actual sources named in the
+            // request. The classifier can suggest extra sources between runs.
+            const writtenParcel=['LEGAL_DESCRIPTION_MISMATCH','PARCEL_MISMATCH','PROPERTY_IDENTIFICATION'].includes(issue.issueType);
+            const taxSheet=/\btax\s*(?:sheet|snapshot|roll|record|bill)s?\b/i.test(claim);
+            const instruments=issue.issueType==='MISSING_DOCUMENT' && taxSheet &&
+                /\b(?:instruments?|recorded documents?|recording references?)\b/i.test(claim);
+            const recordedChain=issue.issueType==='CHAIN_BREAK' && /\b(?:probates?|affidavits?|recorded deeds?)\b/i.test(claim);
+            if(/\b(?:probates?|affidavits?)\b/i.test(claim)) optional.add('RECORDED_DOCUMENT');
+            const vesting=issue.issueType==='VESTING_DISCREPANCY' && taxSheet;
+            if(!vendor && (writtenParcel || instruments || recordedChain || vesting)) {
+                if(taxSheet) requiredDocs.push('TAX');
+                if(/\b(?:PA snapshot|property assessment|property appraiser)\b/i.test(claim) ||
+                    (taxSheet && /\bPA\b/.test(claim))) requiredDocs.push('PA');
+                if(instruments || recordedChain || /\b(?:deeds?|recorded documents?|search package)\b/i.test(claim))
+                    requiredDocs.push('SEARCH_PACKAGE');
+                if(writtenParcel && /\b(?:recorded legal description|legal description (?:file|attachment))\b/i.test(claim))
+                    requiredDocs.push('LEGAL_DESCRIPTION');
+                if(instruments || recordedChain) {
+                    if(/\b(?:index|indexes|indices)\b/i.test(claim)) requiredDocs.push('INDEX');
+                    else {
+                        support('INDEX');
+                        optional.add('INDEX');
+                    }
+                }
+                if(instruments && !/\b(?:thr|transaction history)\b/i.test(claim)) {
+                    support('THR');
+                    if(!checklistMentioned(claim)) support('CHECKLIST');
+                }
+                if((instruments || recordedChain) &&
+                    !/\b(?:reported|report|typed|typing|draft|ta|deliverable|omitted|our work)\b/i.test(claim)) {
+                    support('TYPED_REPORT');
+                    support('TA');
+                }
+            }
+            const checklist=checklistMentioned(claim) || issue.issueType==='CHECKLIST_DISCREPANCY';
             if(checklist) requiredDocs.push('CHECKLIST');
             if(issue.issueType==='NAME_SEARCH_MISSING' && /\b(?:names searched|name list)\b/i.test(claim) &&
                 /\b(?:typing assistant|ta|typed report)\b/i.test(claim) && !/\b(?:index|indexes|indices)\b/i.test(claim))
@@ -99,16 +134,18 @@ export class DocumentSelectionService {
             if(!vendor && requiredDocs.includes('SEARCH_PACKAGE')) {
                 if(['CHAIN_BREAK','ASSIGNMENT_CHAIN_DISCREPANCY','VESTING_DISCREPANCY','DEED_DISCREPANCY'].includes(issue.issueType)
                     && !/\b(?:thr|transaction history)\b/i.test(claim)) support('THR');
-                if(['LEGAL_DESCRIPTION_MISMATCH','PARCEL_MISMATCH','PROPERTY_IDENTIFICATION'].includes(issue.issueType) &&
+                if(writtenParcel &&
                     /\b(?:acreage|acres?|parcel|apn|section|tax id)\b/i.test(claim) && !/\b(?:map|plat|survey|boundary|boundaries)\b/i.test(claim)) {
                     support('MAP');
-                    if(!/\b(?:legal description (?:file|attachment)|standalone legal)\b/i.test(claim) &&
+                    optional.add('MAP');
+                    if(!/\b(?:recorded legal description|legal description (?:file|attachment)|standalone legal)\b/i.test(claim) &&
                         (requiredDocs.includes('PA') || requiredDocs.includes('TAX'))) support('LEGAL_DESCRIPTION');
                 }
             }
             const hasChecklist=availableAttachments.some(f=>guessDocumentType(f.name||f.fileName)==='CHECKLIST');
+            if(checklist && /\b(?:thr|transaction history)\b/i.test(claim)) requiredDocs.push('THR');
             const conditionalTHR=requiredDocs.includes('THR') && hasChecklist &&
-                /\b(?:not attached|missing|unavailable|not available|not provided|no open mortgage)\b/i.test(claim) &&
+                /\b(?:not attached|not provided|not uploaded|not in attachments|(?:missed|failed) to attach|missing|unavailable|not available|no open mortgage)\b/i.test(claim) &&
                 /\b(?:thr|transaction history)\b/i.test(claim) &&
                 !availableAttachments.some(f=>guessDocumentType(f.name||f.fileName)==='THR');
             if(conditionalTHR) {

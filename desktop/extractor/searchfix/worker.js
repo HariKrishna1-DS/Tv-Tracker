@@ -6,6 +6,7 @@ import {launchSearchFixBrowser} from './browser.js';
 import {analyze} from './analysis.js';
 import {configureGemini,pause} from './services/gemini.service.js';
 import storage from './storage.cjs';
+import {threadHead,nextClientRequest} from './services/commentSelection.service.js';
 
 const require=createRequire(import.meta.url);
 let stopping=false, provideKey, releaseAction;
@@ -74,6 +75,35 @@ export function saveOrderComments(db,index,task,snapshot) {
   return true;
 }
 
+// Compare with the last *assessment*, not the last scan. A failed request,
+// a quota hold or a restart must not consume the new comment.
+export function queueChangedRequest(run,task,snapshot,previous,db,canAnalyze=true) {
+  if(!previous?.ready || !previous.record || !task.url || run.restart || run.recheck ||
+    !threadHead(snapshot?.comments)?.client || snapshot.commentsIncomplete) return false;
+  const saved=db.read(previous.record);
+  if(!saved) return false;
+  const baseline=saved.threadHead || threadHead([saved.commentAnalysis?.selectedComment].filter(Boolean));
+  if(!nextClientRequest(snapshot,baseline)) return false;
+  if(!canAnalyze) {
+    run.scan.pending++;
+    return false;
+  }
+  const id=storage.identity(task);
+  const existing=run.orders.find(row=>storage.identity(row)===id);
+  if(existing && (!existing.reviewRetryId || existing.status!=='QUEUED')) return false;
+  const row=existing || {...task,firstSeen:previous.firstSeen,status:'QUEUED'};
+  delete row.reviewRetryId;
+  row.newRequest=true;
+  row.replaces=previous.record;
+  if(!existing) {
+    const retry=run.orders.findIndex(order=>order.reviewRetryId);
+    run.orders.splice(retry<0?run.orders.length:retry,0,row);
+    run.scan.skipped=Math.max(0,run.scan.skipped-1);
+  }
+  run.scan.updated=(run.scan.updated||0)+1;
+  return true;
+}
+
 const notify=(event)=>{if (process.connected) process.send(event);};
 function check() {
   if (stopping || !process.connected) throw pause('Paused. Resume to continue unfinished orders.');
@@ -88,7 +118,7 @@ export async function processQueue({run,portal,config,db,check,progress,save,ana
     task.modelStages=[];
     config.restartId=task.reviewRetryId || (run.restart ? run.id : undefined);
     config.reviewRetry=!!task.reviewRetryId;
-    progress((task.reviewRetryId?'Rechecking Needs review order ':'Opening order ')+(index+1)+' of '+run.orders.length);
+    progress((task.newRequest?'Checking new client request ':task.reviewRetryId?'Rechecking Needs review order ':'Opening order ')+(index+1)+' of '+run.orders.length);
     let result;
     try {
       result = task.url ? await analyzeOrder(portal,task,progress,check,db) :
@@ -144,7 +174,7 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
       // Start analysis and the timer share one retry allowance per order.
       const plan=planCheck(tasks,known,canAnalyze,Date.now(),run.restart==='active',run.id);
       run.orders=plan.orders;
-      run.commentsPending=plan.commentOrders.map(({id,orderNumber,url})=>({id,orderNumber,url})).reverse();
+      run.commentsPending=plan.commentOrders.reverse();
       run.scanned=true;
       run.scan=plan.scan;
       run.day=storage.day(plan.scan.at);
@@ -162,6 +192,7 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
       run.commentsPending=run.orders.filter(task=>task.url && task.status==='QUEUED').reverse();
     // Capture the queue's comments before asking for a Gemini key, including
     // active orders whose existing assessment will be skipped.
+    const prior=new Map(run.restart ? [] : known);
     while(run.commentsPending?.length) {
       check();
       const task=run.commentsPending.at(-1);
@@ -173,15 +204,17 @@ async function start({folder,secret,config,settings,refreshPath,id,known,canAnal
         if(page.isClosed()) throw pause('The browser was closed. Resume to read the remaining order comments.');
       }
       captureComments(task,snapshot || {commentsIncomplete:true});
+      const added=queueChangedRequest(run,task,snapshot,prior.get(storage.identity(task)),db,canAnalyze);
       run.commentsPending.pop();
-      save('updated');
+      save(added?'orders':'updated');
+      if(added) notify({type:'request',at:run.scan.at,updated:run.scan.updated});
     }
     delete run.commentsPending;
     // A manual restart owns its queue. Resume only unfinished rows in that run.
-    const prior=new Map(run.restart ? [] : known);
     for (const task of run.orders) {
       const previous=prior.get(storage.identity(task));
-      if(task.status==='QUEUED' && previous?.ready && !(task.reviewRetryId && canRetryReview(previous))) {
+      const currentRequest=task.newRequest && task.replaces===previous?.record;
+      if(task.status==='QUEUED' && previous?.ready && !currentRequest && !(task.reviewRetryId && canRetryReview(previous))) {
         task.status='SKIPPED';
         task.reason='Already analyzed. See All orders for the saved result.';
       }

@@ -26,10 +26,13 @@ Return concrete nextSteps for the human reviewer. If Accepted, identify the spec
 ${DOCUMENT_KNOWLEDGE}
 Also return commentSuggestion for the human's spreadsheet. Never include the words accept, accepted, dispute or disputed in this suggestion. For DISPUTED, write a concise factual explanation of why the existing work is correct, citing the relevant document/reference without inventing facts. For ACCEPTED, write a completion-note DRAFT describing only the specific correction needed as completed; the UI will explicitly require the human to complete and verify that correction before using this draft. This draft is not evidence that work has already happened and must not affect the decision or reason. For REVIEW_REQUIRED use an empty string.
 For ACCEPTED or DISPUTED return supportingIds referencing the supplied id of each decisive CITED finding. Cover every required source with exact quotes. Do not cite NO_MATCH or use missing, conflicting or unreadable evidence to decide. Return REVIEW_REQUIRED with an empty list if the claim cannot be established.
-Return raw JSON: {"decision":"ACCEPTED or DISPUTED or REVIEW_REQUIRED","supportingIds":["E1"],"reason":"Clear evidence-based explanation","nextSteps":["Specific recommended action"],"commentSuggestion":"Spreadsheet comment draft"}.`;
+For PDF evidence, visually check the attached original pages. The originalPages array maps local pages 1 onward to the original numbering. Match the claim, source version, parcel and document type. Check visible text against the exact quote, including characters, punctuation and units. Do not trust a text layer over conflicting visible content. A subset is never evidence of absence. Only use a PDF finding if its ID is in previouslyChecked or you can confirm the exact quote on the attached page and the fact it actually establishes. Return a pageChecks entry for each such cited PDF finding on attached pages, copying the visible quoted text and ORIGINAL page. For text-only claims pageChecks is empty. Verify every independent part of the claim, including all named instruments, without assuming one proves another.
+Return raw JSON: {"decision":"ACCEPTED or DISPUTED or REVIEW_REQUIRED","supportingIds":["E1"],"pageChecks":[{"id":"E1","page":1,"quotedText":"exact quote"}],"reason":"Clear evidence-based explanation","nextSteps":["Specific recommended action"],"commentSuggestion":"Spreadsheet comment draft"}.`;
 }
-export function getDecisionUserPrompt(issueType,clientClaim,requiredDocuments,evidenceList,issue={}) {
+export function getDecisionUserPrompt(issueType,clientClaim,requiredDocuments,evidenceList,issue={},pages={}) {
  return JSON.stringify({issueType,clientClaim,requiredDocuments,context:issue.context,attachments:issue.attachments,
-  supportingOnly:issue.supportingDocuments,manifestVerified:issue.manifestVerified,
+  attachmentScope:issue.attachmentScope,
+  supportingOnly:issue.supportingDocuments,manifestVerified:issue.manifestVerified,orderState:issue.orderState,
+  previouslyChecked:pages.verified,attachedPageIds:pages.refs?.map(r=>r.id),
   evidence:evidenceList.map((item,i)=>({...item,id:'E'+(i+1)}))});
 }

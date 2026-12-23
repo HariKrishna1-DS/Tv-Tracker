@@ -3,6 +3,7 @@ import {describeDocumentTypes,missingEvidenceTypes} from './evidenceCoverage.ser
 import { getDecisionSystemPrompt, getDecisionUserPrompt } from "../prompts/decision.prompt.js";
 
 import {checkVerdict,conflictingCopies} from './verdictChecks.js';
+import {verdictPages,checkedIds} from './verdictPages.js';
 
 const sourceNames=items=>new Intl.ListFormat('en').format([...new Set(items.map(item=>item.document).filter(Boolean))]);
 
@@ -14,7 +15,7 @@ export class DecisionEngine {
      * @param {Array<object>} evidence List of extracted evidence items
      * @returns {Promise<{decision: "ACCEPTED" | "DISPUTED" | "REVIEW_REQUIRED", reason: string}>} Issue decision
      */
-    async evaluateIssueDecision(issue, evidence = []) {
+    async evaluateIssueDecision(issue, evidence = [], files = [], check = ()=>{}) {
         // Rule: If no evidence is available (e.g. required documents were not supplied), return REVIEW_REQUIRED
         if (!Array.isArray(evidence) || evidence.length === 0) {
             return {
@@ -54,8 +55,10 @@ export class DecisionEngine {
             const sources=missing.length?describeDocumentTypes(missing):sourceNames(evidence);
             return review('No verifiable quotation was found for '+(sources||'the required evidence')+'.');
         }
+        const pages=await verdictPages(issue,citations,files,check);
+        if(pages.error) return review('Could not reopen the original pages of '+pages.error+' for verification.');
         const systemPrompt = getDecisionSystemPrompt();
-        const userPrompt = getDecisionUserPrompt(issue.issueType, issue.claim, issue.requiredDocuments, evidence,issue);
+        const userPrompt = getDecisionUserPrompt(issue.issueType, issue.claim, issue.requiredDocuments, evidence,issue,pages);
 
         let problem='';
         for(let attempt=0;attempt<2;attempt++) {
@@ -63,7 +66,7 @@ export class DecisionEngine {
             try {
                 const prompt=problem?JSON.stringify({...JSON.parse(userPrompt),verification:
                     'Recheck the original evidence once. '+problem+' Use only supplied IDs. If unresolved, return REVIEW_REQUIRED.'}):userPrompt;
-                const raw=await geminiService.generateJSON(systemPrompt,prompt,'documents');
+                const raw=await geminiService.generateJSON(systemPrompt,prompt,'documents',pages.parts,pages.pages);
                 parsed=typeof raw==='string'?JSON.parse(raw):raw;
             } catch(error) {
                 if(error.pause || (!error.incomplete && !(error instanceof SyntaxError))) throw error;
@@ -85,6 +88,13 @@ export class DecisionEngine {
                     continue;
                 }
                 const used=ids.map(id=>citations.get(id));
+                const confirmed=checkedIds(parsed,pages.refs);
+                const unchecked=ids.find(id=>citations.get(id).page && !confirmed.has(id) && !pages.verified.includes(id));
+                if(unchecked) {
+                    const row=citations.get(unchecked);
+                    problem='Check the quotation on page '+row.page+' of '+row.document+'.';
+                    continue;
+                }
                 const unsupported=uncited(used);
                 problem=unsupported.length?'The verdict did not cite verified evidence for '+describeDocumentTypes(unsupported)+'.':
                     checkVerdict(issue,cited,used,decision,reason);

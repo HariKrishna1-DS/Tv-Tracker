@@ -25,25 +25,36 @@ export function documentReport(result) {
     if(!rows.has(item.document)) rows.set(item.document,[]);
     rows.get(item.document).push(item);
   }
-  const groups={analyzed:[],partial:[],skipped:[],unknown:[]};
+  const groups={analyzed:[],partial:[],verification:[],unreadable:[],unavailable:[],incomplete:[],skipped:[],unknown:[]};
   for(const file of sources) {
     if(file.unavailable) {
-      groups.skipped.push({...file,note:'Could not retrieve or open this file.'});
+      if(file.failureKind==='unreadable') groups.unreadable.push({...file,note:'Could not open the downloaded file.'});
+      else if(file.failureKind==='unavailable') groups.unavailable.push({...file,note:'Could not retrieve this file.'});
+      else groups.skipped.push({...file,note:'Could not retrieve or open this file.'});
       continue;
     }
     const matches=rows.get(file.name)||[];
-    const error=matches.find(item=>item.field==='documentAnalysisStatus'||item.evidenceStatus==='UNREADABLE');
+    const errors=matches.filter(item=>item.field==='documentAnalysisStatus'||item.evidenceStatus==='UNREADABLE');
     const read=matches.some(item=>item.field!=='documentAnalysisStatus' &&
       (['CITED','NO_MATCH','CONFLICTING'].includes(item.evidenceStatus)||(!item.evidenceStatus && item.quotedText)));
-    if(error) {
-      groups[read?'partial':'skipped'].push({...file,note:error.finding||'Unreadable content.'});
+    if(errors.length) {
+      const category=item=>{
+        if(item.failureKind==='verification' || /quot(?:e|ation)|different page|cited page/i.test(item.finding)) return 'verification';
+        if(item.failureKind==='unreadable' || item.evidenceStatus==='UNREADABLE' || /could not read|unreadable/i.test(item.finding)) return 'unreadable';
+        return 'incomplete';
+      };
+      const notes=errors.map(item=>(item.page?'Page '+item.page+' · ':'')+(item.finding||'No usable result.'));
+      const key=read?'partial':errors.map(category).includes('verification')?'verification':category(errors[0]);
+      groups[key].push({...file,note:[...new Set(notes)].join(' ')});
     } else if(read) {
       groups.analyzed.push(file);
     } else if(mode==='files') {
       groups.skipped.push({...file,note:'Collected but skipped before document analysis.'});
     } else groups.unknown.push(file);
   }
-  return {mode,required,missing:check?.missing||[],warnings,listed,groups,total:sources.length};
+  const missing=check?.missing||[],absent=check?.absentTypes||[];
+  const unverified=missing.filter(type=>!absent.includes(type) && !sources.some(f=>f.type===type && f.failureKind));
+  return {mode,required,missing,absent,unverified,warnings,listed,groups,total:sources.length};
 }
 
 export function savedReason(result) {
