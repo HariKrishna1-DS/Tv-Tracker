@@ -1,6 +1,6 @@
 {
   "name": "tv-tracker",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "Private desktop workspace for title production and Google Sheets synchronization",
   "author": "Tv Tracker",
   "private": true,

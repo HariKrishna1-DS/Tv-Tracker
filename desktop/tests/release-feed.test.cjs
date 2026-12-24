@@ -21,6 +21,8 @@ const releasePaths = [
   ['2.1.0','2.1.0'],
   ['2.1.0','2.1.1'],
   ['2.1.1','2.1.1'],
+  ['2.1.1','2.1.2'],
+  ['2.1.2','2.1.2'],
 ];
 for (const [installed, latest, publishedBuild = 0, installedBuild = 0] of releasePaths) {
   const reupdate = installed === latest && publishedBuild > installedBuild;
