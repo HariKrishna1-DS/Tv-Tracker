@@ -69,7 +69,7 @@ export class DecisionEngine {
                 const raw=await geminiService.generateJSON(systemPrompt,prompt,'documents',pages.parts,pages.pages);
                 parsed=typeof raw==='string'?JSON.parse(raw):raw;
             } catch(error) {
-                if(error.pause || (!error.incomplete && !(error instanceof SyntaxError))) throw error;
+                if(error.pause || error.code) throw error;
                 problem='Gemini could not compare the evidence for '+(sourceNames(evidence)||'this claim')+'.';
                 continue;
             }

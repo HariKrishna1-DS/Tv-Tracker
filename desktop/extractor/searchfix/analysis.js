@@ -43,12 +43,24 @@ function fingerprint(task,issue,files,comment) {
   return 'verified-'+storage.digest(JSON.stringify(['claims-v4-attachment',MODEL,task.id,comment,issue,sources]));
 }
 
+// Only retain complete, independently checked files when a *different*
+// source failed. The fingerprint includes the client, question, model and
+// all relevant file versions. A manual restart always reads everything.
+function completedSources(finding) {
+  const rows=finding.evidence || [];
+  if(!rows.some(item=>item.field==='documentAnalysisStatus')) return [];
+  const blocked=new Set(rows.filter(item=>!item.relatedClaim &&
+    !(item.evidenceStatus==='NO_MATCH' || (item.evidenceStatus==='CITED' &&
+      ['text','matched'].includes(item.verification)))).map(item=>item.document));
+  return rows.filter(item=>!item.relatedClaim && !blocked.has(item.document));
+}
+
 export async function analyze(portal,task,progress,check,db) {
   const {comments,history=[]}=await portal.open(task);
   await portal.unchanged();
   progress('Selecting the current comment');
   const manifest=[...portal.files,...(portal.otherNames||[]).map(name=>({name}))];
-  const route=await issueClassificationService.analyzeComments(comments,manifest,!!(task.newRequest || task.reviewRetryId));
+  const route=await issueClassificationService.analyzeComments(comments,manifest,!!(task.newRequest || task.reviewRetryId),history);
   await portal.unchanged();
   const base={commentAnalysis:route.commentAnalysis,nextSteps:route.nextSteps || [],decisionBasis:route.decisionBasis,
     threadHead:threadHead(comments)};
@@ -74,7 +86,7 @@ export async function analyze(portal,task,progress,check,db) {
   const valid=prepareSources(uploaded,client,failures);
   const attachments=manifest.map(f=>({name:f.name,location:f.location,timing:relationToClaim(f.timestamp,client)}));
   await portal.unchanged();
-  const resolved=new Map(),pending=[],keys=new Map();
+  const resolved=new Map(),pending=[],keys=new Map(),retained=new Map();
   for(const issue of issues) {
     check();
     issue.context=claimContext(issue,route.commentAnalysis,[...comments,...history]);
@@ -101,19 +113,33 @@ export async function analyze(portal,task,progress,check,db) {
       const saved=task.reviewRetryId && db?.read(key);
       if(saved && ['ACCEPTED','DISPUTED'].includes(saved.decision)) {
         resolved.set(issue,{...saved,reused:true});
-      } else pending.push(issue);
+      } else {
+        if(saved?.completedSources?.length) retained.set(issue,saved.completedSources);
+        pending.push(issue);
+      }
     }
   }
 
-  const extracted=await documentAnalysisService.analyzeForIssues(pending,valid,{check,progress});
+  const extracted=await documentAnalysisService.analyzeForIssues(pending,valid,{check,progress,retained});
   for(const issue of pending) {
     check();
     progress('Checking '+issue.issueType.toLowerCase().replaceAll('_',' '));
     const evidence=extracted.get(issue);
     const missing=missingEvidenceTypes(issue.requiredDocuments,valid,evidence,issue);
-    const verdict=missing.length
-      ? {decision:'REVIEW_REQUIRED',reason:'Could not verify '+describeDocumentTypes(missing)+'.'}
-      : await decisionEngine.evaluateIssueDecision(issue,evidence,valid,check);
+    const failure=evidence.find(item=>item.field==='documentAnalysisStatus' && !issue.supportingDocuments?.includes(item.sourceType));
+    let verdict;
+    if(missing.length && !failure) {
+      verdict={decision:'REVIEW_REQUIRED',reason:'Could not verify '+describeDocumentTypes(missing)+'.'};
+    } else {
+      try {
+        verdict=await decisionEngine.evaluateIssueDecision(issue,evidence,valid,check);
+      } catch(error) {
+        if(error.pause || error.code) throw error;
+        const names=[...new Set(evidence.map(item=>item.document))];
+        verdict={decision:'REVIEW_REQUIRED',reason:'Could not finish comparing '+(names.slice(0,2).join(' and ')||
+          describeDocumentTypes(issue.requiredDocuments))+'. Recheck this claim.'};
+      }
+    }
     resolved.set(issue,{...issue,...verdict,evidence});
   }
   await portal.unchanged();
@@ -122,7 +148,11 @@ export async function analyze(portal,task,progress,check,db) {
     if(!finding.reused && keys.has(issue)) {
       const key=keys.get(issue);
       if(['ACCEPTED','DISPUTED'].includes(finding.decision)) db?.write(key,finding);
-      else if(db?.read(key)) db.write(key,null);
+      else if(db) {
+        const completed=completedSources(finding);
+        if(completed.length) db.write(key,{completedSources:completed});
+        else if(db.read(key)) db.write(key,null);
+      }
     }
     return finding;
   });

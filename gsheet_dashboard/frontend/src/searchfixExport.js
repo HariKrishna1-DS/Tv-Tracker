@@ -1,4 +1,4 @@
-import {findings,firstDay,labels,queueLabels,savedReason,stamp,title,totals} from './searchfixReport';
+import {findings,firstDay,isClientTask,labels,queueLabels,savedReason,stamp,title,totals} from './searchfixReport';
 import {utils,write,CFB} from '../../eta/vendor/xlsx.mjs';
 
 const values=counts=>[counts.total,counts.accepted,counts.disputed,counts.review,counts.ignored,counts.pending,counts.skipped];
@@ -13,7 +13,7 @@ const widths={
 function assessmentReason(order,result) {
   const reason=String(savedReason(result)||order.reason||'');
   if(!order.review) return reason||{QUEUED:'Awaiting analysis',ACTIVE:'Analysis in progress'}[order.status]||'';
-  const analysis=status(result?.status||order.analysisStatus);
+  const analysis=status(result?.status||order.analysisStatus)+(isClientTask(result)?' · Client instruction':'');
   return [
     order.review.reason ? 'Review note · '+order.review.reason : 'Manually reviewed',
     [analysis&&'Original analysis · '+analysis,reason].filter(Boolean).join(' · ')
@@ -42,7 +42,8 @@ async function report(orders,call) {
     // Keep one row per order even if an unusually long reason exceeds the
     // Excel cell limit. The full assessment remains available in SearchFix.
     sheets.Orders.push([order.orderNumber,stamp(order.firstSeen),order.arrivalTime,[order.county,order.state].filter(Boolean).join(', '),
-      queueLabels[order.presence]||'Unknown',status(order.status),[...new Set(order.categories||[])].map(title).join(', '),
+      queueLabels[order.presence]||'Unknown',status(order.status),
+      !order.review && isClientTask(result)?'Client instruction':[...new Set(order.categories||[])].map(title).join(', '),
       reason.length>32000?reason.slice(0,31900)+'… View the full assessment in SearchFix.':reason]);
   }
   return sheets;

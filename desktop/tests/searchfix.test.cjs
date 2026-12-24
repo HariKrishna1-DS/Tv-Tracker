@@ -747,7 +747,8 @@ test('only a fresh client request reopens an assessed order, even with duplicate
   const internal={...latest,time:'11:01',author:'Person_ADSSearchType',text:'Checked the sources.'};
   const base=threadHead([client]);
   const check=(comments,extra={})=>nextClientRequest({comments,...extra},base);
-  for(const rows of [[client],[internal,latest,client],[{...client,time:'11:00',text:'(WFID:456) Check the deed.'}],
+  const resolved={...internal,text:'We corrected the PACER attachment.'};
+  for(const rows of [[client],[internal,client],[resolved,latest,client],[{...client,time:'11:00',text:'(WFID:456) Check the deed.'}],
     [{...latest,text:'Thanks!'},client],[{...latest,author:'OWLServiceUser'},client],
     [{...latest,text:'SUSPEND: Product - TV Auto Suspend'},client],[{...other,time:'09:00'}],[other]])
     assert.equal(check(rows),null);
@@ -756,6 +757,11 @@ test('only a fresh client request reopens an assessed order, even with duplicate
   assert.ok(check([other,client]));
   assert.equal(nextClientRequest({comments:[client,other]},threadHead([other,client])),null);
   assert.ok(check([latest,client]));
+  // A generic staff note does not confirm that the new request was handled.
+  const snapshot={comments:[internal,latest,client]};
+  const pending=check(snapshot.comments);
+  assert.equal(pending.key,threadHead([latest]).key);
+  assert.equal(nextClientRequest(snapshot,pending),null);
 });
 
 test('a new client request survives a quota hold, refreshes a saved result and has its own bounded retry',async t=>{

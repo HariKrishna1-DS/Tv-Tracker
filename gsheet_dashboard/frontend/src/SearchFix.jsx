@@ -3,7 +3,7 @@ import {Activity, CheckCircle2, RotateCcw, CircleAlert, Copy, FileSearch, Histor
 import {Dialog} from './DesktopExperience';
 import {saveBlob} from './workspaceUtils';
 import {exportReport} from './searchfixExport';
-import {documentName,documentReport,firstDay,labels,queueLabels,savedReason,title,stamp,totals,findings} from './searchfixReport';
+import {documentName,documentReport,firstDay,isClientTask,labels,queueLabels,savedReason,title,stamp,totals,findings} from './searchfixReport';
 import './searchfix.css';
 
 const call=(action,input)=>window.desktop.searchFix(action,input);
@@ -22,7 +22,7 @@ function Review({order,save,close}) {
       try {await save({status,reason});}
       catch(e){setError(errorMessage(e));setBusy(false);}
     }}>
-      <p>Original analysis · {labels[order.analysisStatus||order.status]}</p>
+      <p>Original analysis · {labels[order.analysisStatus||order.status]}{order.decisionBasis==='CLIENT_TASK'?' · Client instruction':''}</p>
       <label>Final status<select required value={status} onChange={e=>setStatus(e.target.value)}>
         <option value="">Choose status</option><option value="ACCEPTED">Accepted</option><option value="DISPUTED">Disputed</option>
       </select></label>
@@ -271,9 +271,11 @@ function Assessment({detail,close,retry,restart,disabled}) {
     <div className="sf-body">
       <div className="sf-line sf-verdict">
         <Badge status={order.status}/>
+        {!order.review&&isClientTask(result)&&<strong>Client instruction</strong>}
         {savedAt&&<small>Saved {stamp(savedAt)} IST</small>}
       </div>
       <div className="sf-reason"><h3>Reason</h3><p>{briefReason}</p>
+        {!order.review&&isClientTask(result)&&<small>Accepted for action based on comments alone. No document error was verified.</small>}
         {!result.issues?.length&&analysisReason==='Could not classify one of the client requests.'&&
           <small>This run stopped before document checks. Restart analysis for a claim breakdown.</small>}
       </div>
@@ -296,7 +298,7 @@ function Assessment({detail,close,retry,restart,disabled}) {
           {edit.reason&&<p>{edit.reason}</p>}</blockquote>)}
         </section>}
       {order.review&&<div>
-        <h3>Original analysis · {labels[result.status]}</h3>
+        <h3>Original analysis · {labels[result.status]}{isClientTask(result)?' · Client instruction':''}</h3>
         {analysisReason&&<p>{analysisReason}</p>}
       </div>}
       {order.linked===false&&<small>No saved order link. Use Restart analysis on the SearchFix page to scan active orders.</small>}
@@ -326,7 +328,8 @@ function Totals({data,counts,end}) {
   const peak=Math.max(1,...days.map(d=>Math.max(d.accepted,d.disputed)));
   return <div className="sf-stats">
     {[[FileSearch,'Orders seen','total'],[CheckCircle2,'Accepted','accepted'],[Scale,'Disputed','disputed'],[CircleAlert,'Needs review','review']].map(([Icon,label,key])=>
-      <div className={'sf-stat sf-'+key} key={key}><div><Icon size={16}/>{label}</div><strong>{counts[key]}</strong></div>)}
+      <div className={'sf-stat sf-'+key} key={key}><div><Icon size={16}/>{label}</div><strong>{counts[key]}</strong>
+        {key==='accepted'&&counts.instructions>0&&<small>Includes {counts.instructions} client {counts.instructions===1?'instruction':'instructions'}</small>}</div>)}
     <div className="sf-trends" title={'All orders · 7 days ending '+end}><div><strong>7-day trend</strong><small><i/>Accepted <i/>Disputed</small></div>
       <div className="sf-bars">{days.map(d=><div key={d.date} title={d.date+' · '+d.accepted+' accepted, '+d.disputed+' disputed'}>
         <div><i style={{height:d.accepted/peak*100+'%'}}/><i style={{height:d.disputed/peak*100+'%'}}/></div>{d.date.slice(-2)}</div>)}</div>
@@ -524,6 +527,7 @@ export default function SearchFix() {
               {o.firstSeen&&<small className="sf-arrival">First seen {stamp(o.firstSeen)} IST</small>}</td>
             <td>{o.arrivalTime || '—'}<small className="sf-arrival">TitleVision</small></td>
             <td>{[o.county,o.state].filter(Boolean).join(', ')||'—'}</td><td><Badge status={o.status}/>
+              {isClientTask(o)&&<small className="sf-arrival">Client instruction</small>}
               {o.ready&&(!selected||latest.has(o.runId+'-'+o.index))&&
                 <button className="sf-edit" aria-label={'Edit status for '+o.orderNumber} onClick={e=>{e.stopPropagation();setReviewOrder(o);}}>
                   <Pencil size={12}/>{o.review?'Reviewed':'Edit'}</button>}</td>

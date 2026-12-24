@@ -1,6 +1,7 @@
 export const labels={ACCEPTED:'Accepted',DISPUTED:'Disputed',REVIEW_REQUIRED:'Needs review',
   IGNORED:'Ignored',QUEUED:'Queued',ACTIVE:'Analyzing',SKIPPED:'Already analyzed'};
 export const queueLabels={active:'Active in TitleVision',absent:'Not in last queue check'};
+export const isClientTask=order=>order?.decisionBasis==='CLIENT_TASK' && order.status==='ACCEPTED' && !order.review;
 export const title=value=>value?.toLowerCase().replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 const istDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'});
 export const firstDay=order=>order.firstSeen ? istDate.format(order.firstSeen) : '';
@@ -74,10 +75,11 @@ export function savedReason(result) {
 }
 
 export function totals(orders) {
-  const counts={total:orders.length,accepted:0,disputed:0,review:0,ignored:0,pending:0,skipped:0};
+  const counts={total:orders.length,accepted:0,instructions:0,disputed:0,review:0,ignored:0,pending:0,skipped:0};
   for(const order of orders) {
     const field={ACCEPTED:'accepted',DISPUTED:'disputed',REVIEW_REQUIRED:'review',IGNORED:'ignored',SKIPPED:'skipped'}[order.status];
     counts[field || 'pending']++;
+    if(isClientTask(order)) counts.instructions++;
   }
   return counts;
 }
@@ -85,7 +87,7 @@ export function totals(orders) {
 export function findings(orders) {
   const groups=new Map();
   for(const order of orders) {
-    if(!['ACCEPTED','DISPUTED','REVIEW_REQUIRED'].includes(order.status)) continue;
+    if(isClientTask(order) || !['ACCEPTED','DISPUTED','REVIEW_REQUIRED'].includes(order.status)) continue;
     for(const category of new Set((order.categories || []).filter(Boolean))) {
       if(!groups.has(category)) groups.set(category,[]);
       groups.get(category).push(order);

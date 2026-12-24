@@ -101,15 +101,29 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
 
   // Keep only row summaries in memory. Load the encrypted result with its
   // evidence on demand. Only a changed run needs to be read again.
+  function indexBasis(summary) {
+    // Older runs stored the basis only in the full result. Limit this
+    // one-time lookup to recorded acceptances without discrepancy categories.
+    if(!summary.basisIndexed) {
+      for(const row of summary.orders) {
+        if(row.ready && row.status==='ACCEPTED' && !row.categories?.length && !row.decisionBasis) {
+          try {row.decisionBasis=db.read('result-'+summary.id+'-'+row.index)?.decisionBasis;}
+          catch { /* Leave unknown historical decisions unlabelled. */ }
+        }
+      }
+      summary.basisIndexed=true;
+    }
+    summaries.set(summary.id,summary);
+  }
   function summarize(id) {
     const run=db.read('run-'+id);
     if(!run) {summaries.delete(id);return;}
     const {created,state,day:date}=run;
-    const orders=run.orders.map(({id:orderId,record,url,orderNumber,county,state,status,arrivalTime,firstSeen,finished,categories,reason,reviewRetryId,newRequest,modelStages},index)=>({
+    const orders=run.orders.map(({id:orderId,record,url,orderNumber,county,state,status,arrivalTime,firstSeen,finished,categories,reason,decisionBasis,reviewRetryId,newRequest,modelStages},index)=>({
       id:orderId,orderNumber,county,state,status,arrivalTime,firstSeen:firstSeen||run.scan?.at||created,
-      finished,categories,reason,reviewRetryId,newRequest,modelStages:record?undefined:modelStages,ready:!!record,linked:!!url,runId:id,index
+      finished,categories,reason,decisionBasis,reviewRetryId,newRequest,modelStages:record?undefined:modelStages,ready:!!record,linked:!!url,runId:id,index
     }));
-    summaries.set(id,{id,created,state,date,orders,restart:run.restart,reviewRetriesIndexed:true});
+    indexBasis({id,created,state,date,orders,restart:run.restart,reviewRetriesIndexed:true});
   }
   function withComments(row) {
     commentIndex ??= new Map(db.read('comment-index',[]));
@@ -152,7 +166,7 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       try {
         for(const id of db.runs()) {
           const cached=saved.get(id);
-          if(cached?.state==='complete' && cached.reviewRetriesIndexed) summaries.set(id,cached);
+          if(cached?.state==='complete' && cached.reviewRetriesIndexed) indexBasis(cached);
           else summarize(id);
         }
       } catch(error) {summaries=null;throw error;}
@@ -300,7 +314,7 @@ function createSearchFix({folder,workerRoot,refreshPath,safeStorage,settings,det
       if(target.origin!=='https://tv.datatracetitle.com' || target.username || target.password ||
           !/^\/OrderOverview\.aspx$/i.test(target.pathname) || ids.length!==1 || ids[0][1].toLowerCase()!==identity(row))
         throw Error('Cannot verify this saved order link. Check the active queue again.');
-      const {record,finished,categories,reason,reviewRetryId,newRequest,replaces,modelStages,...source}=row;
+      const {record,finished,categories,reason,decisionBasis,reviewRetryId,newRequest,replaces,modelStages,...source}=row;
       orders.set(identity(row),{...source,status:'QUEUED',firstSeen:row.firstSeen||run.scan?.at||run.created});
     }
     return [...orders.values()];

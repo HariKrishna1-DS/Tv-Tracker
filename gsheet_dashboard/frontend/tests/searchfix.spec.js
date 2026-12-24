@@ -209,6 +209,7 @@ test('manual restart separates old results, filtered saved orders and the live q
     const orders=['REVIEW_REQUIRED','IGNORED','ACCEPTED','DISPUTED','REVIEW_REQUIRED'].map((status,index)=>({
       status,index,runId:'1',id:String(index),ready:true,linked:true,orderNumber:'SAMPLE-100'+index,
       firstSeen:created,finished:created+60000,county:'Lake',state:'IL',categories:['NAME_SEARCH'],
+      ...(index===2?{decisionBasis:'CLIENT_TASK',categories:[]}:{}),
       ...(index===0?{commentCount:2,commentPreview:'Please check the name in PACER and Patriot.'}:{})
     }));
     const data={connected:true,hasKey:true,today:'2026-12-14',trend:[{date:'2026-12-14',total:5,review:2,accepted:1,disputed:1}],history:orders,
@@ -218,6 +219,7 @@ test('manual restart separates old results, filtered saved orders and the live q
     window.desktop={onCommand:()=>()=>{},getSettings:async()=>({}),searchFix:async(action,input)=>{
       if(action==='badge'||action==='seen')return {unread:0};
       if(action==='details')return {reason:'Earlier result',status:orders[input.index].status,
+        decisionBasis:orders[input.index].decisionBasis,
         ...(input.index===0?{documentCheck:{mode:'files',missing:['PACER'],emptyManifest:true},documents:[],
           issues:[{issueType:'NAME_SEARCH_MISSING',decision:'REVIEW_REQUIRED',requiredDocuments:['PACER']}]}:{})};
       if(action==='comments')return {captured:created+10000,comments:[
@@ -260,8 +262,19 @@ test('manual restart separates old results, filtered saved orders and the live q
   await expect(dialog).toContainText('SAMPLE-1001');
   await button('Cancel').click();
   expect(await page.evaluate(()=>window.restarts.length)).toBe(0);
+  await expect(page.locator('.sf-accepted')).toContainText('Includes 1 client instruction');
+  await expect(page.locator('.sf tbody tr').nth(2)).toContainText('Client instruction');
+  await expect(page.getByRole('table',{name:'Error findings'}).locator('tbody td')).toHaveText(['Name search','3','0','1','2']);
+  const exportReady=page.waitForEvent('download');
+  await button('Export (5)').click();
+  const workbook=read(await readFile(await (await exportReady).path()),{type:'buffer'});
+  const instruction=utils.sheet_to_json(workbook.Sheets.Orders,{header:1}).find(row=>row[0]==='SAMPLE-1002');
+  expect(instruction.slice(5,8)).toEqual(['Accepted','Client instruction','Earlier result']);
+  expect(utils.sheet_to_json(workbook.Sheets.Findings,{header:1})[1]).toEqual(['Name search',3,0,1,2]);
   await page.locator('.sf tbody tr').nth(2).locator('.sf-assessment').click();
   await expect(dialog).toContainText('Earlier result');
+  await expect(dialog).toContainText('Client instruction');
+  await expect(dialog).toContainText('No document error was verified.');
   await page.screenshot({path:'../../desktop/test-output/searchfix-restart-order.png'});
   await dialog.getByRole('button',{name:'Restart analysis'}).click();
   await expect(dialog).toContainText('SAMPLE-1002');

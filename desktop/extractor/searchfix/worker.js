@@ -135,7 +135,7 @@ export async function processQueue({run,portal,config,db,check,progress,save,ana
     const record='result-'+run.id+'-'+index;
     result={...result,modelStages:task.modelStages};
     db.write(record,result);
-    Object.assign(task,{record,status:result.status,reason:result.reason,
+    Object.assign(task,{record,status:result.status,reason:result.reason,decisionBasis:result.decisionBasis,
       categories:[...new Set((result.issues||[]).map(issue=>issue.issueType))],finished:Date.now()});
     run.current=null;
     save();

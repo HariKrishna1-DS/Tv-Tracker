@@ -1,5 +1,5 @@
-// Run against an unpacked preview. The packaged worker receives only sample
-// documents and model responses. The desktop profile has no key or auto trigger.
+// Use the current source tree, or set DESKTOP_EXE to test an unpacked preview.
+// The isolated profile has no key or trigger. All order data and replies are synthetic.
 const {_electron}=require('../gsheet_dashboard/frontend/node_modules/playwright');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -8,8 +8,9 @@ const {pathToFileURL}=require('node:url');
 const {randomBytes}=require('node:crypto');
 
 async function main(){
-  const executablePath=path.resolve(process.env.DESKTOP_EXE);
-  const root=path.join(path.dirname(executablePath),'resources','extractor','searchfix');
+  const packaged=!!process.env.DESKTOP_EXE;
+  const executablePath=packaged?path.resolve(process.env.DESKTOP_EXE):require('electron');
+  const root=path.join(packaged?path.join(path.dirname(executablePath),'resources'):__dirname,'extractor','searchfix');
   const load=file=>import(pathToFileURL(path.join(root,file)).href);
   const {processQueue}=await load('worker.js');
   const {geminiService}=await load('services/gemini.service.js');
@@ -29,15 +30,21 @@ async function main(){
     {issueType:'MISSING_DOCUMENT',claim:'Missing Documents: Check the PACER results.',requiredDocuments:['PACER']}
   ];
   const comment={author:'Client',date:'2026-12-22',time:'10:00:00',text:issues.map(i=>i.claim).join(' ')};
+  const reply={author:'Example_ADSSearchType',date:comment.date,time:'10:15:00',text:'We have corrected the vesting.'};
   const uploaded=[
     {fileName:'Package',fileType:'SEARCH_PACKAGE',inlineText:'Acquisition deed. Grantees A and B.'},
     {fileName:'Report',fileType:'TYPED_REPORT',inlineText:'Vesting A only.'}
   ];
-  const portal={open:async()=>({comments:[comment]}),unchanged(){},cleanup(){},manifestVerified:true,
+  const portal={open:async()=>({comments:[reply,comment]}),unchanged(){},cleanup(){},manifestVerified:true,
     files:uploaded.map(f=>({name:f.fileName})),documents:async()=>({uploaded,failures:[{name:'PACER.pdf',type:'PACER'}]})};
   geminiService.generateJSON=async(_,prompt,stage)=>{
-    if(!stage) return {selectedRole:'CLIENT',selectedCommentId:'C1',selectionReason:'Current',roleReason:'Client',
-      contextCommentIds:[],disposition:'ANALYZE',issues};
+    if(!stage) {
+      const data=JSON.parse(prompt.split('\n')[1]);
+      assert.equal(data.currentClientId,'C2');
+      assert.equal(data.possiblePartialReplyId,'C1');
+      return {selectedRole:'CLIENT',selectedCommentId:'C2',selectionReason:'Partial team reply',roleReason:'Client',
+        contextCommentIds:['C1'],disposition:'ANALYZE',issues};
+    }
     const vesting=JSON.parse(prompt).issueType==='VESTING_DISCREPANCY';
     return vesting?{decision:'ACCEPTED',supportingIds:['E1','E2'],reason:'The report omitted grantee B.'}:
       {decision:'DISPUTED',supportingIds:['E1'],reason:'The package includes the acquisition deed.'};
@@ -50,7 +57,8 @@ async function main(){
   assert.equal(result.status,'REVIEW_REQUIRED');
   assert.deepEqual(result.issues.map(i=>i.decision),['ACCEPTED','REVIEW_REQUIRED','DISPUTED','REVIEW_REQUIRED']);
   db.write('run-'+id,{...run,state:'complete'});
-  const app=await _electron.launch({executablePath,env:{...process.env,DATATRACE_TEST_USER_DATA:profile},timeout:60000});
+  const app=await _electron.launch({executablePath,args:packaged?[]:[__dirname],
+    env:{...process.env,DATATRACE_TEST_USER_DATA:profile},timeout:60000});
   try {
     const page=await app.firstWindow();
     page.setDefaultTimeout(18000);
@@ -77,6 +85,7 @@ async function main(){
         await claims.first().getByText('Evidence and context').click();
         await claims.first().getByText('“Vesting A only.”').waitFor();
         await page.getByText('Supporting details',{exact:true}).click();
+        await page.locator('.sf-supporting blockquote').filter({hasText:comment.text}).waitFor();
         const docs=page.locator('.sf-documents');
         await docs.locator('summary').click();
         await docs.getByText('Analyzed by Gemini (2)').waitFor();
@@ -86,7 +95,7 @@ async function main(){
       const state=await page.evaluate(()=>window.desktop.searchFix('state'));
       assert.equal(state.usage.rpd,0);
       assert.equal(state.watch.enabled,false);
-      console.log('PASS: packaged SearchFix mixed claims, pass '+pass);
+      console.log('PASS: SearchFix mixed claims, pass '+pass);
     }
     if(process.env.SEARCHFIX_VISUAL_CHECK==='1'){
       await page.evaluate(()=>{document.title='SearchFix isolated sample';});

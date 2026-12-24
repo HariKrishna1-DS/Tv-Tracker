@@ -1,11 +1,42 @@
 import { geminiService } from './gemini.service.js';
-import { recentCommentCandidates,threadHead } from './commentSelection.service.js';
+import { authorRole,conversation } from './commentSelection.service.js';
 import { getCommentAnalysisSystemPrompt, getCommentAnalysisUserPrompt } from '../prompts/commentAnalysis.prompt.js';
 import { ISSUE_TYPES, COMMENT_ONLY_TYPES } from '../config/issueTypes.js';
-import {missingParts,requestParts,separateChecklist} from './claimContext.js';
+import {body,missingParts,requestParts,separateChecklist} from './claimContext.js';
 import {attachmentGap,scopedAttachment,verifyAttachment} from './attachmentClaims.js';
 
 const nonempty = value => typeof value === 'string' && value.trim();
+
+// A direction to continue can be operational. A direction that also reports
+// a specific problem must pass the normal evidence checks.
+function unsupportedTask(text,parsed) {
+    if(parsed?.disposition!=='TASK_ACCEPTED') return false;
+    return !!parsed.issues?.length || /\b(?:incorrect|wrong|mismatch(?:ed)?|discrepanc(?:y|ies)|omitted|missed|missing|not (?:attached|included|provided|shown|listed|searched|reported)|per (?:the )?(?:vm|vendor management) (?:requirement|instructions?))\b/i.test(text) ||
+        /\b(?:verify|confirm|compare|check|investigate|review)\b.{0,90}\b(?:deed|vesting|parcel|legal description|acres?|instrument|mortgage|attachment|report|tax|patriot|pacer)\b/i.test(text);
+}
+
+// A correct comment ID is insufficient if the response simply copies the
+// old complaint into an unrelated instruction to proceed.
+function copiedComplaint(thread,parsed) {
+    if(!['ANALYZE','ACCEPTED','DISPUTED'].includes(parsed?.disposition) || !Array.isArray(parsed.issues)) return false;
+    const current=body(thread.first.text);
+    // A response can return the right ID while lifting its claim from a
+    // later employee note. Do not send that note into document selection.
+    if(thread.partialReply) {
+        const newer=thread.candidates.slice(0,thread.candidates.indexOf(thread.first));
+        if(parsed.issues.some(issue=>{
+            const claim=body(nonempty(issue?.claim)||'').replace(/[.!?]+$/,'');
+            return claim && !current.includes(claim) && newer.some(c=>body(c.text).includes(claim));
+        })) return true;
+    }
+    if(!/\b(?:continue|proceed)\b/.test(current) ||
+        /\b(?:previous|earlier|above|below|again|same|verify|recheck|review|investigate|fix|correct|resolve|check)\b/.test(current)) return false;
+    return parsed.issues.some(issue=>{
+        const claim=body(nonempty(issue?.claim)||'');
+        return claim.length>=12 && !current.includes(claim) &&
+            [...thread.candidates,...thread.context].some(c=>c!==thread.first && body(c.text).includes(claim));
+    });
+}
 
 const unresolved=(claim,reason)=>({
     issueType:'UNCLASSIFIED',claim,decision:'REVIEW_REQUIRED',reason,
@@ -60,8 +91,9 @@ function keepMissingRequests(issues,text) {
 }
 
 export class IssueClassificationService {
-    async analyzeComments(comments, availableAttachments = [], newRequest=false) {
-        const candidates = recentCommentCandidates(comments);
+    async analyzeComments(comments, availableAttachments = [], newRequest=false, history=[]) {
+        const thread=conversation(comments,history);
+        const {candidates,first,kind}=thread;
         const analysis = {
             selectedComment: null,
             contextCommentsUsed: [],
@@ -80,13 +112,31 @@ export class IssueClassificationService {
         });
 
         if (comments.some(c => !/^\d{4}-\d{2}-\d{2}$/.test(c.date || '') || !/^\d{2}:\d{2}(:\d{2})?$/.test(c.time || ''))) {
-            return review('Comment dates or times are incomplete; the newest 15 comments cannot be established reliably.');
+            return review('Check the comment timestamps. The latest request is unclear.');
         }
 
-        const prompt=getCommentAnalysisUserPrompt(candidates,availableAttachments);
-        const current=newRequest && threadHead(comments);
+        if(!comments.length) return review('No comments were available to check.');
+        if(!first) return {commentAnalysis:analysis,issues:[],terminal:'IGNORED',reason:'No actionable request in the visible comments.'};
+        if(kind==='waiting' || kind==='addressed' || kind==='update') {
+            const {sourceIndex,...original}=first;
+            analysis.selectedComment={...original,role:'INTERNAL'};
+            analysis.roleReason='TitleVision identifies the author as an internal searcher.';
+            const [reason,explanation]={
+                waiting:['Awaiting client clarification.','The team requested clarification. No later client reply was found.'],
+                addressed:['Already addressed according to the team’s reply.','The team reported a completed correction. No later client request was found.'],
+                update:['Team progress update only.','No related client request was visible.']
+            }[kind];
+            analysis.selectionReason=explanation;
+            return {commentAnalysis:analysis,issues:[],terminal:'IGNORED',reason};
+        }
+        const current=kind==='client'?first.id:null;
+        const prompt=getCommentAnalysisUserPrompt(candidates,availableAttachments,{
+            currentClientId:current,progressUpdateId:thread.update?.id,earlierContext:thread.context,
+            possiblePartialReplyId:thread.partialReply?.id
+        });
         let parsed,chosen,repair='',partial;
-        const stale=()=>current?.client && (!chosen || threadHead([chosen])?.key!==current.key || parsed?.selectedRole!=='CLIENT');
+        const stale=()=>current && (chosen?.id!==current || parsed?.selectedRole!=='CLIENT' ||
+            parsed.disposition==='IGNORED' || copiedComplaint(thread,parsed));
         for(let attempt=0;attempt<2;attempt++) {
             try {
                 const raw=await geminiService.generateJSON(getCommentAnalysisSystemPrompt(),prompt+repair);
@@ -111,7 +161,15 @@ export class IssueClassificationService {
             }
             chosen=candidates.find(c=>c.id===parsed?.selectedCommentId);
             if(stale()) {
-                repair='\nCheck the newest client message again. Do not decide a previous request. If the current request is unclear, return REVIEW_REQUIRED.';
+                repair='\nCheck client comment '+current+' again. Only classify its own requests. Do not select or copy an employee reply, progress update or previous complaint. If unclear, return REVIEW_REQUIRED.';
+                continue;
+            }
+            if(chosen && authorRole(chosen)==='employee' && parsed.selectedRole==='CLIENT') {
+                repair='\nThis is an internal author. Identify the actual client request or explain the team response.';
+                continue;
+            }
+            if(chosen && unsupportedTask(chosen.text,parsed)) {
+                repair='\nThe current comment may also allege an error. Verify every discrepancy using ANALYZE or a valid attachment check. Do not accept it as a task.';
                 continue;
             }
             if(parsed?.selectedCommentId===null && nonempty(parsed.reason)) break;
@@ -135,12 +193,18 @@ export class IssueClassificationService {
             if(chosen && attachmentGap(chosen.text,parsed))
                 repair+='\nCover each requested attachment in a separate issue. Preserve every qualifier and verify each exact filename independently.';
         }
-        if(stale()) return review('Could not confirm the new client request. Check the latest comment.');
+        if(stale()) {
+            const {sourceIndex,...original}=first;
+            analysis.selectedComment={...original,role:'CLIENT'};
+            return review(newRequest?'Could not confirm the new client request. Check the latest comment.':
+                'Could not match the analysis to the latest client request.');
+        }
         if (!chosen) {
             return review(nonempty(parsed?.reason) && parsed.selectedCommentId === null ? parsed.reason : 'Could not verify the latest client request.');
         }
 
-        if (!['INTERNAL', 'CLIENT', 'SYSTEM', 'UNKNOWN'].includes(parsed.selectedRole) || !nonempty(parsed.selectionReason) || !nonempty(parsed.roleReason)) {
+        if ((authorRole(chosen)==='employee' && parsed.selectedRole==='CLIENT') ||
+            !['INTERNAL', 'CLIENT', 'SYSTEM', 'UNKNOWN'].includes(parsed.selectedRole) || !nonempty(parsed.selectionReason) || !nonempty(parsed.roleReason)) {
             return review('Could not verify the selected comment or author.');
         }
 
@@ -162,6 +226,7 @@ export class IssueClassificationService {
 
         const reason = nonempty(parsed.reason) ? parsed.reason.trim() : '';
         const nextSteps = Array.isArray(parsed.nextSteps) ? parsed.nextSteps.filter(nonempty).map(s => s.trim()) : [];
+        if(unsupportedTask(chosen.text,parsed)) return review('The client may be reporting an error. Check the request against the documents.');
 
         if (parsed.selectedRole === 'INTERNAL') {
             return {

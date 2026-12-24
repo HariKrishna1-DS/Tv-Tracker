@@ -30,6 +30,11 @@ test('minimized Chrome reads the queue and the Typed Report and releases Typing 
       '</table>4 items in 2 pages <span class="rgCurrentPage">'+i+'</span><a class="rgPageNext" href="/page2">Next</a></div>';
   }
   let report="preview",previewRequests=0;
+  const {PDFDocument}=require('./extractor/node_modules/pdf-lib');
+  const pdf=await PDFDocument.create();
+  pdf.addPage().drawText('Typed report for TEST-1');
+  const pdfBytes=Buffer.from(await pdf.save());
+  const downloads=[];
   let gridAvailable=true,loggedIn=false,refreshed=false,claimed=false,opened=0,released=0,empty=false,saveDenied=false;
   let refreshAttempts=0,loginAttempts=0,wrongCount=false,refreshDenied=false,newArrival=false;
   function respond(req) {
@@ -84,8 +89,8 @@ test('minimized Chrome reads the queue and the Typed Report and releases Typing 
     }
     if(url.pathname==='/attachment.ashp') {
       const id=url.searchParams.get('publicAttachmentId');
-      assert.ok(['2','3','4','5'].includes(id.slice(-1)));
-      return req.respond({contentType:id.endsWith('5')?'text/plain':'application/pdf',body:id.endsWith('5')?'TA fixture':'%PDF-1.7\nfixture'});
+      downloads.push(id.slice(-1));
+      return req.respond({contentType:id.endsWith('5')?'text/plain':'application/pdf',body:id.endsWith('5')?'TA fixture':pdfBytes});
     }
     if(url.pathname==='/Attachments.aspx') return html('<h1>Attachments</h1><a href="/Tax.pdf">Tax.pdf</a>');
     if(url.pathname==='/Tasks.aspx' && report==='tasks-blocked')
@@ -107,7 +112,7 @@ test('minimized Chrome reads the queue and the Typed Report and releases Typing 
       if(report==='word') return req.respond({contentType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         body:require('node:fs').readFileSync(require('node:path').join(__dirname,'tests/fixtures/typed-report.docx'))});
       if(report==='broken')return html('Document unavailable');
-      return req.respond({contentType:'application/pdf',body:'%PDF-1.7\nfixture'});
+      return req.respond({contentType:'application/pdf',body:pdfBytes});
     }
     if(url.pathname==='/TypingAssistant.aspx') {
       if(req.method()==='POST') {
@@ -146,7 +151,8 @@ test('minimized Chrome reads the queue and the Typed Report and releases Typing 
   assert.equal(tasks[2].url,null);
   await minimized();
   refreshDenied=true;
-  await assert.rejects(readQueue(page,settings,refreshQueue,noop,noop,{wait:async()=>{}}),/denied access.*403/);
+  await assert.rejects(readQueue(page,settings,refreshQueue,noop,noop,{wait:async()=>{}}),
+    {pause:true,message:'Queue access denied (403). Check your TitleVision login.'});
   assert.equal(refreshAttempts,4);
   refreshDenied=false;
   // A new check must refresh every page, including after a failed scan.
@@ -182,11 +188,15 @@ test('minimized Chrome reads the queue and the Typed Report and releases Typing 
   const manager=new Portal(page,noop,noop);
   manager.task=tasks[0];
   const manifest=await manager.support('attachments',base+'/Orders/attachment/Manager/order1');
-  assert.equal(manifest.attachments.length,5);
+  assert.equal(manifest.attachments.length,7);
+  assert.ok(manifest.attachments.some(f=>f.location==='Shared' && f.name==='Unrelated_Typed Report.pdf'));
+  assert.ok(manifest.attachments.some(f=>f.name==='Checklist.xlsx'));
   manager.files=manifest.attachments;
   const evidence=await manager.documents([{requiredDocuments:['TA','PACER','PATRIOT','SEARCH_PACKAGE']}]);
   assert.deepEqual(evidence.failed,[]);
-  assert.deepEqual(evidence.uploaded.map(file=>file.fileType).sort(),['PACER','PATRIOT','SEARCH_PACKAGE','TA']);
+  // Both revisions must be read before de-duplicating by file content.
+  assert.deepEqual(downloads.sort(),['1','2','3','4','5']);
+  assert.deepEqual(evidence.uploaded.map(file=>file.fileType).sort(),['PACER','PATRIOT','SEARCH_PACKAGE','SEARCH_PACKAGE','TA']);
   assert.equal(evidence.uploaded.find(file=>file.fileType==='TA').inlineText,'TA fixture');
   assert.equal(opened,0);
   await manager.cleanup();
@@ -194,7 +204,7 @@ test('minimized Chrome reads the queue and the Typed Report and releases Typing 
   const preview=await typed();
   await minimized();
   assert.equal(preview.uploaded[0]?.fileType,'TYPED_REPORT');
-  assert.ok(preview.uploaded[0].bytes);
+  assert.deepEqual(preview.uploaded[0].bytes,pdfBytes);
   assert.equal(previewRequests,1);
   for(report of ['broken','loading']) {
     const result=await typed();
@@ -209,13 +219,14 @@ test('minimized Chrome reads the queue and the Typed Report and releases Typing 
   for(report of ['blocked','challenge']) {
     const result=await typed();
     assert.equal(result.uploaded.length,0);
-    assert.match(result.failed[0],/denied access to the Typing Module/);
-    if(report==='blocked') assert.match(result.failed[0],/403/);
+    assert.match(result.failed[0],/Typing Module access denied/);
+    if(report==='blocked') assert.match(result.failed[0],/HTTP 403/);
+    else assert.doesNotMatch(result.failed[0],/HTTP/);
   }
   report='tasks-blocked';
   const blockedTasks=await typed();
   assert.equal(blockedTasks.uploaded.length,0);
-  assert.match(blockedTasks.failed[0],/denied access to the order’s Tasks page \(HTTP 401\)/);
+  assert.match(blockedTasks.failed[0],/Tasks access denied \(HTTP 401\).*login/);
   assert.equal(previewRequests,2);
   report='word';
   const word=await typed();

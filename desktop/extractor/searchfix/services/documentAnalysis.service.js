@@ -49,7 +49,7 @@ function validateFinding(item,source,problem) {
         verification='pending';
       }
       if(verification==='unverified') {
-        if(source.ocr[item.page]==='' || source.alternateOcr[item.page]==='')
+        if(source.ocr?.[item.page]==='' || source.alternateOcr?.[item.page]==='')
           throw Object.assign(Error('Could not read the cited page.'),{failureKind:'unreadable'});
         throw Error('No independent reading of the cited page was available.');
       }
@@ -113,8 +113,9 @@ export class DocumentAnalysisService {
     return (await this.analyzeForIssues([issue],files)).get(issue);
   }
 
-  async analyzeForIssues(issues,files,{check=()=>{},progress=()=>{},read,render}={}) {
-    const claims=issues.map((issue,i)=>({id:'I'+(i+1),issue,files:relevantEvidenceFiles(issue,files),evidence:[]}));
+  async analyzeForIssues(issues,files,{check=()=>{},progress=()=>{},read,render,retained}={}) {
+    const claims=issues.map((issue,i)=>({id:'I'+(i+1),issue,files:relevantEvidenceFiles(issue,files),
+      evidence:retained?.get(issue)?.map(item=>({...item,reused:true})) || []}));
     const failed=(target,file,reason,failureKind='unreadable',page=null)=>target.evidence.push({document:file.fileName,sourceType:file.fileType,
       field:'documentAnalysisStatus',value:'Processing Error',finding:reason,failureKind,quotedText:'',page,documentTypes:[]});
     const inspect=async(chunks,problems)=>{
@@ -132,13 +133,31 @@ export class DocumentAnalysisService {
           parts,chunks.reduce((sum,c)=>sum+c.pageCount,0));
         findings=(typeof raw==='string'?JSON.parse(raw):raw)?.evidence;
       } catch(error) {
-        if(error.pause) throw error;
-        if(!error.incomplete && !(error instanceof SyntaxError)) throw error;
+        // Incomplete batches get one focused attempt per affected file.
+        // Cancellation, quota, connection and storage errors belong to the run.
+        if(error.pause || error.code) throw error;
       }
       const incomplete=!Array.isArray(findings);
       if(incomplete) findings=[];
       for(const source of chunks) {
         check();
+        try {
+          await inspectSource(source,targets,findings,incomplete,problems);
+        } catch(error) {
+          if(error.pause || error.code) throw error;
+          // A local PDF reader or verifier failure must not discard the
+          // other sources in the batch or convert an unchecked page to a pass.
+          if(!problems) {
+            const retry=source.targets.map(target=>citationProblem(source,target,{},'Source verification interrupted.','incomplete'));
+            progress('Rechecking '+source.file.fileName);
+            await inspect([source],retry);
+          } else {
+            for(const target of source.targets) failed(target,source.file,'Could not finish checking this source.','verification');
+          }
+        }
+      }
+    };
+    const inspectSource=async(source,targets,findings,incomplete,problems)=>{
         // Exact unique names remain compatible with older cached responses.
         // An ID may recover a spelling difference, never override another file.
         const relevant=findings.filter(item=>item && (item.sourceId!=null?
@@ -204,14 +223,13 @@ export class DocumentAnalysisService {
           if(focused) {
             progress('Rechecking '+source.file.fileName);
             await inspect([focused],retry);
-            continue;
+            return;
           }
         }
         for(const problem of problems||retry) {
           if(!resolved.has(problem) || problem.blocked)
             failed(problem.target,source.file,problem.reason+(problems?' Recheck unresolved.':''),problem.kind,problem.page);
         }
-      }
     };
     let batch=[],bytes=0,pages=0,characters=0;
     const flush=async()=>{
@@ -219,7 +237,7 @@ export class DocumentAnalysisService {
       batch=[];bytes=0;pages=0;characters=0;
     };
     for(const [index,file] of files.entries()) {
-      const targets=claims.filter(c=>c.files.includes(file));
+      const targets=claims.filter(c=>c.files.includes(file) && !c.evidence.some(row=>row.reused && row.document===file.fileName));
       if(!targets.length) continue;
       check();
       const chunks=sourceChunks(file);
@@ -228,6 +246,7 @@ export class DocumentAnalysisService {
         try {
           next=await chunks.next();
         } catch(error) {
+          if(error.pause) throw error;
           for(const target of targets) failed(target,file,/exceeds Gemini/.test(error.message)?
             'A PDF page was too large to analyze.':'Could not read the source.');
           break;

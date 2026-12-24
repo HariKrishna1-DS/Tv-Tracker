@@ -243,9 +243,10 @@ async function saveAndConfirmAssistant(tab,view) {
 }
 
 function reportAccessError(kind,status) {
-  const source = kind === 'tasks' ? 'the order’s Tasks page' : 'the Typing Module';
+  const source = kind === 'tasks' ? 'Tasks' : 'Typing Module';
   const details = status ? ` (HTTP ${status})` : '';
-  return Object.assign(Error(`TitleVision denied access to ${source}${details}.`), {code:'REPORT_ACCESS_DENIED'});
+  const action = status===401 ? 'Check your TitleVision login.' : 'Try a local report.';
+  return Object.assign(Error(`Typed Report · ${source} access denied${details}. ${action}`), {code:'REPORT_ACCESS_DENIED'});
 }
 
 // A redirect to an unavailable report is a problem with this order only.
@@ -528,7 +529,18 @@ export class Portal {
       this.progress('Reading '+file.name);
       let retrieved=false;
       try {
-        const source={fileName:file.name,fileType:file.type,bytes:await this.attachment(file),
+        let bytes;
+        try {bytes=await this.attachment(file);}
+        catch(error) {
+          // Repeat only a transient read, through the same listing checks.
+          // Never repeat a blocked request, redirect or form action.
+          if(error.pause || !/download timed out|incomplete attachment\.|download failed \((?:408|500|502|503|504)\)/i.test(error.message)) throw error;
+          this.progress('Retrying '+file.name);
+          await sleep(750);
+          this.check();
+          bytes=await this.attachment(file);
+        }
+        const source={fileName:file.name,fileType:file.type,bytes,
           location:file.location,timestamp:file.timestamp};
         retrieved=true;
         if(source.fileType==='TYPED_REPORT') await verifyReport(source);
@@ -565,7 +577,7 @@ export class Portal {
         } catch(error) {
           if(error.pause) throw error;
           failed.push(error.code==='REPORT_ACCESS_DENIED' ?
-            'Typed Report · Access denied (HTTP 403). Try a local report.'
+            error.message
             : 'Typed Report unavailable in attachments and the Typing Module');
         }
       }
