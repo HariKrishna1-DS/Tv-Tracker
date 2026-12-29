@@ -5,6 +5,7 @@ const require = createRequire(import.meta.url);
 const puppeteer = require('puppeteer-core');
 const { browserOptions, launchBrowser } = require('../browser_options.cjs');
 const { signIn, readCapture, openQueueFromRvsi } = require('../scrape_datatrace.js');
+const { refreshQueue } = require('../refresh_queue.cjs');
 const target = process.env.DATATRACE_QUEUE_URL || require('../sync_config.json').queue_url;
 
 // A disconnected Edge process can leave Page.isClosed() false even though
@@ -28,6 +29,9 @@ export function readFailure(error) {
 // A single app-owned browser. A refresh may serve two readers, but a finished
 // traversal is never reused as evidence for an approval or verification.
 export class PortalSession {
+  constructor(headlessOverride) {
+    this.headlessOverride = headlessOverride;
+  }
   generation = 0;
   readers = new Set();
 
@@ -43,7 +47,13 @@ export class PortalSession {
     if (this.closing) await this.closing;
     if (!this.opening) {
       const options = browserOptions();
+      if (this.headlessOverride !== undefined) options.headless = this.headlessOverride;
       if (!process.env.DATATRACE_USERNAME || !process.env.DATATRACE_PASSWORD) options.headless = false;
+      if (this.headlessOverride === true && options.headless) {
+        options.args = options.args.filter(arg => arg !== '--start-maximized');
+        options.args.push('--window-size=1920,1080', '--disable-background-timer-throttling',
+          '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows');
+      }
       this.headless = options.headless;
       const opening = launchBrowser(puppeteer, options).then(browser => {
         this.generation++;
@@ -106,6 +116,18 @@ export class PortalSession {
         throw Object.assign(new Error('Your TitleVision session expired. Sign in and preview again.'), {code:'TV_SIGN_IN_REQUIRED'});
       }
       throw new Error('TitleVision redirected the page. Reconnect and preview again.');
+    }
+  }
+
+  async prepareClarificationQueue(page) {
+    // A signed-in queue can initially contain only the Refresh View form.
+    // Use a timed poll so a hidden window never depends on animation frames.
+    await page.waitForFunction(() => /You are currently logged in as\s+/i.test(document.body?.innerText || ''),
+      {timeout:30000, polling:250});
+    const refresh = await page.$('input[value="Refresh View"]');
+    if (refresh && await refresh.evaluate(button => !button.disabled && !!button.getClientRects().length &&
+        !document.querySelector('#btnPopCancelOk')?.getClientRects().length)) {
+      await refreshQueue(page, '#ctl00_ContentPlaceHolder1_pnlResults', 45000, {polling:250, allowEmpty:true});
     }
   }
 

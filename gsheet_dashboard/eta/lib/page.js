@@ -48,6 +48,9 @@ export async function pageCommand(command, arg = {}, serializeErrors = false) {
     must(!arg.account || account === arg.account, 'The signed-in account changed. Preview again.');
     return account;
   };
+  if (command === 'clarification') {
+    await wait(() => document.body && $(products), 'The order overview did not load. Try the clarification check again.');
+  }
   const account = readAccount();
   if (command === 'account') return { account };
   if (command === 'discover') {
@@ -84,23 +87,57 @@ export async function pageCommand(command, arg = {}, serializeErrors = false) {
     }
     throw new Error('TitleVision blocked the task queue with an Order Task Alert. Check the queue before continuing.');
   };
+  // Clarification checks can encounter a different Telerik grid ID. Match the
+  // visible task table by its identity columns inside the authenticated panel.
+  const taskColumns = ['Order Number','Product','Arrival Time','Task Status'];
+  const taskHeader = table => [...table.rows].find(row => {
+    const names = [...row.cells].map(cell => text(cell).replace(/\*$/, '').trim());
+    return taskColumns.every(name => names.includes(name));
+  });
+  const taskGrid = () => {
+    const standard = $(queue);
+    if (!arg.clarification) return standard;
+    const panel = $(C + 'pnlResults');
+    const tables = panel ? all('table', panel) : [];
+    if (panel?.tagName === 'TABLE') tables.push(panel);
+    if (standard && !tables.includes(standard)) tables.push(standard);
+    const matches = tables.filter(table => visible(table) && taskHeader(table));
+    must(matches.length <= 1, 'More than one task grid is visible. Check the TitleVision queue.');
+    return matches[0];
+  };
+  const taskCount = () => text($(C + 'lblTaskRecordCount')).match(/([\d,]+)\s+Record/i) ||
+    (arg.clarification && text($(C + 'pnlResults')).match(/([\d,]+)\s+items?\s+in\s+[\d,]+\s+pages?/i));
   const queueData = () => {
     checkQueueAlert();
-    const table = $(queue); must(visible(table), 'The task queue is not visible.');
-    const headers = all('thead th', table).map(text);
+    const table = taskGrid(); must(visible(table), 'The task queue is not visible.');
+    const headers = arg.clarification ? [...taskHeader(table).cells].map(text) : all('thead th', table).map(text);
     const slaIndex = headers.findIndex(h => h.replace(/\*/g, '').trim() === 'SLA Expiration');
     const etaIndex = headers.findIndex(h => h.replace(/\*/g, '').trim() === 'ETA');
     const commentIndex = headers.findIndex(h => h.replace(/\*/g, '').trim() === 'ETA Comments');
-    const rows = all('tr', table).filter(r => r.querySelector('a[title="Order Overview"]')).map(r => {
+    const link = arg.clarification ? 'a[title="Order Overview"],a[href*="OrderOverview.aspx?" i]' : 'a[title="Order Overview"]';
+    const rows = (arg.clarification ? [...table.rows] : all('tr', table)).filter(r => r.querySelector(link)).map(r => {
       const cells = [...r.children].filter(e => e.tagName === 'TD');
       const isRed = cell => !!cell && [cell, ...all('*', cell)].some(e => {
         if (!text(e) || !visible(e)) return false;
         const rgb = getComputedStyle(e).color.match(/[\d.]+/g)?.map(Number);
         return rgb && rgb[0] >= 128 && rgb[0] > rgb[1] * 1.5 && rgb[0] > rgb[2] * 1.5;
       });
-      return { cells: cells.map((c, i) => i === commentIndex ? etaComment(c) : text(c)), href: r.querySelector('a[title="Order Overview"]').getAttribute('href'), sla_red: isRed(cells[slaIndex]), eta_red: isRed(cells[etaIndex]) };
+      const readCell = (cell, index) => {
+        if (!arg.clarification) return index === commentIndex ? etaComment(cell) : text(cell);
+        const shown = text(cell);
+        if (!/(?:\.{2,}|…)$/.test(shown)) return shown;
+        const prefix = shown.replace(/(?:\.{2,}|…)$/, '').trim().toLowerCase();
+        for (const node of [cell, ...all('[title],[data-original-title],[aria-label]', cell)]) {
+          for (const key of ['title', 'data-original-title', 'aria-label']) {
+            const full = node.getAttribute(key)?.trim();
+            if (prefix && full?.toLowerCase().startsWith(prefix) && full.length > shown.length) return full;
+          }
+        }
+        return shown;
+      };
+      return { cells: cells.map(readCell), href: r.querySelector(link).getAttribute('href'), sla_red: isRed(cells[slaIndex]), eta_red: isRed(cells[etaIndex]) };
     });
-    const count = text($(C + 'lblTaskRecordCount')).match(/([\d,]+)\s+Record/);
+    const count = taskCount();
     must(count, 'The total task count could not be read.');
     const root = table.closest('.RadGrid') || table.parentElement;
     const pageNumbers = all('.rgCurrentPage, [aria-current="page"]', root).filter(visible).map(text).filter(t => /^\d+$/.test(t)).map(Number);
@@ -113,12 +150,19 @@ export async function pageCommand(command, arg = {}, serializeErrors = false) {
     return JSON.stringify(data.rows.map(row => [row.href, ...indexes.map(i => row.cells[i])]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
   };
   if (command === 'queue') {
-    await wait(() => { checkQueueAlert(); return visible($(queue)); }, 'The task queue did not load. Check the queue in TitleVision and refresh the preview.');
+    await wait(() => {
+      checkQueueAlert();
+      if (!arg.clarification) return visible($(queue));
+      const count = taskCount();
+      return count && (taskGrid() || (Number(count[1]) === 0 && visible($(C + 'pnlResults')) &&
+        /no (?:records?|results?|tasks?|items?) (?:found|available|to display)/i.test(text($(C + 'pnlResults')))));
+    }, 'The task queue did not load. Check the queue in TitleVision and refresh the preview.', arg.clarification ? 35000 : 25000);
+    if (arg.clarification && !taskGrid()) return {account, headers:taskColumns,rows:[],total:0};
     return queueData();
   }
   if (command === 'next' || command === 'first') {
     const before = queueData(), previous = pageIdentity(before), name = command === 'next' ? /^Next Page$/i : /^First Page$/i;
-    const table = $(queue), root = table.closest('.RadGrid') || table.parentElement;
+    const table = taskGrid(), root = table.closest('.RadGrid') || table.parentElement;
     const navigation = all('a,button,input', root).filter(e => visible(e) && name.test(e.getAttribute('aria-label') || e.title || e.value || text(e)) && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
     // Telerik may repeat its pager above and below the grid. Both navigate the
     // same queue; use the first enabled matching control inside this grid.
@@ -126,7 +170,7 @@ export async function pageCommand(command, arg = {}, serializeErrors = false) {
     navigation[0].click();
     return await wait(() => {
       checkQueueAlert();
-      if (!visible($(queue))) return false;
+      if (!visible(taskGrid())) return false;
       const current = queueData();
       if (pageIdentity(current) === previous) return false;
       if (before.page_number && current.page_number) {
@@ -154,7 +198,19 @@ export async function pageCommand(command, arg = {}, serializeErrors = false) {
       const next = r.nextElementSibling;
       const reviewPending = next && !/^ctl00_ContentPlaceHolder1_grdWorkflowInstances_ctl00__\d+$/.test(next.id || '') &&
         all('[id$="_grdTasks_ctl00"] tr', next).some(task => /^ETAReview\s*\((?:Available\b|In Progress\b|Suspended\b)/i.test(text(task)));
-      return { product: c[2], external_id: c[3], arrival: c[7], sla: c[13], alarm_id: alarm?.id || '', completed: c[9], delivered: c[10], cancelled: c[11], suspended: c[12], alarm_action: alarm?.getAttribute('onclick') || '', public_id: r.querySelector('[id$="_hdnPublicWorkflowInstanceId"]')?.value || '', ...(reviewPending ? { eta_review_pending: true } : {}) };
+      const tasks = [];
+      if (command === 'clarification' && next && !/^ctl00_ContentPlaceHolder1_grdWorkflowInstances_ctl00__\d+$/.test(next.id || '')) {
+        for (const grid of all('[id$="_grdTasks_ctl00"]', next)) {
+          const cols = [...(grid.tHead?.rows[0]?.cells || [])].map(text);
+          const start = cols.indexOf('Arrival Time'), end = cols.indexOf('Completed Time');
+          if (start < 0 || end < 0) continue;
+          for (const body of grid.tBodies) for (const task of body.rows) {
+            if (task.cells.length !== cols.length || !text(task.cells[start])) continue;
+            tasks.push({arrival:text(task.cells[start]), completed:text(task.cells[end])});
+          }
+        }
+      }
+      return { product: c[2], external_id: c[3], arrival: c[7], sla: c[13], alarm_id: alarm?.id || '', completed: c[9], delivered: c[10], cancelled: c[11], suspended: c[12], alarm_action: alarm?.getAttribute('onclick') || '', public_id: r.querySelector('[id$="_hdnPublicWorkflowInstanceId"]')?.value || '', ...(tasks.length ? {tasks} : {}), ...(reviewPending ? { eta_review_pending: true } : {}) };
     });
     must(records.length, 'No product rows could be read.'); return records;
   };
@@ -200,19 +256,26 @@ export async function pageCommand(command, arg = {}, serializeErrors = false) {
     must(rows.length || text(root).includes('You have no reminders set.'), 'The existing reminder list is unreadable.');
     return rows;
   };
+  let firstComment = null;
   const readNotes = () => {
     const table = $(notesTable), product = $(C + 'OrderCommentControl1_ProductsDdl');
     must(table && product && /^(?:all|<all>)$/i.test(product.selectedOptions[0]?.textContent.trim()), 'Show ALL product comments before previewing.');
     const headers = [...(table.rows[0]?.cells || [])].map(text);
     must(headers.length === 4 && headers[0].startsWith('Flag') && headers[1].startsWith('TimeStamp') && headers[2].startsWith('User'), 'The order Comments columns changed.');
     must(all('select', table).every(s => /^(?:all|<all>)$/i.test(s.selectedOptions[0]?.textContent.trim())), 'Show all timestamps, users and flags in Comments.');
-    return [...table.rows].slice(1).map(r => {
-      const c = [...r.cells].map(text); must(c.length === 4 && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(c[1]), 'Comments are paginated or have unreadable timestamps. Show all comments.');
-      const d = new Date(c[1].replace(' ', 'T') + ':00Z'); must(!isNaN(d) && d.toISOString().slice(0, 16).replace('T', ' ') === c[1], 'A comment timestamp is invalid.');
+    return [...table.rows].slice(1).map((r,index) => {
+      const c = [...r.cells].map(text); must(c.length === 4 && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(c[1]), 'Comments are paginated or have unreadable timestamps. Show all comments.');
+      const d = new Date(c[1].replace(' ', 'T') + (c[1].length === 16 ? ':00Z' : 'Z')); must(!isNaN(d) && d.toISOString().slice(0, c[1].length).replace('T', ' ') === c[1], 'A comment timestamp is invalid.');
+      if (command === 'clarification' && index === 0) firstComment = {timestamp:c[1],user:c[2],text:c[3]};
       return { timestamp: c[1], text: c[3] };
     }).filter(n => n.text);
   };
   await wait(() => $(products), 'The order overview did not load.'); identity();
+  if (command === 'clarification') {
+    const workflows = readProducts();
+    try { return { workflows, notes: readNotes(), firstComment }; }
+    catch (error) { return { workflows, notes: [], firstComment, notes_issue: error.message }; }
+  }
   if (command === 'inspect') {
     const snapshot = { workflows: readProducts(), reminders: readReminders(), notes: [], notes_issue: '' };
     // One order snapshot can be reused for blank and overdue sibling products.

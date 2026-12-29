@@ -5,6 +5,7 @@ import { session } from './session.js';
 console.log = console.debug = console.info = console.error;
 let controller;
 let capturing = false;
+let clarificationCheck;
 let lastActivity = Date.now();
 const send = message => process.stdout.write(JSON.stringify(message) + '\n');
 
@@ -19,7 +20,18 @@ async function handle({ id, kind, data, target }) {
       capturing = id;
       try { result = await session.captureRows(); }
       finally { capturing = false; }
+    } else if (kind === 'clarifications') {
+      if (clarificationCheck) throw Error('A clarification check is already running.');
+      const controller = new AbortController();
+      clarificationCheck = { id, controller };
+      try {
+        const { checkClarifications } = await import('./clarifications.js');
+        result = await checkClarifications(data, controller.signal);
+      } finally {
+        clarificationCheck = null;
+      }
     } else if (kind === 'cancel') {
+      if (target === clarificationCheck?.id) clarificationCheck.controller.abort();
       if (target === capturing) session.cancelCapture();
       return;
     } else {
@@ -43,6 +55,7 @@ async function handle({ id, kind, data, target }) {
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on('line', line => handle(JSON.parse(line)));
 input.on('close', async () => {
+  clarificationCheck?.controller.abort();
   await session.close().catch(() => {});
   controller?.close();
   process.exit(0);

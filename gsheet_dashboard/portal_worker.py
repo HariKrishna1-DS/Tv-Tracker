@@ -135,7 +135,7 @@ class PortalWorker:
         key = uuid.uuid4().hex
         future = Future()
         cancelled = False
-        deadline = time.monotonic() + (900 if kind == 'capture' else 180)
+        deadline = time.monotonic() + (900 if kind in ('capture', 'clarifications') else 180)
         try:
             with self.lock:
                 if self.process is None:
@@ -152,7 +152,7 @@ class PortalWorker:
                         self.send(child, dict(kind='cancel', target=key))
                         cancelled = True
                     if time.monotonic() > deadline:
-                        if kind == 'capture':
+                        if kind in ('capture', 'clarifications'):
                             self.send(child, dict(kind='cancel', target=key))
                         raise RuntimeError('Portal request timed out. Check the current operation before retrying.')
             if cancelled:

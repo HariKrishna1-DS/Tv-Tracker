@@ -156,7 +156,7 @@ function Connections({onClose,running,initialTab='connections',sheetSyncSetup=fa
   </Dialog>;
 }
 
-const PAGES=[['captures','Saved captures'],['daily','Daily Orders'],['monthly','Monthly Orders'],['sla','SLA Status'],['eta','SLA/ETA Update'],['capacity','Capacity Report'],['changes','Changes between captures']];
+const PAGES=[['captures','Saved captures'],['daily','Daily Orders'],['monthly','Monthly Orders'],['sla','SLA Status'],['clarifications','Clarification Orders'],['eta','SLA/ETA Update'],['capacity','Capacity Report'],['changes','Changes between captures']];
 export function DesktopTools({reportMode,onNavigate,onImport,running}) {
   const [settings,setSettings]=useState(false),[commands,setCommands]=useState(false),[query,setQuery]=useState(''),[settingsTab,setSettingsTab]=useState('connections');
   const [sheetSyncSetup,setSheetSyncSetup]=useState(false),[etaSetup,setEtaSetup]=useState(false);
