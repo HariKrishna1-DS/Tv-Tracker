@@ -1,0 +1,324 @@
+import React, {useEffect, useRef, useState} from 'react';
+import {ArrowDown, ArrowUp, ArrowUpDown, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight,
+  CircleX, Clock3, Download, Hourglass, Layers, LoaderCircle, MessageSquareText, RefreshCw, Search,
+  TriangleAlert, X} from 'lucide-react';
+import {api} from './workspaceUtils';
+import {dateLabel, easternDay, exportCycles, periodDates, periods, portalDate, portalTime, remaining, sortedCycles} from './clarificationReport';
+import './clarificationOrders.css';
+
+const endpoint = '/api/desktop/clarifications';
+const localTime = new Intl.DateTimeFormat('en-IN', {
+  timeZone:'Asia/Kolkata', day:'numeric', month:'short', hour:'numeric', minute:'2-digit', second:'2-digit', hour12:true
+});
+const intervals = [5,10,15,30,60];
+const pageSize = 50;
+const cards = [
+  ['all','Total Clarifications','Unique orders',Layers,()=>true],
+  ['within','Within SLA','Received within SLA',CheckCircle2,r=>r.receiptStatus==='SLA Positive'],
+  ['outside','Outside SLA','Received after SLA',CircleX,r=>r.receiptStatus==='SLA Negative'],
+  ['waiting','Waiting for Clarification','Response pending',Hourglass,r=>r.waiting],
+  ['missed','Missed SLA','Received within SLA but completed after SLA',TriangleAlert,r=>r.missed],
+  ['completed','Completed Within SLA','Received and completed within SLA',CheckCircle2,r=>r.completedWithin]
+];
+const unique = list => new Set(list.map(r=>r.number.trim().toLowerCase())).size;
+
+function ProcessTimer({data}) {
+  const [now,setNow] = useState(Date.now);
+  useEffect(()=>{
+    if (!data.running) return;
+    setNow(Date.now());
+    const timer=setInterval(()=>setNow(Date.now()),1000);
+    return ()=>clearInterval(timer);
+  },[data.running,data.started]);
+  const ms=data.running?now-data.started:data.duration;
+  const seconds=Math.max(0,Math.floor(ms/1000));
+  const clock=[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60]
+    .map(value=>String(value).padStart(2,'0')).join(':');
+  return <span className="cl-duration">{data.running?'Elapsed time':'Last run time'}
+    <strong role="timer">{Number.isFinite(ms)?clock:'—'}</strong>
+    {data.automatic!=null && (data.automatic?'Automatic':'Manual')}</span>;
+}
+
+const activeQueue = 'Active Queue';
+
+function Period({period,range,apply,activeCount}) {
+  const [draft,setDraft]=useState(null);
+  const [from,to]=range;
+  return <div className="cl-period">
+    <strong><CalendarDays size={18}/>Clarification Data Period</strong>
+    <div className="cl-choices">
+      <button type="button" aria-pressed={!draft && period===activeQueue}
+        title="All active clarification orders from the last successful check, across all dates"
+        onClick={()=>{setDraft(null);apply(activeQueue);}}>Active Queue ({activeCount})</button>
+      {periods.map(name=><button key={name} type="button" aria-pressed={draft?name==='Custom Date':period===name}
+        onClick={()=>{
+          if(name==='Custom Date') setDraft(range);
+          else {setDraft(null);apply(name);}
+        }}>{name}</button>)}
+      {!draft && period!==activeQueue && <button type="button" className="cl-date-label" onClick={()=>setDraft(range)}>
+        <CalendarDays size={15}/>{dateLabel(from)}{from!==to && ' – '+dateLabel(to)}</button>}
+    </div>
+    {draft && <form className="cl-custom" onSubmit={event=>{
+      event.preventDefault();
+      apply('Custom Date',draft);
+      setDraft(null);
+    }}>
+      <label>From <input aria-label="From date" type="date" required value={draft[0]}
+        onChange={e=>setDraft([e.target.value,draft[1]])}/></label>
+      <label>To <input aria-label="To date" type="date" min={draft[0]} required value={draft[1]}
+        onChange={e=>setDraft([draft[0],e.target.value])}/></label>
+      <button type="submit" className="primary">Apply</button>
+      <button type="button" className="secondary" onClick={()=>setDraft(null)}>Cancel</button>
+    </form>}
+  </div>;
+}
+
+function Controls({data,update,config,setConfig,dirty,pending,children}) {
+  const [editingMinutes,setEditingMinutes]=useState(false);
+  const custom=config.mode==='interval' && (editingMinutes || !intervals.includes(config.minutes));
+  const selected=config.mode==='interval'?(custom?'custom':String(config.minutes)):config.mode;
+  function choose(value) {
+    setEditingMinutes(value==='custom');
+    if(value==='daily') setConfig({...config,mode:'daily',times:config.times.filter(Boolean).length?config.times.filter(Boolean):['09:00']});
+    else if(value==='custom') setConfig({...config,mode:'interval',minutes:Number(config.minutes)||10});
+    else update({...data.config,mode:value==='off'?'off':'interval',minutes:Number(value)||data.config.minutes});
+  }
+  const change=patch=>setConfig({...config,...patch});
+  const busy=pending || data.running;
+  return <section className="cl-controls" aria-label="Clarification controls">
+    <div className="cl-top">
+      <label className="cl-interval"><strong><Clock3 size={18}/>Automatic Check Interval</strong>
+        <select disabled={busy} aria-label="Automatic Check Interval" value={selected} onChange={e=>choose(e.target.value)}>
+          <option value="off">Off</option>
+          {intervals.map(n=><option key={n} value={n}>{n} Minutes</option>)}
+          <option value="custom">Custom interval</option><option value="daily">Daily times (IST)</option>
+        </select>
+      </label>
+      {children}
+      <div className="cl-schedule" role="status">
+        Last Successful Check<strong>{data.last?localTime.format(data.last)+' IST':'None yet'}</strong>
+        Next Check<strong>{!data.due?'Off':!data.available?'Waiting for login':data.due<=Date.now()?'Pending':localTime.format(data.due)+' IST'}</strong>
+      </div>
+    </div>
+    <form onSubmit={event=>{
+      event.preventDefault();
+      setEditingMinutes(false);
+      update({...config,minutes:Number(config.minutes)||10});
+    }}>
+      <fieldset disabled={busy} className="cl-actions">
+        <button type="button" role="switch" aria-checked={config.headless} aria-label="Headless" title="Hide the browser during checks"
+          onClick={()=>dirty?change({headless:!config.headless}):update({...config,headless:!config.headless})}>
+          <span aria-hidden="true"/>Headless {config.headless?'on':'off'}</button>
+        {custom && <label>Minutes <input type="number" min="1" max="1440" step="1" required
+          value={config.minutes} onChange={e=>change({minutes:e.target.value})}/></label>}
+        {config.mode==='daily' && <>
+          {config.times.map((time,i)=><div className="inline" key={i}>
+            <input aria-label={'Check time '+(i+1)+' IST'} type="time" value={time} required
+              onChange={e=>change({times:config.times.map((t,j)=>j===i?e.target.value:t)})}/>
+            {config.times.length>1 && <button type="button" aria-label={'Remove time '+(i+1)}
+              onClick={()=>change({times:config.times.filter((_,j)=>j!==i)})}><X size={15}/></button>}
+          </div>)}
+          <button type="button" className="secondary" onClick={()=>change({times:[...config.times,'']})}>Add time</button>
+        </>}
+        {dirty && <><button type="submit" className="primary">Save settings</button>
+          <button className="secondary" type="button" onClick={()=>{setConfig(null);setEditingMinutes(false);}}>Cancel changes</button></>}
+      </fieldset>
+      <ProcessTimer data={data}/>
+      <button type="button" className="primary" disabled={!data.available || busy || !!dirty}
+        onClick={()=>update({action:'check'})}>
+        {data.running?<LoaderCircle className="spin" size={16}/>:<RefreshCw size={16}/>}
+        {data.running?'Checking…':'Check now'}
+      </button>
+    </form>
+  </section>;
+}
+
+function Stamp({value}) {
+  return value?<>{portalDate.format(value)}<br/>{portalTime.format(value)}</>:'—';
+}
+
+function Badge({value,positive}) {
+  return value?<span className="cl-badge" data-tone={positive?'positive':'negative'}>{value}</span>:'—';
+}
+
+function Cycle({row}) {
+  const [expanded,setExpanded]=useState(false);
+  const note=row.firstComment;
+  return <>
+    <tr>
+      <td className="cl-queue-date">{row.out?<time dateTime={easternDay(row.out)}>{portalDate.format(row.out)}</time>:'—'}</td>
+      <td><button type="button" className="cl-order" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}
+          title="View clarification details"><ChevronRight size={14}/>{row.number}</button>
+        <div>{row.product}</div>{row.issue && <small className="cl-review">{row.cancelled?'Cancelled':'Needs review'}</small>}
+        {row.waiting && row.active===false && <small className="cl-review">Outside active queue</small>}</td>
+      {['arrival','sla','out','received'].map(key=><td key={key}><Stamp value={row[key]}/></td>)}
+      <td><Badge value={row.remainingMs==null?null:remaining(row.remainingMs)} positive={row.remainingMs>=0}/></td>
+      <td><Stamp value={row.completed}/></td>
+      <td>{row.waiting?<span className="cl-badge" data-tone="waiting">Waiting for Clarification</span>:
+        <Badge value={row.receiptStatus} positive={row.receiptStatus==='SLA Positive'}/>}</td>
+      <td><Badge value={row.completionStatus} positive={row.completionStatus==='SLA Positive'}/></td>
+    </tr>
+    {expanded && <tr className="cl-detail"><td colSpan={10}>
+      <strong>{row.reason}</strong>
+      {row.issue && <div className="cl-review">{row.issue}</div>}
+      {note && <div>{note.timestamp} · {note.user}<p>{note.text}</p></div>}
+    </td></tr>}
+  </>;
+}
+
+function Results({rows,range,checked,queue}) {
+  const [from,to]=range;
+  const [filter,setFilter]=useState('all');
+  const [search,setSearch]=useState('');
+  const [reason,setReason]=useState('');
+  const [page,setPage]=useState(0);
+  const [sort,setSort]=useState({key:'out',ascending:false});
+  const query=search.trim().toLowerCase();
+  const undated=queue?[]:rows.filter(row=>!row.out);
+  const scoped=rows.filter(row=>{
+    if (queue) return row.active;
+    if (!row.out) return false;
+    const day=easternDay(row.out);
+    return from<=day && day<=to;
+  });
+  const matching=scoped.filter(row=>(!reason || row.reason===reason) &&
+    [row.number,row.product,row.reason,row.firstComment?.user,row.firstComment?.text]
+      .some(text=>text?.toLowerCase().includes(query))
+  );
+  const card=cards.find(([name])=>name===filter);
+  const reviews=matching.filter(row=>row.issue);
+  const visible=sortedCycles(filter==='review'?reviews:matching.filter(card?card[4]:row=>row.runGroup===filter),sort);
+  const current=Math.min(page,Math.max(0,Math.ceil(visible.length/pageSize)-1));
+  const display=visible.slice(current*pageSize,(current+1)*pageSize);
+  function select(name) {setFilter(name===filter?'all':name);setPage(0);}
+  function heading(key,name,label) {
+    const active=sort.key===key;
+    const Icon=!active?ArrowUpDown:sort.ascending?ArrowUp:ArrowDown;
+    return <th aria-sort={!active?'none':sort.ascending?'ascending':'descending'}>
+      <button type="button" onClick={()=>{setSort({key,ascending:!active || !sort.ascending});setPage(0);}}>
+        {name}<Icon size={14}/></button>{label && <small>{label}</small>}</th>;
+  }
+  return <>
+    <div className="cl-cards" role="group" aria-label="Filter clarification cycles">
+      {cards.map(([name,title,subtitle,Icon,predicate])=>{
+        const count=name==='all'?unique(matching):matching.filter(predicate).length;
+        return <button type="button" key={name} data-card={name} aria-pressed={filter===name}
+          title={subtitle} aria-description={subtitle} aria-label={title+' '+count} onClick={()=>select(name)}>
+          <Icon size={19}/><strong>{title}</strong><b>{count}</b>
+        </button>;
+      })}
+    </div>
+    <section className="cl-history">
+      <div className="cl-list-head">
+        <h1>Clarification Orders ({unique(visible)})</h1>
+        <div className="cl-search"><Search size={17}/>
+          <input type="search" aria-label="Search clarifications" placeholder="Search by Order No., Product or Reason"
+            value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/></div>
+        <button type="button" className="secondary" disabled={!visible.length}
+          onClick={()=>exportCycles(visible,from,to,queue)}><Download size={16}/>Export</button>
+      </div>
+      <div className="cl-meta">
+        <span>{visible.length} {visible.length===1?'cycle':'cycles'} · {queue?'Active across all dates':'Filtered by Out Time'} · US Eastern time</span>
+        {queue && ['Workflow Suspended','Task Suspended - Cannot Complete Order','Blocked'].map(name=>{
+          const count=unique(scoped.filter(row=>row.reason===name));
+          return (count>0 || name===reason) && <button key={name} type="button" title={name}
+            aria-pressed={reason===name} onClick={()=>{setReason(reason===name?'':name);setFilter('all');setSearch('');setPage(0);}}>
+            {name.split(' - ')[0]} {count}</button>;
+        })}
+        {['new','existing'].map(group=><button type="button" key={group}
+          aria-pressed={filter===group} onClick={()=>select(group)}
+          title="Active orders compared with the previous successful check">
+          {group==='new'?'New':'Existing'} {unique(matching.filter(row=>row.runGroup===group))}</button>)}
+        {(reviews.length>0 || filter==='review') && <button type="button" aria-pressed={filter==='review'}
+          onClick={()=>select('review')} title="Open an order to see the data issue">Needs review {reviews.length}</button>}
+        {(filter!=='all'||reason||query) && <button type="button" onClick={()=>{select('all');setReason('');setSearch('');}}>Clear filter <X size={13}/></button>}
+      </div>
+      {display.length?<div className="cl-scroll" tabIndex={0}>
+        <table aria-label="Clarification orders">
+          <thead><tr>
+            {heading('queueDate','Queue Date','(Out Time · ET)')}
+            {heading('number','Order / Product')}
+            {heading('arrival','Arrival Time','(from Title Vision)')}
+            {heading('sla','SLA / NB','(from Title Vision)')}
+            {heading('out','Out Time','(Clarification Sent)')}
+            <th>In Time<small>(Clarification Received)</small></th>
+            <th>SLA Remaining<small>(at Receipt)</small></th>
+            <th>Completed Time</th>
+            <th>SLA Status<small>(at Receipt)</small></th>
+            <th>SLA Status<small>(at Completion)</small></th>
+          </tr></thead>
+          <tbody>{display.map((row,i)=><Cycle key={[row.number,row.product,row.arrival,row.out,i].join('|')} row={row}/>)}</tbody>
+        </table>
+      </div>:<div className="cl-empty"><MessageSquareText size={27}/>
+        <strong>{!rows.length && !checked?'Ready for your first check':'No matching clarifications'}</strong>
+        {rows.length>0?'Try a wider date range or clear the filters.':'Choose Check now to read the TitleVision queue.'}
+      </div>}
+      {visible.length>pageSize && <div className="cl-pages">
+        <button className="icon-button" aria-label="Previous page" disabled={!current} onClick={()=>setPage(current-1)}><ChevronLeft size={16}/></button>
+        {current*pageSize+1}–{current*pageSize+display.length} of {visible.length}
+        <button className="icon-button" aria-label="Next page" disabled={(current+1)*pageSize>=visible.length} onClick={()=>setPage(current+1)}><ChevronRight size={16}/></button>
+      </div>}
+    </section>
+    {undated.length>0 && <details className="notice warning"><summary>{undated.length} missing Out Time · Excluded from date reports</summary>
+      {undated.map((r,i)=><div key={i}>{r.number} · {r.product} · {r.issue}</div>)}</details>}
+  </>;
+}
+
+export default function ClarificationOrders({desktop}) {
+  const [data,setData] = useState(null);
+  const [error,setError] = useState('');
+  const [loadError,setLoadError] = useState('');
+  const [draft,setDraft] = useState(null);
+  const dirty = draft && JSON.stringify(data?.config)!==JSON.stringify(draft);
+  const [pending,setPending] = useState(false);
+  const sequence = useRef(0);
+  useEffect(()=>{
+    if (!desktop || pending) return;
+    let timer;
+    const id = ++sequence.current;
+    async function poll() {
+      let delay=10000;
+      try {
+        const result = await api(endpoint);
+        if (result.running) delay=1000;
+        else if (result.due && result.available) delay=Math.min(10000,Math.max(1000,result.due-Date.now()+500));
+        if (sequence.current===id) {
+          setData(result);
+          setLoadError('');
+        }
+      } catch (err) {
+        if (sequence.current===id) setLoadError(err.message);
+      }
+      if (sequence.current===id) timer=setTimeout(poll,delay);
+    }
+    poll();
+    return ()=>{clearTimeout(timer);sequence.current++;};
+  },[desktop,pending]);
+  async function update(value) {
+    sequence.current++;
+    setPending(true);
+    setError('');
+    try {
+      setData(await api(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)}));
+      setDraft(current=>current===draft ? null : current);
+    } catch (err) { setError(err.message); }
+    finally { setPending(false); }
+  }
+  const [period,setPeriod]=useState('1 Day');
+  const [custom,setCustom]=useState(null);
+  const queue=period===activeQueue;
+  const range=periodDates(queue?'1 Day':period,easternDay(Date.now()),custom);
+  if (!desktop) return <p className="notice">Open the TV Tracker desktop app to check clarification orders in TitleVision.</p>;
+  return <div className="clarification-view">
+    {(error || loadError || data?.error) && <p role="alert" className="notice warning">{error || loadError || data.error}</p>}
+    {data && <>
+      {!data.available && <div className="notice">Save your TitleVision login to start checks. <button type="button" className="text-button"
+        onClick={()=>window.dispatchEvent(new Event('datatrace:settings'))}>Open settings</button></div>}
+      <Controls data={data} config={draft||data.config} dirty={dirty} update={update} pending={pending} setConfig={setDraft}>
+        <Period period={period} range={range} activeCount={unique(data.rows.filter(row=>row.active))}
+          apply={(name,dates)=>{setPeriod(name);setCustom(dates);}}/>
+      </Controls>
+      <Results key={period+range.join('/')} rows={data.rows} range={range} checked={data.last} queue={queue}/>
+    </>}
+  </div>;
+}

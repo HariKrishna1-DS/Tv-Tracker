@@ -30,6 +30,14 @@ body { background:var(--canvas); color:var(--text); }
 .workspace .topbar .report-mode button.active { background:var(--accent-soft); color:var(--accent); box-shadow:0 1px 3px #102a4310; }
 .topbar-report-source>.text-button { font-size:14px; font-weight:600; line-height:1.5; padding:4px 10px; color:var(--accent); }
 .workspace .topbar>.topbar-actions { grid-column:3; min-width:0; gap:8px; justify-content:flex-end; }
+.topbar-actions .release-notice { flex:0 0 100%; display:flex; justify-content:flex-end; }
+.release-notice button {
+  display:inline-flex; align-items:center; gap:7px; padding:4px 12px;
+  background:var(--accent-soft); color:var(--accent); border-radius:999px;
+  border:1px solid color-mix(in srgb,var(--accent) 32%,transparent);
+  font-size:12px; font-weight:650; line-height:18px; cursor:pointer;
+}
+.release-notice button:hover { background:var(--accent); color:var(--accent-on); }
 @media(max-width:1400px) {
   .workspace .topbar { grid-template-columns:minmax(0,1fr) auto; gap:10px 16px; }
   .workspace .topbar>.topbar-actions { grid-column:2; grid-row:1; }

@@ -214,12 +214,34 @@ test('check, download, and installation are three explicit user choices',async({
   expect(errors).toEqual([]);
 });
 
-test('background update discovery appears outside settings and opens the update panel',async({page})=>{
+test('background update discovery appears at the top right and opens the update panel',async({page},testInfo)=>{
   await setup(page);
   await page.getByRole('button',{name:'Close dialog',exact:true}).click();
+  const notice=page.locator('.release-notice button');
+  await expect(notice).toHaveCount(0);
   await page.evaluate(()=>window.emitUpdate({status:'available',version:'2.4.2',message:'Version 2.4.2 is available.'}));
-  await page.getByRole('button',{name:'Version 2.4.2 available',exact:true}).click();
+  await expect(notice).toHaveAccessibleName('New version v2.4.2');
+  for (const width of [1920,1280,768]) {
+    await page.setViewportSize({width,height:900});
+    const box=await notice.boundingBox();
+    const quick=await page.getByRole('button',{name:'Quick actions',exact:true}).boundingBox();
+    const settings=await page.getByRole('button',{name:'Settings',exact:true}).boundingBox();
+    expect(box.x+box.width).toBeCloseTo(settings.x+settings.width,0);
+    expect(box.y+box.height).toBeLessThanOrEqual(quick.y);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x+box.width).toBeLessThanOrEqual(width);
+    if(width===1920) await page.locator('.topbar-actions').screenshot({path:testInfo.outputPath('release-notice.png')});
+  }
+  await notice.click();
   await expect(page.getByRole('button',{name:'Download 2.4.2',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>window.updateCalls)).toEqual([]);
+  await page.getByRole('button',{name:'Close dialog',exact:true}).click();
+  await page.evaluate(()=>window.emitUpdate({status:'downloading',percent:52}));
+  await expect(notice).toHaveText('Downloading v2.4.2 · 52%');
+  await page.evaluate(()=>window.emitUpdate({status:'downloaded',percent:100}));
+  await expect(notice).toHaveText('v2.4.2 ready to install');
+  await notice.click();
+  await expect(page.getByRole('button',{name:'Install & open 2.4.2',exact:true})).toBeVisible();
   expect(await page.evaluate(()=>window.updateCalls)).toEqual([]);
 });
 
@@ -228,8 +250,10 @@ test('Reinstall downloads a newer same-version build and asks before installing'
   const button=page.getByRole('button',{name:'Reinstall',exact:true});
   await expect(button).toHaveCount(0);
   await page.evaluate(()=>window.emitUpdate({status:'available',version:'2.2.0',reupdate:true}));
+  await expect(page.locator('.release-notice button')).toHaveText('New build of v2.2.0');
   await expect(button).toBeVisible();
   await page.evaluate(()=>window.emitUpdate({status:'current',version:'',reupdate:false}));
+  await expect(page.locator('.release-notice')).toHaveCount(0);
   await expect(button).toHaveCount(0);
   await page.evaluate(()=>window.emitUpdate({status:'available',version:'2.2.0',reupdate:true}));
   await button.click();

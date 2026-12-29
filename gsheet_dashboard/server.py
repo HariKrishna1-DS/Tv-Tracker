@@ -203,6 +203,9 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
     scheduler_stop = threading.Event()
     maintenance = threading.Event()
     app.extensions['stop_scheduler'] = scheduler_stop
+    if desktop_mode:
+        from clarifications import register_clarifications
+        clarifications = register_clarifications(app, store, portal, maintenance)
     production_cache = ProductionCache(store.root.parent / 'production-cache.json', '|'.join((SPREADSHEET_ID, *TRACKER_TITLES)))
     app.extensions['production_cache'] = production_cache
 
@@ -386,7 +389,7 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
         with state_lock, portal.lock:
             if maintenance.is_set():
                 return jsonify(error='Workspace maintenance is running.'), 409
-            if writing and (gate.locked() or state['running'] or portal.active or portal.writing):
+            if writing and (gate.locked() or state['running'] or portal.active or portal.writing or clarifications.running):
                 return jsonify(error='Wait for the current job before applying updates.'), 409
             if writing:
                 portal.writing = True
@@ -442,7 +445,7 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
         try:
             with portal.lock:
                 if portal.busy:
-                    return jsonify(error='Finish the active ETA operation before backup.'), 409
+                    return jsonify(error='Finish the active TitleVision operation before backup.'), 409
                 backup = make_backup(store)
             return send_file(backup, as_attachment=True, download_name='DataTrace-backup.zip', mimetype='application/zip')
         finally:
@@ -456,7 +459,7 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
         try:
             with portal.lock:
                 if portal.busy:
-                    return jsonify(error='Finish the active ETA operation before restoring.'), 409
+                    return jsonify(error='Finish the active TitleVision operation before restoring.'), 409
                 maintenance.set()
             with import_lock:
                 def merge_history(rows):
@@ -465,6 +468,7 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
                 safety = restore_backup(store, request.get_data(), merge_history)
                 journal.__init__(store)
                 report_workspace.__init__(store)
+                clarifications.restore()
             invalidate_snapshot()
             production_cache.reload()
             production_cache.invalidate()
@@ -1682,6 +1686,14 @@ def create_app(root=None, runner=None, syncer=None, start_scheduler=False, time_
     app.extensions['resume_connection_sync'] = resume_connection_sync
 
     if start_scheduler and use_portal:
+        def clarification_loop():
+            while not scheduler_stop.wait(1):
+                try:
+                    clarifications.start(automatic=True)
+                except Exception:
+                    app.logger.exception('Scheduled clarification check could not start.')
+        threading.Thread(target=clarification_loop, daemon=True).start()
+
         def eta_loop():
             while not scheduler_stop.wait(15):
                 try:

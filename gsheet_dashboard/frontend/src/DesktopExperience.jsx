@@ -156,7 +156,20 @@ function Connections({onClose,running,initialTab='connections',sheetSyncSetup=fa
   </Dialog>;
 }
 
-const PAGES=[['captures','Saved captures'],['daily','Daily Orders'],['monthly','Monthly Orders'],['sla','SLA Status'],['eta','SLA/ETA Update'],['capacity','Capacity Report'],['changes','Changes between captures']];
+const PAGES=[['captures','Saved captures'],['daily','Daily Orders'],['monthly','Monthly Orders'],['sla','SLA Status'],['clarifications','Clarification Orders'],['eta','SLA/ETA Update'],['capacity','Capacity Report'],['changes','Changes between captures']];
+function ReleaseNotice({update,onOpen}) {
+  if (!update?.version || !['available','downloading','downloaded'].includes(update.status)) return null;
+  const version = 'v' + update.version;
+  const label = update.status === 'downloaded' ? `${version} ready to install`
+    : update.status === 'downloading' ? `Downloading ${version} · ${Math.round(update.percent)}%`
+    : update.reupdate ? `New build of ${version}` : `New version ${version}`;
+  return <div className="release-notice">
+    <button type="button" title="Open Settings → Updates" onClick={onOpen}>
+      <Download size={14} aria-hidden="true"/>{label}<ArrowRight size={14} aria-hidden="true"/>
+    </button>
+  </div>;
+}
+
 export function DesktopTools({reportMode,onNavigate,onImport,running}) {
   const [settings,setSettings]=useState(false),[commands,setCommands]=useState(false),[query,setQuery]=useState(''),[settingsTab,setSettingsTab]=useState('connections');
   const [sheetSyncSetup,setSheetSyncSetup]=useState(false),[etaSetup,setEtaSetup]=useState(false);
@@ -177,7 +190,10 @@ export function DesktopTools({reportMode,onNavigate,onImport,running}) {
     return()=>{unsubscribe?.();window.removeEventListener('datatrace:settings',open);window.removeEventListener('keydown',keyboard);};
   },[]);
   const options=[...PAGES.filter(([id])=>reportMode==='excel'||!['daily','monthly'].includes(id)).map(([id,label])=>({label,action:()=>onNavigate(id)})),{label:'Import Excel or CSV',action:onImport},{label:'Connections & settings',action:()=>setSettings(true)}].filter(item=>item.label.toLowerCase().includes(query.toLowerCase()));
-  return <>{connectionRecovery&&<button className="secondary" onClick={()=>{setSettingsTab('connections');setSettings(true);}}>Review connections</button>}{updateState?.status==='available'&&<button className="secondary" title={`Download version ${updateState.version}`} onClick={()=>{setSettingsTab('updates');setSettings(true);}}><Download size={15}/>Version {updateState.version} available</button>}<button className="quick-command" aria-label="Quick actions" onClick={()=>{setQuery('');setCommands(true);}}><Command size={15}/><span>Quick actions</span><kbd>Ctrl K</kbd></button>
+  return <>
+    <ReleaseNotice update={updateState} onOpen={()=>{setSettingsTab('updates');setSettings(true);}}/>
+    {connectionRecovery&&<button className="secondary" onClick={()=>{setSettingsTab('connections');setSettings(true);}}>Review connections</button>}
+    <button className="quick-command" aria-label="Quick actions" onClick={()=>{setQuery('');setCommands(true);}}><Command size={15}/><span>Quick actions</span><kbd>Ctrl K</kbd></button>
     {settings&&<Connections onClose={()=>{setSettings(false);setSheetSyncSetup(false);setEtaSetup(false);}} running={running} initialTab={settingsTab} sheetSyncSetup={sheetSyncSetup} etaSetup={etaSetup}/>}
     {commands&&<Dialog title="Quick actions" onClose={()=>setCommands(false)} className="command-dialog" initialFocus=".command-search input"><div className="command-search"><Command size={19}/><input aria-label="Find an action" autoFocus placeholder="Where would you like to go?" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&options[0]){e.preventDefault();setCommands(false);options[0].action();}}}/></div><div className="command-results">{options.map(item=><button key={item.label} onClick={()=>{setCommands(false);item.action();}}>{item.label}<ArrowRight size={15}/></button>)}{!options.length&&<p className="muted">No matching actions</p>}</div><div className="command-hint">Tab to move · Enter to open · Esc to close</div></Dialog>}
   </>;

@@ -11,12 +11,20 @@ import { checkETAReview, pendingETAReview } from './rules.js';
 import { observeETA, etaDiffers, etaEvidence } from './eta-result.js';
 const pause = ms => new Promise(r => setTimeout(r, ms));
 export class Site {
-  constructor(checkStop = () => {}) { this.checkStop = checkStop; this.queueTab = null; this.detailTab = null; this.slaQueue = ''; this.commandTimeout = 45000; this.wakeInterval = 250; }
+  constructor(checkStop = () => {}, portal = session) {
+    this.portal = portal;
+    this.checkStop = checkStop;
+    this.queueTab = null;
+    this.detailTab = null;
+    this.slaQueue = '';
+    this.commandTimeout = 45000;
+    this.wakeInterval = 250;
+  }
   previewReaders() {
     // Two independent, read-only order pages overlap navigation during preview.
     // They never touch the write tab, prepared form, queue tab or save callbacks.
     const readers = Array.from({ length: 2 }, () => {
-      const reader = new Site(() => this.checkStop());
+      const reader = new Site(() => this.checkStop(), this.portal);
       reader.call = (...args) => this.call(...args);
       return reader;
     });
@@ -43,8 +51,8 @@ export class Site {
   async tab(kind, url, finishSave = false) {
     if (!finishSave) this.checkStop();
     const page = this[kind];
-    if (!pageUsable(page)) this[kind] = await session.page();
-    await session.navigate(this[kind], url);
+    if (!pageUsable(page)) this[kind] = await this.portal.page();
+    await this.portal.navigate(this[kind], url);
     if (!finishSave) this.checkStop();
     return this[kind];
   }
@@ -90,9 +98,9 @@ export class Site {
     return result;
   }
   async connect() {
-    session.connected = false;
+    this.portal.connected = false;
     this.slaQueue = '';
-    await session.ensureLogin();
+    await this.portal.ensureLogin();
     try {
       const page = await this.tab('queueTab', QUEUE);
       return (await this.call(page, 'account')).account;
@@ -111,35 +119,41 @@ export class Site {
     try { return await this.readQueue(mode, finishSave, preview); }
     catch (error) {
       const queueAlert = error.code === 'TV_QUEUE_ALERT';
-      if (!queueAlert && !lostPage(error)) throw error;
+      const retryClarification = ['clarifications', 'clarifications-ground'].includes(mode) &&
+        (lostPage(error) || error.name === 'TimeoutError' || error.code === 'PACE_COMMAND_TIMEOUT' ||
+          /task queue did not load|queue refresh failed|queue count changed|queue is not visible|pagination did not advance/i.test(error.message));
+      if (!queueAlert && !lostPage(error) && !retryClarification) throw error;
       await this.discardTab('queueTab');
       this.slaQueue = '';
-      if (!queueAlert && !preview && !finishSave) throw readFailure(error);
+      if (!queueAlert && !preview && !finishSave && !retryClarification) throw readFailure(error);
       // Only the authenticated queue read can recover here. Keep the prepared
       // form untouched and require all original account/product/status checks.
-      if (queueAlert) await pause(1200);
+      if (queueAlert || retryClarification) await pause(1200);
       if (!finishSave) this.checkStop();
       try { return await this.readQueue(mode, finishSave, queueAlert ? false : preview); }
       catch (retryError) { throw readFailure(retryError); }
     }
   }
   async readQueue(mode, finishSave, preview) {
-    await session.ensureLogin();
-    if (this.generation !== session.generation) {
+    const clarification = mode === 'clarifications' || mode === 'clarifications-ground';
+    await this.portal.ensureLogin();
+    if (this.generation !== this.portal.generation) {
       this.slaQueue = '';
-      this.generation = session.generation;
+      this.generation = this.portal.generation;
     }
     let url = QUEUE;
-    if (mode === 'sla') {
+    if (mode === 'sla' || mode === 'clarifications') {
       if (!this.slaQueue) {
         await this.discoverOnline(await this.tab('queueTab', QUEUE, finishSave));
       }
       url = this.slaQueue;
     }
-    const pages = preview && await session.previewPages(url);
+    const pages = preview && await this.portal.previewPages(url);
     const id = pages?.length ? null : await this.tab('queueTab', url, finishSave);
+    if (clarification && id) await this.portal.prepareClarificationQueue(id);
     let index = 0;
-    let data = id ? await this.call(id, 'queue') : pages[index++];
+    const options = clarification ? { clarification: true } : {};
+    let data = id ? await this.call(id, 'queue', options) : pages[index++];
     assert(id || !data.page_number || data.page_number === 1, 'The refresh did not start at page one. Preview again.');
     const account = data.account, total = data.total, orders = [], seen = new Set();
     // Both previews use this navigation. Discover the other view while the
@@ -149,12 +163,13 @@ export class Site {
       catch (error) { if (lostPage(error)) throw error; } // Online will validate its own link.
     }
     assert(Number.isSafeInteger(total) && total >= 0, 'The queue task count is invalid. Refresh TitleVision.');
-    if (data.page_number > 1) data = await this.call(id, 'first', { account });
+    if (data.page_number > 1) data = await this.call(id, 'first', { account, ...options });
     let lastPage = 0;
     while (true) {
       if (!finishSave) this.checkStop(); assert(data.account === account && data.total === total, 'The account or task count changed during the scan.');
       const headers = data.headers.map(h => clean(h).replace(/\*$/, '').trim());
-      const required = ['Order Number', 'Product', 'Arrival Time', 'ETA Comments', 'Online/ Ground', 'SLA Expiration', 'ETA', 'Task Status'];
+      const required = ['Order Number', 'Product', 'Arrival Time', 'Task Status'];
+      if (!clarification) required.push('ETA Comments', 'Online/ Ground', 'SLA Expiration', 'ETA');
       if (mode === 'sla') required.push('St', 'County', 'Client');
       assert(required.every(name => headers.filter(h => h === name).length === 1), 'The queue columns changed. No orders were updated.');
       if (data.page_number) {
@@ -190,11 +205,11 @@ export class Site {
       for (const order of pageOrders) orders.push(order);
       if (orders.length === total) break;
       assert(data.rows.length && orders.length < total, 'The queue count changed. Preview again.');
-      data = id ? await this.call(id, 'next', { account }) : pages[index++];
+      data = id ? await this.call(id, 'next', { account, ...options }) : pages[index++];
       assert(data, 'The refreshed queue was incomplete. Preview again.');
     }
     assert(id || index === pages.length, 'The refreshed queue count changed. Preview again.');
-    const scopedOrders = orders.filter(o => o.mode === (mode === 'ground' ? 'Ground' : 'Online'));
+    const scopedOrders = clarification ? orders : orders.filter(o => o.mode === (mode === 'ground' ? 'Ground' : 'Online'));
     return { account, orders: scopedOrders, rawTotal: total, scopeTotal: scopedOrders.length, otherModeTotal: total - scopedOrders.length };
   }
   async discoverOnline(id, account) {
