@@ -13,7 +13,7 @@ const localTime = new Intl.DateTimeFormat('en-IN', {
 const intervals = [5,10,15,30,60];
 const pageSize = 50;
 const cards = [
-  ['all','Total Clarifications','Unique orders',Layers,()=>true],
+  ['all','Total Clarifications','Requests and unique orders',Layers,()=>true],
   ['within','Within SLA','Received within SLA',CheckCircle2,r=>r.receiptStatus==='SLA Positive'],
   ['outside','Outside SLA','Received after SLA',CircleX,r=>r.receiptStatus==='SLA Negative'],
   ['waiting','Waiting for Clarification','Response pending',Hourglass,r=>r.waiting],
@@ -41,7 +41,7 @@ function ProcessTimer({data}) {
 
 const activeQueue = 'Active Queue';
 
-function Period({period,range,apply,activeCount}) {
+export function Period({period,range,apply,activeCount}) {
   const [draft,setDraft]=useState(null);
   const [from,to]=range;
   return <div className="cl-period">
@@ -73,7 +73,7 @@ function Period({period,range,apply,activeCount}) {
   </div>;
 }
 
-function Controls({data,update,config,setConfig,dirty,pending,children}) {
+export function Controls({data,update,config,setConfig,dirty,pending,children,readOnly=false,controlsLabel='Clarification controls'}) {
   const [editingMinutes,setEditingMinutes]=useState(false);
   const custom=config.mode==='interval' && (editingMinutes || !intervals.includes(config.minutes));
   const selected=config.mode==='interval'?(custom?'custom':String(config.minutes)):config.mode;
@@ -85,10 +85,10 @@ function Controls({data,update,config,setConfig,dirty,pending,children}) {
   }
   const change=patch=>setConfig({...config,...patch});
   const busy=pending || data.running;
-  return <section className="cl-controls" aria-label="Clarification controls">
+  return <section className="cl-controls" aria-label={controlsLabel}>
     <div className="cl-top">
       <label className="cl-interval"><strong><Clock3 size={18}/>Automatic Check Interval</strong>
-        <select disabled={busy} aria-label="Automatic Check Interval" value={selected} onChange={e=>choose(e.target.value)}>
+        <select disabled={busy || readOnly} aria-label="Automatic Check Interval" value={selected} onChange={e=>choose(e.target.value)}>
           <option value="off">Off</option>
           {intervals.map(n=><option key={n} value={n}>{n} Minutes</option>)}
           <option value="custom">Custom interval</option><option value="daily">Daily times (IST)</option>
@@ -97,7 +97,7 @@ function Controls({data,update,config,setConfig,dirty,pending,children}) {
       {children}
       <div className="cl-schedule" role="status">
         Last Successful Check<strong>{data.last?localTime.format(data.last)+' IST':'None yet'}</strong>
-        Next Check<strong>{!data.due?'Off':!data.available?'Waiting for login':data.due<=Date.now()?'Pending':localTime.format(data.due)+' IST'}</strong>
+        Next Check<strong>{!data.due?'Off':!data.available?(data.offline?'Offline':'Waiting for login'):data.due<=Date.now()?'Pending':localTime.format(data.due)+' IST'}</strong>
       </div>
     </div>
     <form onSubmit={event=>{
@@ -105,7 +105,7 @@ function Controls({data,update,config,setConfig,dirty,pending,children}) {
       setEditingMinutes(false);
       update({...config,minutes:Number(config.minutes)||10});
     }}>
-      <fieldset disabled={busy} className="cl-actions">
+      <fieldset disabled={busy || readOnly} className="cl-actions">
         <button type="button" role="switch" aria-checked={config.headless} aria-label="Headless" title="Hide the browser during checks"
           onClick={()=>dirty?change({headless:!config.headless}):update({...config,headless:!config.headless})}>
           <span aria-hidden="true"/>Headless {config.headless?'on':'off'}</button>
@@ -166,7 +166,7 @@ function Cycle({row}) {
   </>;
 }
 
-function Results({rows,range,checked,queue}) {
+export function Results({rows,range,checked,queue,sample=false}) {
   const [from,to]=range;
   const [filter,setFilter]=useState('all');
   const [search,setSearch]=useState('');
@@ -201,10 +201,12 @@ function Results({rows,range,checked,queue}) {
   return <>
     <div className="cl-cards" role="group" aria-label="Filter clarification cycles">
       {cards.map(([name,title,subtitle,Icon,predicate])=>{
-        const count=name==='all'?unique(matching):matching.filter(predicate).length;
+        const count=matching.filter(predicate).length;
+        const orders=name==='all'?unique(matching):0;
+        const detail=name==='all'?orders+' unique order'+(orders===1?'':'s'):subtitle;
         return <button type="button" key={name} data-card={name} aria-pressed={filter===name}
-          title={subtitle} aria-description={subtitle} aria-label={title+' '+count} onClick={()=>select(name)}>
-          <Icon size={19}/><strong>{title}</strong><b>{count}</b>
+          title={subtitle} aria-description={detail} aria-label={title+' '+count} onClick={()=>select(name)}>
+          <Icon size={19}/><strong>{title}{name==='all' && <small>{detail}</small>}</strong><b>{count}</b>
         </button>;
       })}
     </div>
@@ -247,11 +249,12 @@ function Results({rows,range,checked,queue}) {
             <th>SLA Status<small>(at Receipt)</small></th>
             <th>SLA Status<small>(at Completion)</small></th>
           </tr></thead>
-          <tbody>{display.map((row,i)=><Cycle key={[row.number,row.product,row.arrival,row.out,i].join('|')} row={row}/>)}</tbody>
+          <tbody>{display.map((row,i)=><Cycle key={[row.number,row.product,row.arrival,row.cycleId||row.out,i].join('|')} row={row}/>)}</tbody>
         </table>
       </div>:<div className="cl-empty"><MessageSquareText size={27}/>
         <strong>{!rows.length && !checked?'Ready for your first check':'No matching clarifications'}</strong>
-        {rows.length>0?'Try a wider date range or clear the filters.':'Choose Check now to read the TitleVision queue.'}
+        {sample?'The sample order is complete. Select a date range that includes the previous seven days.':
+          rows.length>0?'Try a wider date range or clear the filters.':'Choose Check now to read the TitleVision queue.'}
       </div>}
       {visible.length>pageSize && <div className="cl-pages">
         <button className="icon-button" aria-label="Previous page" disabled={!current} onClick={()=>setPage(current-1)}><ChevronLeft size={16}/></button>
@@ -310,6 +313,16 @@ export default function ClarificationOrders({desktop}) {
   const range=periodDates(queue?'1 Day':period,easternDay(Date.now()),custom);
   if (!desktop) return <p className="notice">Open the TV Tracker desktop app to check clarification orders in TitleVision.</p>;
   return <div className="clarification-view">
+    {window.desktop?.openClarificationSample && <div className="cl-test-entry">
+      <span>{window.desktop.sharedTestBuild?'Share the current TitleVision queue and SearchFix results with an approved second window.':'Try approvals and shared checks with fictional orders in two separate windows.'}</span>
+      {!window.desktop.sharedTestBuild&&<button type="button" className="secondary" onClick={async()=>{
+        setError('');
+        try { await window.desktop.openClarificationSample(); }
+        catch (err) { setError(err.message); }
+      }}>Two-user test</button>}
+      {window.desktop?.openWorkerSample&&<button type="button" className="secondary"
+        onClick={()=>window.desktop.openWorkerSample().catch(err=>setError(err.message))}>{window.desktop.sharedTestBuild?'Shared orders':'Shared Worker sample'}</button>}
+    </div>}
     {(error || loadError || data?.error) && <p role="alert" className="notice warning">{error || loadError || data.error}</p>}
     {data && <>
       {!data.available && <div className="notice">Save your TitleVision login to start checks. <button type="button" className="text-button"

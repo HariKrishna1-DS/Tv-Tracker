@@ -440,6 +440,8 @@ export default function SearchFix() {
   return <div className="sf">
     <div className="sf-line sf-heading"><div><h1>SearchFix</h1><p>Checks new orders and new client requests. Retries active Needs review orders once.</p></div>
       <div className="sf-actions">
+        {window.desktop?.openWorkerSample&&<button type="button" className="secondary"
+          onClick={()=>window.desktop.openWorkerSample().catch(err=>setError(err.message))}>{window.desktop.sharedTestBuild?'Shared orders':'Shared Worker sample'}</button>}
         <button className="secondary" disabled={!!data.active||!data.connected} onClick={()=>setShow('key')}><KeyRound size={16}/>{data.hasKey?'Gemini settings':'Add Gemini key'}</button>
         {data.active ? active?<button className="secondary" disabled={busy||data.stopping||run.state==='paused'} onClick={()=>act('pause')}><Pause size={16}/>{data.stopping?'Pausing…':'Pause'}</button>:
           <button className="primary" onClick={()=>choose("")}>View active run</button>:

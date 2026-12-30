@@ -129,7 +129,9 @@ test('clarification page reader obtains suspension and comments without a remind
   assert.deepEqual(result.firstComment,{timestamp:'2026-09-22 11:21',user:'Tester',text:'Cannot Complete Order - need a deed'});
   const {site,snapshot} = await example();
   Object.assign(snapshot,result);
-  const [row] = await scanClarifications(site,[]);
-  assert.deepEqual(row.firstComment,result.firstComment);
+  const [row,second] = await scanClarifications(site,[]);
+  assert.deepEqual(second.firstComment,result.firstComment);
+  assert.equal(row.firstComment,null);
+  assert.equal(second.received,null);
   assert.equal(row.received,parseTime('09/22/2026 10:21 AM'));
 });

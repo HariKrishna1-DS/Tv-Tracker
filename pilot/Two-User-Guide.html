@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TV Tracker | Two-user test</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f5f9;color:#112e43;font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+header{background:#0c3044;color:white;padding:14px 5%;display:flex;align-items:center;justify-content:space-between}
+header strong{font-size:20px}header span{background:#cef5ec;color:#03524f;border-radius:20px;padding:4px 14px;font-size:14px}
+main{max-width:1180px;width:92%;margin:32px auto 65px}
+h1,h2,p{margin:0 0 10px}h1{font-size:clamp(23px,3vw,34px);letter-spacing:-.03em}
+a{color:#006b70}nav{display:flex;gap:8px;flex-wrap:wrap;margin:20px 0}
+nav a{background:#fff;border:1px solid #c9d9e6;padding:8px 14px;text-decoration:none;border-radius:9px;font-weight:600}
+nav a:hover,nav a:focus{background:#d7f5ed}
+section{margin-bottom:22px;background:white;border:1px solid #d4e1eb;border-radius:16px;overflow:hidden;scroll-margin-top:20px}
+article{padding:22px 26px 12px}h2{font-size:21px}
+em{display:inline-block;color:#046764;background:#dbf6f1;font-weight:700;font-style:normal;font-size:14px;padding:3px 10px;border-radius:8px;margin-right:9px}
+img{display:block;width:100%;border-top:1px solid #d4e1eb}
+aside{border-left:4px solid #00827c;padding:13px 19px;background:#e0f3ef}
+@media print{nav{display:none}section{break-inside:avoid}article{padding:12px}img{max-height:65vh;object-fit:contain}}
+</style>
+<header><strong>TV Tracker</strong><span>Local test · Fictional data</span></header>
+<main>
+<h1>Test Clarification Orders with two users</h1>
+<p>Open <b>Start-Two-Users.cmd</b> in the pilot folder. You can also choose <b>Clarification Orders → Two-user test</b> in the local development build. Keep both windows open. The first automatic check may take a few seconds.</p>
+<nav><a href="#user2">1. Pending access</a><a href="#admin">2. Approve</a><a href="#employee">3. Check now</a><a href="#running">4. Shared check</a><a href="#results">5. Compare results</a></nav>
+<aside>Keep the opening <b>Custom Date</b> range in both windows. The sample order was completed yesterday in US Eastern time. Active Queue and 1 Day can both be empty. Click a screenshot to view it at full size.</aside>
+<section id="user2"><article><h2><em>User 2</em>1. Confirm that access is pending</h2>
+<p>Choose <b>Switch to User 2</b> in the Super Admin window. Check that the profile ID ends in <b>0002</b>. No orders should be visible. Choose <b>Switch to User 1</b>.</p></article>
+<a href="guide/02-pending.png"><img src="guide/02-pending.png" alt="User 2 pending approval with a registration ID"></a></section>
+<section id="admin"><article><h2><em>User 1</em>2. Approve the employee</h2>
+<p>In <b>Admin Panel</b>, find <b>Test PC 00000002</b> and click <b>Approve</b>. Close the panel by clicking its button again. Choose <b>Switch to User 2</b>. If the pending page remains, select <b>Check approval</b>.</p></article>
+<a href="guide/01-admin.png"><img src="guide/01-admin.png" alt="Super Admin panel showing Approve and Reject beside Test PC 00000002"></a></section>
+<section id="employee"><article><h2><em>User 2</em>3. Start a shared check</h2>
+<p>Verify that User 2 can see the orders but cannot change the interval or Headless setting. Click <b>Check now</b> and immediately <b>Switch to User 1</b>.</p></article>
+<a href="guide/03-employee.png"><img src="guide/03-employee.png" alt="Approved employee dashboard showing four requests and Check now"></a></section>
+<section id="running"><article><h2><em>Both users</em>4. Check that a second run cannot start</h2>
+<p>While the check runs, both windows should show <b>Checking…</b> and disable that button. This can last only a few seconds. To repeat with Chrome visible, turn <b>Headless off</b> as User 1, then run another check as User 2. The page contains fictional data.</p></article>
+<a href="guide/04-checking.png"><img src="guide/04-checking.png" alt="Shared check and progress indicator in the administrator window"></a></section>
+<section id="results"><article><h2><em>Both users</em>5. Compare the results</h2>
+<p>Compare <b>Last Successful Check</b> and the KPI cards. Expect <b>4 requests on 1 order</b>, 1 Within SLA, 3 Outside SLA, 0 Waiting, 1 Missed SLA and 0 Completed Within SLA. The on-time reply was completed late, so it also counts as Missed SLA.</p>
+<p>Select the same order row in both windows. Check the comment, author, Out Time, In Time and remaining SLA. The dates will change with the day of the test.</p></article>
+<a href="guide/05-result.png"><img src="guide/05-result.png" alt="Employee results and expanded comment for the latest request"></a></section>
+<aside><b>Optional checks</b> · User 1 can select <b>Custom interval</b>, enter 1 minute and save. Watch both windows update at the next check, then restore 10 minutes. To test removal, choose <b>Admin Panel → Revoke access</b> for User 2. Close both sample windows to reset the test.</aside>
+</main></html>

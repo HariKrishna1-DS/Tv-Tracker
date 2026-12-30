@@ -1,5 +1,3 @@
-import { PortalSession } from './session.js';
-import { Site } from './lib/site.js';
 import { assert, clean, inEastern, orderURL, parseTime, slaTime } from './lib/rules.js';
 
 const workflowReason = 'Workflow Suspended';
@@ -68,26 +66,42 @@ function latestArrival(workflow) {
 function eventsFor(snapshot, workflow, arrival) {
   const events = [];
   for (const note of snapshot.notes) {
-    const tag = note.text.match(/Product\s*\[([^\]]+)\](?:\s*\(WFID:\s*\d+\))?/i);
+    const tag = note.text.match(/Product\s*\[([^\]]+)\](?:\s*\(WFID:\s*(\d+)\))?/i);
     const text = clean(tag ? note.text.replace(tag[0], '') : note.text);
     const reply = /^continue\s*[-–—]/i.test(text);
-    const reason = clarificationReason({ task_status: text });
+    const partner = /^(?:suspend:\s*)?\[ext\]\s*[-–—]\s*partner cannot complete order\b/i.test(text);
+    const reason = partner || /^cannot complete order\s*[-–—]/i.test(text) ? taskReason : clarificationReason({task_status:text});
     if (!reply && !reason) continue;
     const time = stamp(note.timestamp);
     if (time && time < arrival) continue;
     if (tag && normalize(tag[1]) !== normalize(workflow.product)) continue;
     const candidates = snapshot.workflows.filter(item => {
       if (tag && normalize(item.product) !== normalize(tag[1])) return false;
+      if (tag?.[2] && item.wfid && String(item.wfid) !== tag[2]) return false;
       const start = stamp(item.arrival), end = stamp(item.completed) || stamp(item.cancelled);
       return !time || ((!start || start <= time) && (!end || time <= end));
     });
-    events.push({ time, reason, reply, ambiguous: candidates.length !== 1 || candidates[0] !== workflow || !time });
+    if (!candidates.includes(workflow)) continue;
+    const signature = JSON.stringify([time, normalize(text), note.user]);
+    // The partner and originator often log the same message with different workflow IDs.
+    const mirror = tag?.[2] && events.find(e => e.signature === signature && e.wfids.size && !e.wfids.has(tag[2]));
+    if (mirror) { mirror.wfids.add(tag[2]); continue; }
+    events.push({time, reason, reply, partner, signature, wfids:new Set(tag?.[2] ? [tag[2]] : []),
+      position:note.position, ambiguous:candidates.length !== 1 || !time,
+      comment:{timestamp:note.timestamp,user:note.user || '',text:note.text}});
   }
-  return events;
+  // The external suspension is supporting evidence for the request, not another request.
+  return events.filter(e => !e.partner || !events.some(other => other.reason && !other.partner
+    && !other.ambiguous && minute(other.time) === minute(e.time)));
 }
 
-// Keep prior suspensions even after the portal clears Suspend Time on resumption.
-// A later suspension bounds the previous cycle's eligible Continue comments.
+const minute = value => Math.floor(value / 60000);
+function before(a,b) {
+  if (a.time !== b.time) return a.time < b.time;
+  // TitleVision lists the newest event first.
+  return Number.isInteger(a.position) && Number.isInteger(b.position) && a.position > b.position;
+}
+
 export function reconcile(order, previous, snapshot) {
   const workflow = productFor(order, snapshot.workflows);
   const workflowArrival = stamp(workflow.arrival);
@@ -96,45 +110,57 @@ export function reconcile(order, previous, snapshot) {
   const completed = stamp(workflow.completed);
   const deadline = stamp(workflow.sla, slaTime);
   const events = eventsFor(snapshot, workflow, workflowArrival);
-  const starts = new Map(previous.filter(row => row.out).map(row => [row.out, row]));
+  const starts = events.filter(e => e.reason && !e.ambiguous)
+    .sort((a,b) => a.time-b.time || (b.position ?? 0)-(a.position ?? 0));
+  const ids = new Map();
+  for (const e of starts) {
+    const occurrence = ids.get(e.time) || 0;
+    ids.set(e.time,occurrence+1);
+    e.cycleId = String(e.time)+'/'+occurrence;
+  }
+  // Keep known cycles when resumption clears the product's Suspended Time.
+  for (const saved of previous.filter(r=>r.out)) {
+    const matching = starts.find(e=>!e.saved && e.cycleId===saved.cycleId && saved.cycleId)
+      || starts.find(e=>!e.saved && (e.time===saved.out || (!saved.cycleId && minute(e.time)===minute(saved.out))));
+    if (matching) matching.saved=saved;
+    else starts.push({time:saved.out,cycleId:saved.cycleId || String(saved.out)+'/0',saved});
+  }
   const suspended = stamp(workflow.suspended) || order.queueOut;
-  // Keep an explicit early suspension so it can be classified outside the SLA window.
-  if (suspended && !starts.has(suspended)) {
-    starts.set(suspended, { reason: order.reason });
+  const internal = suspended && snapshot.notes.some(note =>
+    /\[int\]\s*[-–—]\s*TV\s+(?:auto[ -]?suspend|(?:auto|manual)\s+logout)/i.test(note.text) &&
+    minute(stamp(note.timestamp)) === minute(suspended) &&
+    (!/Product\s*\[/i.test(note.text) || normalize(note.text).includes('product ['+normalize(workflow.product)+']')));
+  if (suspended && !internal && !starts.some(e=>minute(e.time)===minute(suspended))) {
+    starts.push({time:suspended,cycleId:String(suspended)+'/0'});
   }
-  for (const event of events) {
-    if (!event.reason || event.ambiguous) continue;
-    // Product times can include seconds while comments have minute precision.
-    if (![...starts.keys()].some(time => Math.floor(time / 60000) === Math.floor(event.time / 60000))) {
-      starts.set(event.time, { reason: event.reason });
-    }
-  }
-  const times = [...starts.keys()].sort((a,b) => a-b);
-  if (!times.length) times.push(null);
-  return times.map((out, index) => {
-    const next = times[index + 1];
-    const saved = starts.get(out) || previous.find(row => !row.out);
+  if (!starts.length) starts.push({time:null});
+  starts.sort((a,b)=>a.time-b.time);
+  return starts.map((start, index) => {
+    const next = starts[index+1], out=start.time;
+    const saved = start.saved || previous.find(row=>!row.out);
     const arrival = saved?.workflowArrival && saved.arrival ? saved.arrival : taskArrival;
-    const sla = next && saved?.sla ? saved.sla : deadline || saved?.sla || null;
-    const replies = events.filter(event => event.reply && event.time > out && (!next || event.time < next)
-      && (!completed || event.time <= completed));
-    const valid = replies.filter(event => !event.ambiguous).map(event => event.time);
-    if (saved?.received && saved.received > out && (!next || saved.received < next) &&
-        (!completed || saved.received <= completed)) valid.push(saved.received);
-    const received = out && valid.length ? Math.max(...valid) : null;
+    // A later SLA adjustment must not change the outcome of an earlier reply.
+    const sla = (next || saved?.received) && saved?.sla ? saved.sla : deadline || saved?.sla || null;
+    const inCycle = event => before(start,event) && (!next || before(event,next)) && (!completed || event.time<=completed);
+    const valid = events.filter(e=>e.reply && !e.ambiguous && inCycle(e)).map(e=>e.time);
+    if (saved?.received && inCycle({time:saved.received})) valid.push(saved.received);
+    let received = out && valid.length ? Math.max(...valid) : null;
     let issue = snapshot.notes_issue || '';
+    const uncertain=events.some(e=>!e.time || ((e.ambiguous || ((e.reply || e.reason) && e!==start &&
+      e.time===out && !before(e,start) && !before(start,e))) && e.time>=out && (!next || e.time<=next)));
     if (!out) issue = 'Suspend Time unavailable. Check the order history.';
-    else if (events.some(event => !event.time || (event.ambiguous && event.time >= out && (!next || event.time < next)))) {
-      issue = 'A comment could not be matched to one product and time.';
-    } else if (!received && (next || completed || workflow.cancelled)) issue = 'No matching Continue comment before this cycle ended.';
+    else if (uncertain) { issue='A comment could not be matched to one product and time.'; received=null; }
+    else if (!received && (next || completed || workflow.cancelled)) issue = 'No matching Continue comment before this cycle ended.';
     else if (workflow.completed && !completed) issue = 'Completed Time could not be verified.';
     const replyPending = !issue && !received;
     if (!issue && !sla) issue = 'SLA/NB has no readable deadline.';
+    const top = snapshot.firstComment;
+    const sameMinute = top && out && minute(stamp(top.timestamp))===minute(out);
     return {
-      key: order.key, number: order.number, url: order.url, product: workflow.product,
-      workflowId: workflow.public_id, workflowArrival, arrival, reason: saved?.reason || order.reason,
+      key: order.key, cycleId:start.cycleId, number: order.number, url: order.url, product: workflow.product,
+      workflowId: workflow.public_id, workflowArrival, arrival, reason: (!next && order.reason) || saved?.reason || start.reason || order.reason,
       out, received, sla, completed, issue, cancelled: !!workflow.cancelled,
-      closedCycle: !!next, replyPending, firstComment: (next && saved?.firstComment) || snapshot.firstComment || null
+      closedCycle: !!next, replyPending, firstComment:start.comment || saved?.firstComment || (sameMinute ? top : null)
     };
   });
 }
@@ -202,6 +228,8 @@ export async function scanClarifications(site, previous) {
 }
 
 export async function checkClarifications({ headless, rows }, signal) {
+  const { PortalSession } = await import('./session.js');
+  const { Site } = await import('./lib/site.js');
   const browser = new PortalSession(headless);
   const close = () => browser.close().catch(() => {});
   signal.addEventListener('abort', close, { once: true });

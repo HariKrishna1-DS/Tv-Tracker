@@ -3,6 +3,13 @@ ipcRenderer.on('desktop:window-hidden', (_, hidden) => {
   document.documentElement?.toggleAttribute('data-window-hidden', hidden);
 });
 contextBridge.exposeInMainWorld('desktop', Object.freeze({
+  ...(process.argv.includes('--local-worker-test') ? {
+    openWorkerSample: () => ipcRenderer.invoke('desktop:worker-sample')
+  } : {}),
+  ...(process.argv.includes('--local-clarification-test') ? {
+    openClarificationSample: () => ipcRenderer.invoke(process.argv.includes('--shared-test-build')?'desktop:worker-sample':'desktop:clarification-sample'),
+    sharedTestBuild: process.argv.includes('--shared-test-build')
+  } : {}),
   onSearchFix: callback => {
     const listener = (_, badge) => callback(badge);
     ipcRenderer.on('desktop:searchfix-update',listener);
