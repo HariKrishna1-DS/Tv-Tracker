@@ -16,9 +16,18 @@ test('scheduled runs show Checking and a live timer without posting a second che
     return route.fulfill({json:response});
   });
   await page.goto('/');
+  await page.getByRole('button',{name:'Clarification Orders',exact:true}).waitFor();
+  await page.evaluate(()=>{
+    window.desktop={...window.desktop,openClarificationSample:async()=>{window.sampleLaunches=(window.sampleLaunches||0)+1;},
+      openWorkerSample:async()=>{window.workerLaunches=(window.workerLaunches||0)+1;}};
+  });
   data.due=Date.now()+500;
   await page.getByRole('button',{name:'Clarification Orders',exact:true}).click();
   await expect(page.getByRole('button',{name:'Check now'})).toBeEnabled();
+  await page.getByRole('button',{name:'Two-user test'}).click();
+  await expect.poll(()=>page.evaluate(()=>window.sampleLaunches)).toBe(1);
+  await page.getByRole('button',{name:'Shared Worker sample'}).click();
+  await expect.poll(()=>page.evaluate(()=>window.workerLaunches)).toBe(1);
   Object.assign(data,{running:true,automatic:true,started:Date.now(),due:Date.now()+600000});
   await expect(page.getByRole('button',{name:'Checking…'})).toBeDisabled();
   const timer=page.getByRole('timer');
@@ -77,7 +86,8 @@ test('period, SLA cards, search, sorting, export and schedule settings',async({p
   const table=page.getByRole('table',{name:'Clarification orders'});
   const list=table.locator('tbody tr');
   await expect(list).toHaveCount(6);
-  for (const label of ['Total Clarifications 5','Within SLA 3','Outside SLA 1','Waiting for Clarification 2','Missed SLA 1','Completed Within SLA 2'])
+  await expect(button('Total Clarifications 6')).toContainText('5 unique orders');
+  for (const label of ['Total Clarifications 6','Within SLA 3','Outside SLA 1','Waiting for Clarification 2','Missed SLA 1','Completed Within SLA 2'])
     await expect(button(label)).toBeVisible();
   await expect(table.locator('thead th')).toHaveCount(10);
   await expect(table.locator('thead th').nth(0)).toContainText('Queue Date');
@@ -120,7 +130,7 @@ test('period, SLA cards, search, sorting, export and schedule settings',async({p
   expect(csv).toContain('"2026-12-28","TPS-AD-10971966"');
   expect(csv).toContain('TPS-AD-10971966');
   expect(csv).not.toContain('TPS-AD-1264254');
-  await button('Total Clarifications 5').click();
+  await button('Total Clarifications 6').click();
   await button('Arrival Time').click();
   await expect(list.first()).toContainText('TPS-AD-10971966');
   await button('SLA / NB').click();

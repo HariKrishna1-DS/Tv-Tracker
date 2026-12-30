@@ -6,11 +6,17 @@ const {spawn, execFile} = require('node:child_process');
 const {createVault, publicSettings, validateSettings, validateServiceAccount, validateUiPreferences, allowedExternal, etaAccess} = require('./settings.cjs');
 const {createUpdater, scheduleUpdateChecks} = require('./updater.cjs');
 
-app.setName('Tv Tracker');
-app.setAppUserModelId('com.datatrace.studio');
+const testBuild = app.isPackaged && require('./package.json').sharedTest === true;
+let samples;
+app.setName(testBuild ? 'TV Tracker Test' : 'Tv Tracker');
+app.setAppUserModelId(testBuild ? 'com.datatrace.tracker.sample218' : 'com.datatrace.studio');
 // Keep the v2.0 profile and installer identity so a name change is a safe upgrade.
-app.setPath('userData', process.env.DATATRACE_TEST_USER_DATA || path.join(app.getPath('appData'), 'DataTrace Studio'));
+app.setPath('userData', process.env.DATATRACE_TEST_USER_DATA || path.join(app.getPath('appData'), testBuild ? 'TV Tracker Test 2.1.8' : 'DataTrace Studio'));
 const root = path.resolve(__dirname, '..');
+const sampleAvailable = () => !app.isPackaged && fs.existsSync(path.join(root, 'pilot', 'dist', 'index.html'));
+const workerLauncher = path.join(root, 'pilot', 'worker', 'launch.mjs');
+const workerAvailable = () => process.platform === 'win32' && sampleAvailable() &&
+  fs.existsSync(workerLauncher) && fs.existsSync(path.join(root,'pilot','worker','node_modules','miniflare'));
 let window, tray, backend, backendUrl = '', settings, vault, pendingAccount;
 let quitting = false, restarting = false, quitRequested = false;
 let updates, stopUpdateChecks, searchFix;
@@ -43,7 +49,7 @@ function publicState() {
 function configureStartup(preserveDisabled = false) {
   // Retain the v2.0 registry entry name but update its executable after an upgrade.
   // Isolated test profiles must never change the user's Windows startup settings.
-  if (app.isPackaged && !process.env.DATATRACE_TEST_USER_DATA) {
+  if (app.isPackaged && !testBuild && !process.env.DATATRACE_TEST_USER_DATA) {
     const existing = preserveDisabled ? app.getLoginItemSettings().launchItems?.find(item => item.name === 'com.datatrace.studio') : null;
     app.setLoginItemSettings({openAtLogin: settings.startAtLogin, name: 'com.datatrace.studio', enabled: existing?.enabled ?? true});
   }
@@ -207,6 +213,28 @@ function registerIpc(refreshEta) {
     }
     return searchFix.handle(action,input);
   });
+  if (testBuild) handle('desktop:worker-sample', () => samples.open());
+  if (!app.isPackaged) handle('desktop:worker-sample', async () => {
+    if (!workerAvailable()) throw Error('Build the sample and install the worker dependencies first.');
+    const child = spawn(process.execPath, [workerLauncher], {
+      env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}, detached:true, stdio:'ignore', windowsHide:true
+    });
+    await new Promise((resolve,reject)=>{
+      child.once('error',reject);
+      child.once('spawn',resolve);
+    });
+    child.unref();
+  });
+  if (!app.isPackaged) handle('desktop:clarification-sample', async () => {
+    if (!sampleAvailable()) throw Error('Build the sample from the pilot folder first.');
+    const child = spawn(process.execPath, [path.join(root,'pilot','main.mjs'), '--two-users'],
+      {detached:true, stdio:'ignore', windowsHide:true});
+    await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('spawn', resolve);
+    });
+    child.unref();
+  });
   handle('desktop:settings', () => publicState());
   handle('desktop:refresh-eta-progress', refreshEta);
   handle('desktop:preferences', () => settings.uiPreferences || {theme:'system', orderViews:[]});
@@ -256,6 +284,7 @@ function registerIpc(refreshEta) {
     }
     if (searchFix?.running() && next.username!==settings.username) throw Error('Pause SearchFix before switching TitleVision accounts.');
     const loginChanged=next.username!==settings.username || next.password!==settings.password;
+    if(loginChanged || next.queueUrl!==settings.queueUrl)samples?.closeLive();
     vault.write(next, {replaceUnreadable: true}); settings = next; pendingAccount = undefined;
     configureStartup();
     restarting = true;
@@ -287,13 +316,43 @@ function registerIpc(refreshEta) {
   });
 }
 async function launch() {
+  if (testBuild) {
+    const src = path.join(process.resourcesPath,'sample','session.mjs');
+    const {createSample} = await import(require('node:url').pathToFileURL(src).href);
+    samples = createSample(require('electron'),icon,{
+      account:()=>settings.username?.trim().toLowerCase()||'',
+      async clarifications(body){
+        if(restarting || quitting)throw Error('Tracker is restarting.');
+        const options=body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
+        try{return await (await engineRequest('/api/desktop/clarifications',options,8000)).json();}
+        catch(error){throw Error(safeError(error));}
+      },
+      searchFix:(action,input)=>searchFixService().handle(action,input),
+      async startSearchFix(account){
+        const service=searchFixService();
+        const state=service.handle('state',{});
+        if(!state.connected || service.running())return;
+        const {response}=await dialog.showMessageBox({
+          type:'question',message:state.hasKey?'Start live SearchFix analysis?':'Check the live SearchFix queue?',
+          detail:state.hasKey?'This uses the main Tracker’s saved Gemini settings and may send order evidence for analysis.':'Uses the TitleVision connection in the main Tracker.',
+          buttons:['Cancel','Continue'],defaultId:0,cancelId:0
+        });
+        if(response!==1 || account!==settings.username?.trim().toLowerCase() || quitting || restarting || service.running())return;
+        if(service.handle('state',{}).hasKey!==state.hasKey)throw Error('SearchFix settings changed. Try again.');
+        service.handle('start',{});
+      }
+    });
+  }
   vault = createVault(settingsPath, safeStorage); settings = vault.readRecoverably();
   if (vault.status()?.status !== 'locked') configureStartup(true);
   await startBackend();
   window = new BrowserWindow({title: 'Tv Tracker', width: 1440, height: 960, minWidth: 980, minHeight: 680, backgroundColor: '#f5f6fa', show: false, icon,
-    webPreferences: {preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, spellcheck: false}});
+    webPreferences: {preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, spellcheck: false,
+      additionalArguments: [...(sampleAvailable() || testBuild?['--local-clarification-test']:[]),
+        ...(workerAvailable() || testBuild?['--local-worker-test']:[]),
+        ...(testBuild?['--shared-test-build']:[])]}});
   updates = createUpdater({updater: require('electron-updater').autoUpdater,
-    enabled: app.isPackaged && process.platform === 'win32', version: app.getVersion(),
+    enabled: app.isPackaged && !testBuild && process.platform === 'win32', version: app.getVersion(),
     releaseBuild: require('./build-info.json').releaseBuild,
     notify: state => { if (window && !window.isDestroyed()) window.webContents.send('desktop:update-state', state); },
     prepareInstall: async () => {
@@ -338,6 +397,12 @@ async function launch() {
     {label: 'View', submenu: [{role: 'resetZoom'}, {role: 'zoomIn'}, {role: 'zoomOut'}, {role: 'togglefullscreen'}]},
     {label: 'Help', submenu: [{label: 'Check for updates', click: () => { sendCommand('updates'); updates.check(); }}, {type: 'separator'}, {label: 'Open local data', click: () => shell.openPath(dataPath)}, {label: 'Open logs', click: () => shell.openPath(logPath)}, {label: 'About Tv Tracker', click: () => dialog.showMessageBox(window, {message: 'Tv Tracker', detail: `Version ${app.getVersion()}\nLocal Windows workspace. Google Sheets and TitleVision require internet access.\nSchedules run while the app is open or in the tray.`})}]},
   ];
+  if (testBuild) {
+    menu[0].submenu.unshift({label:'Shared orders • 2.1.8',click:()=>samples.open()});
+    menu[3].submenu.splice(0,2);
+    window.on('page-title-updated',event=>event.preventDefault());
+    window.setTitle('TV Tracker Test 2.1.8');
+  }
   Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
   tray = new Tray(nativeImage.createFromPath(icon).resize({width: 20, height: 20}));
   tray.setToolTip('Tv Tracker · running locally');
@@ -369,7 +434,8 @@ async function launch() {
   window.webContents.once('did-finish-load', reportEta);
   await window.loadURL(backendUrl);
   activateSearchFix();
-  if (app.isPackaged) stopUpdateChecks = scheduleUpdateChecks(updates);
+  if (testBuild) samples.open();
+  if (app.isPackaged && !testBuild) stopUpdateChecks = scheduleUpdateChecks(updates);
 }
 app.on('second-instance', focusWindow);
 app.on('activate', focusWindow);

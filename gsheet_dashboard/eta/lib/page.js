@@ -210,7 +210,8 @@ export async function pageCommand(command, arg = {}, serializeErrors = false) {
           }
         }
       }
-      return { product: c[2], external_id: c[3], arrival: c[7], sla: c[13], alarm_id: alarm?.id || '', completed: c[9], delivered: c[10], cancelled: c[11], suspended: c[12], alarm_action: alarm?.getAttribute('onclick') || '', public_id: r.querySelector('[id$="_hdnPublicWorkflowInstanceId"]')?.value || '', ...(tasks.length ? {tasks} : {}), ...(reviewPending ? { eta_review_pending: true } : {}) };
+      const workflowNumber = command === 'clarification' && r.querySelector('[id$="_hdnWFId" i]')?.value;
+      return { ...(/^\d+$/.test(workflowNumber) ? {wfid:workflowNumber} : {}), product: c[2], external_id: c[3], arrival: c[7], sla: c[13], alarm_id: alarm?.id || '', completed: c[9], delivered: c[10], cancelled: c[11], suspended: c[12], alarm_action: alarm?.getAttribute('onclick') || '', public_id: r.querySelector('[id$="_hdnPublicWorkflowInstanceId"]')?.value || '', ...(tasks.length ? {tasks} : {}), ...(reviewPending ? { eta_review_pending: true } : {}) };
     });
     must(records.length, 'No product rows could be read.'); return records;
   };
@@ -267,7 +268,7 @@ export async function pageCommand(command, arg = {}, serializeErrors = false) {
       const c = [...r.cells].map(text); must(c.length === 4 && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(c[1]), 'Comments are paginated or have unreadable timestamps. Show all comments.');
       const d = new Date(c[1].replace(' ', 'T') + (c[1].length === 16 ? ':00Z' : 'Z')); must(!isNaN(d) && d.toISOString().slice(0, c[1].length).replace('T', ' ') === c[1], 'A comment timestamp is invalid.');
       if (command === 'clarification' && index === 0) firstComment = {timestamp:c[1],user:c[2],text:c[3]};
-      return { timestamp: c[1], text: c[3] };
+      return { timestamp: c[1], text: c[3], ...(command === 'clarification' ? {user:c[2], position:index} : {}) };
     }).filter(n => n.text);
   };
   await wait(() => $(products), 'The order overview did not load.'); identity();

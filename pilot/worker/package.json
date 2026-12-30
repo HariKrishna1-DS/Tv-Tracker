@@ -1,0 +1,18 @@
+{
+  "name": "tv-tracker-worker-sample",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node launch.mjs",
+    "test": "node --test integration.test.mjs",
+    "smoke": "node launch.mjs --smoke"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@embedded-postgres/windows-x64": "17.12.0-beta.19",
+    "esbuild": "0.27.3",
+    "miniflare": "4.20260730.0"
+  }
+}

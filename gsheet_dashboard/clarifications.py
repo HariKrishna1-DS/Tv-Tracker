@@ -44,7 +44,7 @@ def next_check(config, now):
 
 def public_cycle(row):
     """Compute both outcomes from original portal events, including pre-upgrade history."""
-    result = {key: row.get(key) for key in ('number', 'product', 'arrival', 'out', 'received',
+    result = {key: row.get(key) for key in ('number', 'product', 'cycleId', 'arrival', 'out', 'received',
                                             'sla', 'completed', 'reason', 'issue', 'firstComment', 'runGroup',
                                             'active', 'cancelled')}
     sent, received, completed, deadline = (result[key] for key in ('out', 'received', 'completed', 'sla'))

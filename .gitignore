@@ -20,6 +20,14 @@ __pycache__/
 release/
 desktop/test-output/
 !desktop/package-lock.json
+!pilot/package-lock.json
+!pilot/worker/package-lock.json
+/pilot/worker/.wrangler/
+/pilot/worker/.dev.vars*
+/pilot/worker/.local-runs/
+/pilot/dist/
+/pilot/test-results/
+/pilot/project.local.json
 !desktop/extractor/package-lock.json
 !gsheet_dashboard/frontend/package-lock.json
 !gsheet_dashboard/package-lock.json

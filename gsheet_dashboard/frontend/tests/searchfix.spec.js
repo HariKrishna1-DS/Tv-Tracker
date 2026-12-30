@@ -16,7 +16,8 @@ test('SearchFix saves settings, lists the active order and restores history acro
     const data={runs:[],watch:{enabled:false,minutes:15},connected:true,hasKey:false,config:{rpm:5,tpm:150000,rpd:100},
       caps:{rpm:4,tpm:120000,rpd:80},usage:{rpm:2,tpm:11450,rpd:23},today:'2026-12-14',trend:[]};
     let badge={unread:3},listener;
-    window.desktop={onSearchFix:fn=>{listener=fn;return ()=>{listener=null;};},onCommand:()=>()=>{},getSettings:async()=>({}),searchFix:async(action,input)=>{
+    window.desktop={openWorkerSample:async()=>{window.workerLaunches=(window.workerLaunches||0)+1;},
+      onSearchFix:fn=>{listener=fn;return ()=>{listener=null;};},onCommand:()=>()=>{},getSettings:async()=>({}),searchFix:async(action,input)=>{
       if(action==='badge')return badge;
       if(action==='seen'){badge={unread:0};listener?.(badge);return badge;}
       if(action==='watch')data.watch=input;
@@ -71,6 +72,9 @@ test('SearchFix saves settings, lists the active order and restores history acro
   const button=name=>page.getByRole('button',{name,exact:true});
   await expect(page.locator('.sf-count')).toHaveText('3');
   await button('SearchFix').click();
+  await button('Shared Worker sample').click();
+  await expect.poll(()=>page.evaluate(()=>window.workerLaunches)).toBe(1);
+  expect(await page.evaluate(()=>window.starts||0)).toBe(0);
   await expect(button('Check now')).toBeEnabled();
   await button('Auto trigger').click();
   await page.getByRole('switch',{name:'Automatic checks'}).click();
