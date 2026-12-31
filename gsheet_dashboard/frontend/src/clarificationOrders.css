@@ -41,6 +41,13 @@
 .cl-aiven input {width:205px;min-height:32px;}
 .cl-aiven form {flex-basis:100%;}
 .cl-aiven small {font-size:12px;}
+.cl-team {flex-basis:100%;min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:10px;}
+.cl-team details {width:100%;border-top:1px solid var(--line);padding-block:10px;}
+.cl-team summary {cursor:pointer;font-weight:600;color:var(--ink);}
+.cl-team input[readonly] {width:min(64ch,100%);font-family:monospace;}
+.cl-member {display:flex;flex-wrap:wrap;gap:10px;align-items:center;border-top:1px solid var(--line);margin-top:10px;padding-top:10px;}
+.cl-member code {overflow-wrap:anywhere;flex:1 1 30ch;}
+.cl-member[role=group] {color:var(--ink);padding:12px;background:var(--surface);}
 .cl-controls :is(.primary,.secondary),.cl-list-head .secondary {min-height:34px;padding:7px 14px;}
 .cl-actions {padding:0;margin:0;min-width:0;border:none;}
 .cl-actions button[role=switch] {display:flex;align-items:center;gap:8px;color:var(--ink);background:none;border:none;padding:5px 0;font-weight:600;cursor:pointer;}

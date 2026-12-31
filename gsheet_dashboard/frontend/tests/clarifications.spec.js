@@ -19,6 +19,7 @@ test('Aiven connection and retry operate independently of TitleVision checks',as
   await page.evaluate(last=>{
     let state={enabled:false};
     window.desktop={...window.desktop,aiven:async(action,password)=>{
+      if(action==='members')return {members:null};
       if(action==='connect' && password==='fixture')state={enabled:true,pending:last,error:'Offline'};
       if(action==='retry')state={enabled:true,last,count:83};
       if(action==='disconnect')state={enabled:false};
@@ -37,8 +38,39 @@ test('Aiven connection and retry operate independently of TitleVision checks',as
   await expect(page.getByRole('status').filter({hasText:'Aiven sync on'})).toContainText('83 orders');
   await click('Manage sync');
   await expect(field).toHaveValue('');
+  await page.evaluate(()=>{
+    const old=window.desktop.aiven;
+    let denied;
+    window.desktop.aiven=async(action,password,member)=>{
+      if(action==='members')return {members:[]};
+      if(action==='approve' && member.id==='a'.repeat(64))return {members:[{...member,access:'approved',role:'employee',canRevoke:true}]};
+      if(action==='revoke')return {members:[{...member,access:'revoked',role:'employee'}]};
+      if(action==='teamID')return {teamID:'b'.repeat(64)};
+      if(action==='connect')denied={enabled:false,teamID:'b'.repeat(64),error:'Approval required'};
+      if(denied && ['status','connect'].includes(action))return denied;
+      return old(action,password);
+    };
+  });
+  await click('Cancel');
+  await click('Manage sync');
+  await page.getByText('Manage team access').click();
+  await page.getByLabel('Employee name').fill('Second user');
+  await page.getByLabel('Public team ID').fill('a'.repeat(64));
+  await click('Add user');
+  await click('Confirm approval');
+  await expect(page.getByText('Second user · employee · approved')).toBeVisible();
+  await click('Revoke access');
+  await click('Confirm revocation');
+  await expect(page.getByText(/employee · revoked/)).toBeVisible();
   await click('Disconnect');
   await expect(page.getByText('Aiven sync off')).toBeVisible();
+  await click('Connect Aiven');
+  await click('Show team ID');
+  await expect(page.getByLabel('Public team ID')).toHaveValue('b'.repeat(64));
+  await field.fill('unapproved');
+  await click('Enable sync');
+  await expect(page.getByText('Approval required',{exact:true})).toBeVisible();
+  await expect(field).toHaveValue('');
   expect(posts).toBe(0);
 });
 

@@ -4,7 +4,11 @@ import {createHash,randomBytes} from 'node:crypto';
 import {startLocal} from '../../worker/runtime.mjs';
 import {postgresClient} from './database.mjs';
 import {teamSession} from '../team.mjs';
-import {manualQueue,publishQueue} from '../../../desktop/aiven/queue.mjs';
+import {manualQueue,publishQueue,manageTeam} from '../../../desktop/aiven/queue.mjs';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createSync} from '../../../desktop/aiven/sync.cjs';
 
 test('Check now replaces multiple cycles with the latest per order and preserves SearchFix and reviews',async t=>{
   const secret=randomBytes(32).toString('hex');
@@ -49,6 +53,79 @@ test('Check now replaces multiple cycles with the latest per order and preserves
 
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const origin='Test PostgreSQL';
+test('two enabled desktops publish saved Check now results, including a reply from the other PC',async t=>{
+  const [a,b]=[1,2].map(()=>randomBytes(32).toString('hex'));
+  const {stop,options}=await startLocal(undefined,hash(a),{direct:true});
+  t.after(stop);
+  const owner=postgresClient(a,options), staff=postgresClient(b,options);
+  await manageTeam(owner,await owner('sync'),'approve',{id:hash(b),label:'Second PC'});
+  const directory=mkdtempSync(join(tmpdir(),'tv-check-now-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+  async function desktop(account,client){
+    let data;
+    const sync=createSync({directory,safeStorage,account:()=>account,snapshot:async()=>data,
+      send:async(password,queue)=>publishQueue(client,await client('sync'),queue)});
+    assert.equal((await sync.run({action:'connect',password:'example'})).enabled,true);
+    return async(last,rows)=>{
+      data={automatic:false,rows,last};
+      const status=await sync.run({action:'publish',last});
+      assert.equal(status.error,undefined);
+      assert.equal(status.last,last);
+      return status.count;
+    };
+  }
+  const first=await desktop('first',owner), second=await desktop('second',staff), now=Date.now();
+  const sent={number:'ORDER',cycleId:'new',out:20,firstComment:{text:'Question'}};
+  const reply={number:'order',cycleId:'new',out:20,received:30,replyComment:{text:'Answer'}};
+  const previous={number:'ORDER',out:5,received:10,replyComment:{text:'Previous answer'}};
+  assert.equal(await first(now,[sent,previous]),1);
+  assert.equal(await second(now+1,[reply,{number:'SECOND',out:10}]),2);
+  assert.equal(await first(now+2,[previous]),2);
+  assert.deepEqual((await owner('sync')).queue.rows,[{...reply,firstComment:sent.firstComment},{number:'SECOND',out:10}]);
+});
+test('concurrent approved PCs merge by event time, preserve comments and block revoked writers',async t=>{
+  const [a,b]=[1,2].map(()=>randomBytes(32).toString('hex'));
+  const {db,stop,options}=await startLocal(undefined,hash(a),{direct:true});
+  t.after(stop);
+  const owner=postgresClient(a,options), staff=postgresClient(b,options);
+  const id=hash(b), now=Date.now();
+  const q=(offset,...rows)=>({automatic:false,last:now+offset,rows});
+  const row={number:'ABC',out:10,received:15,firstComment:{text:'Old question'},replyComment:{text:'Old answer'}};
+  const sent={number:' abc ',out:30,firstComment:{text:'New question'}};
+  const answered={number:'ABC',out:30,received:40,replyComment:{text:'New answer'}};
+  const write=async(client,queue)=>publishQueue(client,await client('sync'),queue);
+  await assert.rejects(staff('merge',q(1,row)),/Approval/);
+  await manageTeam(owner,await owner('sync'),'approve',{id,label:'Second PC'});
+  const initial=await owner('sync');
+  await Promise.all([
+    publishQueue(owner,initial,q(5,row,{number:'ONE',out:8},sent)),
+    write(staff,q(3,answered,{number:'TWO',out:9}))
+  ]);
+  const expected={...answered,firstComment:sent.firstComment};
+  const saved=async()=> (await owner('sync')).queue.rows;
+  assert.deepEqual(await saved(),[expected,{number:'ONE',out:8},{number:'TWO',out:9}]);
+  await write(staff,q(8,{...row,completed:100}));
+  await write(owner,q(9));
+  await write(staff,q(10,{...answered,replyComment:null,completed:44}));
+  assert.deepEqual((await saved())[0],{...expected,completed:44});
+  await write(owner,q(4,{...answered,received:42,replyComment:{text:'Updated reply'}}));
+  assert.deepEqual((await saved())[0],{...expected,received:42,replyComment:{text:'Updated reply'}});
+  await write(staff,q(11,{number:'ABC',out:50}));
+  assert.deepEqual((await saved())[0],{number:'ABC',out:50});
+  const before=await owner('sync');
+  await owner('publish',{revision:before.revision,queue:q(12,row)});
+  assert.deepEqual(await saved(),before.queue.rows);
+  await db.query(readFileSync(new URL('../../worker/clarifications-2.1.4.sql',import.meta.url),'utf8'));
+  assert.deepEqual(await saved(),before.queue.rows);
+  await assert.rejects(staff('merge',q(13,{number:'BAD',out:'oops'})),/Invalid/);
+  await assert.rejects(staff('merge',{...q(14,row),automatic:true}),/Invalid/);
+  await assert.rejects(staff('publish',{revision:(await staff('sync')).revision,searchfix:{last:now,rows:[]}}),/Source PC/);
+  const stale=await staff('sync');
+  await manageTeam(owner,await owner('sync'),'revoke',{id});
+  await assert.rejects(publishQueue(staff,stale,q(15,row)),/Approval/);
+  assert.deepEqual(await saved(),before.queue.rows);
+});
 test('direct PostgreSQL, isolated team devices, publishing, approvals, reviews, offboarding and stale updates',async t=>{
   const [a,b,c]=Array.from({length:3},()=>randomBytes(32).toString('hex'));
   const {db,stop,options}=await startLocal(undefined,hash(a),{direct:true});
@@ -101,7 +178,7 @@ test('direct PostgreSQL, isolated team devices, publishing, approvals, reviews, 
   queue.running=false;
   await first.command('refresh');
   await second.command('refresh');
-  assert.equal(right.queue.rows.length,0);
+  assert.equal(right.queue.rows.length,11); // Empty checks cannot remove other users’ orders.
   assert.equal(right.searchfix.rows[0].status,'ACCEPTED');
   await admin('source',{id});
   await first.command('refresh');

@@ -7,19 +7,30 @@ const profile=process.env.DATATRACE_TEST_USER_DATA || path.join(app.getPath('app
 app.setPath('userData',profile);
 app.disableHardwareAcceleration();
 process.on('disconnect',()=>app.exit());
-process.once('message',async ({password,queue})=>{
+process.once('message',async ({password,queue,request})=>{
   let reply;
   try{
     await app.whenReady();
     const {databaseProfile}=await import('./database.mjs');
-    const {publishQueue}=await import('./queue.mjs');
+    const {publishQueue,manageTeam}=await import('./queue.mjs');
     const dir=path.join(profile,'sample');
     fs.mkdirSync(dir,{recursive:true});
-    let state;
-    const call=await databaseProfile(dir,safeStorage).connect({password,onSync:value=>{state=value;}});
-    reply=await publishQueue(call,state,queue);
+    const database=databaseProfile(dir,safeStorage);
+    if(request?.action==='teamID'){
+      reply={teamID:database.publicID()};
+    }else{
+      let state;
+      const call=await database.connect({password,onSync:value=>{state=value;}});
+      if(state.profile.state!=='approved'){
+        reply={teamID:state.profile.id,error:'Ask an administrator to approve this public team ID, then enable sync again.'};
+      }else if(request){
+        reply=await manageTeam(call,state,request.action,request.member);
+      }else{
+        reply=await publishQueue(call,state,queue);
+      }
+    }
   }catch(error){
-    const known=error.status || /^(This Windows profile|Aiven has a newer|Aiven did not confirm)/.test(error.message);
+    const known=error.status || /^(Approval required|Administrator required|Invalid team ID|Role change denied|Aiven did not confirm)/.test(error.message);
     reply={error:known?error.message:'Could not start the Aiven connection.'};
   }
   if(process.connected)process.send(reply,()=>app.exit());

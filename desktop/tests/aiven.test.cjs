@@ -56,34 +56,36 @@ test('only the selected request supplies the two comments and their public field
     number:'ABC',out:20,received:30,firstComment:outgoing,replyComment:incoming
   });
 });
-test('only an approved source can update and same check is idempotent',async()=>{
-  const {publishQueue}=await loaded;
-  const queue=check();
-  const never=()=>assert.fail('unexpected upload');
-  for(const change of [{publisher:'other'},{profile:{state:'pending'}},{queue:{last:110}}]){
-    await assert.rejects(publishQueue(never,{...source,...change},queue),/approved|newer/);
+test('approved profiles submit their own snapshot even when another PC synced more recently',async()=>{
+  const {publishQueue,manualQueue}=await loaded;
+  const queue=manualQueue(check(),100);
+  const state={...source,publisher:'other',queue:{last:110}};
+  for(const access of ['pending','unknown','revoked','invited']){
+    await assert.rejects(publishQueue(()=>assert.fail(),{...state,profile:{state:access}},queue),/Approval/);
   }
-  assert.deepEqual(await publishQueue(never,{...source,queue},queue),{count:3,last:100});
-  await assert.rejects(publishQueue(never,{...source,queue:{...queue,rows:[]}},queue),/confirm/);
-});
-test('concurrent edits refresh the revision once and preserve other workspace data',async()=>{
-  const {publishQueue}=await loaded;
-  const queue=check();
-  const calls=[];
   const call=async(op,args)=>{
-    calls.push(op);
-    if(op==='sync')return {...source,revision:2};
-    assert.deepEqual(Object.keys(args).sort(),['queue','revision']);
-    if(args.revision===1)throw Error('Refresh required');
-    assert.equal(args.revision,2);
-    return {...source,queue:args.queue};
+    assert.equal(op,'merge');
+    assert.deepEqual(args,queue);
+    return {queue:{last:110,rows:[...queue.rows,{number:'Other'}]}};
   };
-  await publishQueue(call,source,queue);
-  assert.deepEqual(calls,['publish','sync','publish']);
-  await assert.rejects(publishQueue(async op=>{
-    if(op==='sync')return {...source,publisher:'other'};
-    throw Error('Refresh required');
-  },source,queue),/approved/);
+  assert.deepEqual(await publishQueue(call,state,queue),{last:100,count:3});
+  for(const rows of [[],[...queue.rows,{number:' One '}],[{number:'One',out:5},queue.rows[1]],
+    [{number:'One',out:60},queue.rows[1]]]){
+    await assert.rejects(publishQueue(async()=>({queue:{last:110,rows}}),state,queue),/confirm/);
+  }
+});
+test('approval requires an administrator and a verified team ID',async()=>{
+  const {manageTeam}=await loaded;
+  const id='b'.repeat(64);
+  const never=()=>assert.fail('unexpected call');
+  await assert.rejects(manageTeam(never,source,'approve',{id}),/Administrator/);
+  const owner={profile:{...source.profile,role:'owner',members:[]}};
+  await assert.rejects(manageTeam(never,owner,'approve',{id:'bad'}),/Invalid/);
+  await manageTeam(async(op,args)=>{
+    assert.equal(op,'add');
+    assert.deepEqual(args,{id,label:'Test',approved:true});
+    return owner;
+  },owner,'approve',{id,label:'Test'});
 });
 test('Windows login is saved after verification, isolated per account and reusable after restart',async t=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'tv-sync-'));

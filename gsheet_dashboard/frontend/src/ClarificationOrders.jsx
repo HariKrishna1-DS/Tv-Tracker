@@ -75,6 +75,63 @@ export function Period({period,range,apply,activeCount}) {
   </div>;
 }
 
+function AivenAccess({enabled,teamID,busy}) {
+  const [team,setTeam]=useState({});
+  const [working,setWorking]=useState(false);
+  const [confirm,setConfirm]=useState(null);
+  async function request(action,member){
+    setWorking(true);
+    try{
+      const result=await window.desktop.aiven(action,undefined,member);
+      if(result.error)setTeam(prev=>({...prev,error:result.error}));
+      else {setTeam(result);setConfirm(null);}
+    }catch{setTeam(prev=>({...prev,error:'Could not load Aiven access. Please retry.'}));}
+    finally{setWorking(false);}
+  }
+  useEffect(()=>{if(enabled)request('members');},[enabled]);
+  const disabled=busy||working;
+  const id=teamID||team.teamID;
+  if(enabled && !team.members && !team.error)return null;
+  return <div className="cl-team">
+    {!enabled && !id && <button className="secondary" disabled={disabled} onClick={()=>request('teamID')}>Show team ID</button>}
+    {id && <label>Public team ID <input readOnly value={id} onFocus={e=>e.target.select()}/></label>}
+    {!enabled && <small>Send your public team ID to your administrator for approval. Keep your password private.</small>}
+    {team.error && <span role="alert">{team.error}</span>}
+    {enabled && (team.members || team.error) && <details>
+      <summary>Manage team access</summary>
+      <p>Verify the employee’s name and public team ID. Approval lets this Windows profile view shared orders and sync clarifications.</p>
+      <form onSubmit={e=>{
+        e.preventDefault();
+        const {label,publicID}=e.currentTarget.elements;
+        const id=publicID.value.trim().toLowerCase();
+        const existing=team.members?.find(p=>p.id===id);
+        if(existing)return setTeam(prev=>({...prev,error:'This ID is already listed. Check the matching profile below.'}));
+        setConfirm({action:'approve',id,label:label.value.trim()});
+      }}>
+        <label>Employee name <input name="label" required maxLength={80} pattern=".*\S.*" disabled={disabled}/></label>
+        <label>Public team ID <input name="publicID" required pattern="[A-Fa-f0-9]{64}" disabled={disabled}/></label>
+        <button className="primary" disabled={disabled}>Add user</button>
+        <button type="button" className="text-button" disabled={disabled} onClick={()=>request('members')}>Refresh list</button>
+      </form>
+      {team.members?.map(person=><div className="cl-member" key={person.id}>
+        <span>{person.label} · {person.role} · {person.access}</span>
+        <code>{person.id}</code>
+        {person.access!=='approved' && <button disabled={disabled} className="secondary"
+          onClick={()=>setConfirm({...person,action:'approve'})}>Approve</button>}
+        {person.canRevoke && <button disabled={disabled} className="text-button"
+          onClick={()=>setConfirm({...person,action:'revoke'})}>Revoke access</button>}
+      </div>)}
+      {confirm && <div className="cl-member" role="group" aria-label="Confirm team access">
+        <strong>{confirm.action==='approve'?'Approve':'Revoke access for'} {confirm.label}?</strong>
+        <code>{confirm.id}</code>
+        <button className="primary" disabled={disabled} onClick={()=>request(confirm.action,{id:confirm.id,label:confirm.label})}>
+          {confirm.action==='approve'?'Confirm approval':'Confirm revocation'}</button>
+        <button className="secondary" disabled={disabled} onClick={()=>setConfirm(null)}>Cancel</button>
+      </div>}
+    </details>}
+  </div>;
+}
+
 function AivenSync({data}) {
   const [state,setState]=useState({});
   const [editing,setEditing]=useState(false);
@@ -105,7 +162,7 @@ function AivenSync({data}) {
   const busy=pending || state.busy || data.running;
   return <div className="cl-aiven">
     <span role="status">{pending?'Connecting to Aiven…':state.busy?'Syncing to Aiven…':state.enabled?
-      <>Aiven sync on · After Check now{state.last && <> · {state.count} {state.count===1?'order':'orders'} · {localTime.format(state.last)} IST</>}</>:
+      <>Aiven sync on · After Check now{state.last && <> · {state.count} {state.count===1?'order':'orders'} in Aiven · {localTime.format(state.last)} IST</>}</>:
       'Aiven sync off'}</span>
     {state.error && <span role="alert">{state.error}</span>}
     {state.pending && state.error && state.pending===data.last && !data.error &&
@@ -122,8 +179,9 @@ function AivenSync({data}) {
       <button className="primary" disabled={busy}>Enable sync</button>
       <button type="button" className="text-button" disabled={busy} onClick={()=>setEditing(false)}>Cancel</button>
       {state.enabled && <button type="button" className="text-button" disabled={busy} onClick={()=>change('disconnect')}>Disconnect</button>}
-      <small>Saved with Windows encryption for this login. Each successful manual check sends the latest clarification per order to tv_tracker_live.</small>
+      <small>Saved with Windows encryption for this login. Each successful manual check merges your latest clarifications with the team’s orders.</small>
     </form>}
+    {editing && <AivenAccess enabled={!!state.enabled} teamID={state.teamID} busy={busy}/>}
   </div>;
 }
 

@@ -62,7 +62,7 @@ test('isolated team devices, publishing, approvals, reviews, offboarding and sta
   queue.running=false;
   await first.command('refresh');
   await second.command('refresh');
-  assert.equal(right.queue.rows.length,0);
+  assert.equal(right.queue.rows.length,11); // Empty checks cannot remove other users’ orders.
   assert.equal(right.searchfix.rows[0].status,'ACCEPTED');
   await admin('source',{id});
   await first.command('refresh');

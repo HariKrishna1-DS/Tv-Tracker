@@ -6,10 +6,11 @@ export function provision(id){
   if(!/^[0-9a-f]{64}$/.test(id))throw Error('Expected the public team ID of the Super Admin.');
   const sql=readFileSync(new URL('team.sql',import.meta.url),'utf8');
   if(!/commit;\s*$/.test(sql))throw Error('Invalid schema file.');
-  return sql.replace(/commit;\s*$/,[
+  const merge=readFileSync(new URL('clarifications-2.1.4.sql',import.meta.url),'utf8');
+  return sql.replace(/commit;\s*$/,()=>[
     "insert into tv_live.people(id,label,role,state) values ('"+id+"','Team owner','owner','approved');",
     "update tv_live.workspace set publisher='"+id+"';",
-    'commit;',''
+    'commit;',merge
   ].join('\n'));
 }
 export function config(id){

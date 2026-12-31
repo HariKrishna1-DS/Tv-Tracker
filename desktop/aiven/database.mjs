@@ -11,7 +11,7 @@ const digest=value=>createHash('sha256').update(value).digest('hex');
 const identityFile='3e44a68dad0bd690b536f703c5100064ce3b03cd24a1ca0b3888770230a628a7.vault';
 const failure=(message,status=400)=>Object.assign(new Error(message),{status});
 const operations=new Set(['sync','confirm','add','rename','approve','invite','revoke','remove',
-  'promote','demote','source','publish','review']);
+  'promote','demote','source','publish','review','merge']);
 const denied=new Set(['Approval required','Role change denied','Source PC required','Administrator required','Confirm approval first']);
 const conflict=new Set(['Unknown profile','Refresh required','Older results rejected','Invalid review']);
 
@@ -43,9 +43,10 @@ function valid(snapshot,isSF){
 function validated(action,input){
   if(!operations.has(action))throw failure('Unknown action');
   const json=JSON.stringify(input);
-  if(!json||Buffer.byteLength(json)>(action==='publish'?16*1024*1024:16384))throw failure('Request too large');
+  if(!json||Buffer.byteLength(json)>(['publish','merge'].includes(action)?16*1024*1024:16384))throw failure('Request too large');
   const args=JSON.parse(json);
   if(!args||typeof args!=='object'||Array.isArray(args))throw failure('Invalid input');
+  if(action==='merge' && (args.automatic!==false || !valid(args,false)))throw failure('Invalid order snapshot');
   if(['add','rename'].includes(action)){
     if(typeof args.label!=='string'||/[\p{Cc}\p{Cf}]/u.test(args.label))throw failure('Invalid employee name');
     args.label=args.label.trim().normalize('NFC');
@@ -69,11 +70,16 @@ export function postgresClient(credential,options){
     db.on('error',()=>{}); // query/connect reject independently on a dropped socket
     try{
       await db.connect();
-      const res=await db.query('select public.tv_live_api($1,$2,$3::jsonb) as data',[credential,action,payload]);
+      const res=action==='merge'
+        ? await db.query('select public.tv_merge_clarifications($1,$2::jsonb) as data',[credential,payload])
+        : await db.query('select public.tv_live_api($1,$2,$3::jsonb) as data',[credential,action,payload]);
       const data=res.rows[0]?.data;
+      if(action==='merge' && Array.isArray(data?.queue?.rows))return data;
       if(!data?.profile)throw Error('Missing profile');
       return data;
     }catch(e){
+      if(e.code==='42883'&&action==='merge')throw failure('Ask the administrator to install the Aiven 2.1.4 update.',503);
+      if(e.message==='Invalid order snapshot')throw failure(e.message);
       if(denied.has(e.message))throw failure(e.message,403);
       if(conflict.has(e.message))throw failure(e.message,409);
       if(e.code==='23505')throw failure('Name or profile already registered',409);

@@ -1,4 +1,4 @@
-import {latestOrders} from './latest.mjs';
+import {compareEvents,latestOrders} from './latest.mjs';
 
 const fields='number product cycleId arrival out received sla completed reason issue runGroup active cancelled receiptStatus completionStatus remainingMs waiting missed completedWithin'.split(' ');
 export function cycle(row){
@@ -20,24 +20,39 @@ export function manualQueue(data,last){
   return JSON.parse(JSON.stringify({last,rows:latestOrders(data.rows).map(cycle),duration:data.duration,automatic:false}));
 }
 
+// Never send the previous shared snapshot back as a user's own observation.
+// Aiven serializes writers and returns the merged orders from that transaction.
 export async function publishQueue(call,state,queue){
-  for(let attempt=0; ; attempt++){
-    if(state.profile?.state!=='approved' || !state.publisher || state.publisher!==state.profile.id)
-      throw Error('This Windows profile must be the approved Aiven source PC.');
-    if(!queue)return {last:state.queue?.last,count:state.queue?.rows?.length};
-    if(state.queue?.last>queue.last)throw Error('Aiven has a newer check. Run Check now again.');
-    if(state.queue?.last!==queue.last){
-      try{
-        state=await call('publish',{revision:state.revision,queue});
-      }catch(error){
-        // A simultaneous team review increments the revision. Recheck ownership and freshness.
-        if(attempt || error.message!=='Refresh required')throw error;
-        state=await call('sync');
-        continue;
-      }
-    }
-    const {isDeepStrictEqual}=await import('node:util');
-    if(!isDeepStrictEqual(state.queue,queue))throw Error('Aiven did not confirm the full queue. Run Check now again.');
-    return {last:queue.last,count:queue.rows.length};
+  if(state.profile?.state!=='approved')throw Error('Approval required');
+  if(!queue)return {last:state.queue?.last,count:state.queue?.rows?.length};
+  const {queue:saved}=await call('merge',queue);
+  const key=r=>r.number.trim().toUpperCase();
+  const byNumber=new Map(saved.rows.map(row=>[key(row),row]));
+  if(byNumber.size!==saved.rows.length || saved.last<queue.last || queue.rows.some(row=>{
+    const kept=byNumber.get(key(row));
+    if(!kept || compareEvents(kept,row)<0)return true;
+    if(row.out!==kept.out || (row.cycleId && kept.cycleId && row.cycleId!==kept.cycleId))return false;
+    if(row.firstComment?.text && !kept.firstComment?.text)return true;
+    return row.received===kept.received && row.replyComment?.text && !kept.replyComment?.text;
+  }))throw Error('Aiven did not confirm the merged orders. Retry sync.');
+  return {last:queue.last,count:byNumber.size};
+}
+
+export async function manageTeam(call,state,action,member){
+  const {profile}=state;
+  if(action==='members' && profile?.state==='approved' && profile.role==='employee')return {members:null};
+  if(profile?.state!=='approved' || !['owner','admin'].includes(profile.role))throw Error('Administrator required');
+  if(action!=='members'){
+    const id=member?.id?.trim().toLowerCase();
+    if(!/^[a-f0-9]{64}$/.test(id) || id===profile.id)throw Error('Invalid team ID');
+    const current=profile.members.find(person=>person.id===id);
+    if(action==='approve'){
+      state=current ? await call('approve',{id}) : await call('add',{id,label:member.label,approved:true});
+    }else if(action==='revoke' && current?.role==='employee' && current.id!==state.publisher){
+      state=await call('revoke',{id});
+    }else throw Error('Role change denied');
   }
+  return {members:state.profile.members.map(({id,label,role,state:access})=>({
+    id,label,role,access,canRevoke:role==='employee' && id!==state.publisher && access==='approved'
+  }))};
 }

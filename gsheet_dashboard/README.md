@@ -8,10 +8,20 @@ Saved local previews supply the Changes comparison. Status Report is on Data she
 
 ### Sync clarification orders to Aiven from the Windows desktop
 
-On the approved source PC, open **Clarification Orders → Connect Aiven**, enter the
-`tv_live_worker` password and select **Enable sync**. The app verifies the server
-certificate and checks the existing TV Tracker Test 2.1.8 team identity against
-the approved publisher in `tv_tracker_live`. Keep that Windows profile available.
+In 2.1.4 every approved Windows profile can contribute orders to the same Aiven
+workspace. An existing approved profile keeps its identity. New users can join
+directly in TV Tracker.
+
+1. Save the TitleVision login. Open **Clarification Orders → Connect Aiven → Show team ID**.
+   Send only the public ID to the workspace administrator.
+2. The owner or administrator opens **Manage sync → Manage team access** on an
+   already connected PC, verifies the name and ID, and selects **Add user → Confirm approval**.
+   If the profile is already listed, use **Approve** on that profile.
+3. On the new PC, enter the restricted `tv_live_worker` password under
+   **Connect Aiven** and select **Enable sync**. Run **Check now**.
+
+Approval grants access to shared orders. Administrators can revoke employee
+access from **Manage team access**. SearchFix publishing permissions stay the same.
 The desktop stores the database password with Windows encryption separately for
 each TitleVision login. Use **Manage sync → Disconnect** to remove the saved login.
 
@@ -32,8 +42,10 @@ Scheduled checks do not publish. Keep the desktop running until the Aiven status
 shows the new check time and order count. You can switch screens while it runs.
 
 If the connection fails, use **Retry sync** before running another check.
-The app verifies the returned queue, skips identical results and refuses to
-overwrite a newer check. SearchFix and its reviews are independent. To check
+The app verifies the merged queue. Aiven keeps orders seen by other users even
+when a PC submits a smaller list. The shared count can exceed a single PC's
+local count. A delayed upload cannot replace a newer clarification with an older
+one. SearchFix and its reviews are independent. To check
 that Aiven has one row per order, both counts below should match.
 
 ```sql
