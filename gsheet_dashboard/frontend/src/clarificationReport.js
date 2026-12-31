@@ -36,7 +36,7 @@ export function sortedCycles(rows,sort) {
   });
 }
 
-export function exportCycles(rows,from,to,queue=false) {
+export function exportCycles(rows,from,to,queue=false,all=false) {
   const stamp = t=>t?portalDate.format(t)+' '+portalTime.format(t):'';
   const data=rows.map(row=>({
     'Queue Date (ET)':row.out?easternDay(row.out):'',
@@ -47,5 +47,5 @@ export function exportCycles(rows,from,to,queue=false) {
     'SLA Status at Completion':row.completionStatus || '', 'Missed SLA':row.missed?'Yes':'No',
     'Data issue':row.issue || ''
   }));
-  if (data.length) csvDownload(data,Object.keys(data[0]),queue?'Clarifications-Active-Queue.csv':'Clarifications-'+from+'-to-'+to+'.csv');
+  if (data.length) csvDownload(data,Object.keys(data[0]),all?'Clarifications-All-Orders.csv':queue?'Clarifications-Active-Queue.csv':'Clarifications-'+from+'-to-'+to+'.csv');
 }

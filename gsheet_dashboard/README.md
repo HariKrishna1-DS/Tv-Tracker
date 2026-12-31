@@ -8,20 +8,25 @@ Saved local previews supply the Changes comparison. Status Report is on Data she
 
 ### Sync clarification orders to Aiven from the Windows desktop
 
-In 2.1.4 every approved Windows profile can contribute orders to the same Aiven
-workspace. An existing approved profile keeps its identity. New users can join
-directly in TV Tracker.
+In 2.1.5, the restricted `tv_live_worker` login grants access to all shared
+clarification orders in the `tv_tracker_live` database. There is no individual
+approval step. Existing connections reuse the saved password.
 
-1. Save the TitleVision login. Open **Clarification Orders → Connect Aiven → Show team ID**.
-   Send only the public ID to the workspace administrator.
-2. The owner or administrator opens **Manage sync → Manage team access** on an
-   already connected PC, verifies the name and ID, and selects **Add user → Confirm approval**.
-   If the profile is already listed, use **Approve** on that profile.
-3. On the new PC, enter the restricted `tv_live_worker` password under
-   **Connect Aiven** and select **Enable sync**. Run **Check now**.
+1. Open **Clarification Orders → Connect Aiven**.
+2. Enter the `tv_live_worker` password and select **Enable sync**.
+3. **All orders** opens with completed files included across all dates.
+   Date filters use Eastern Out Time and initially hide completed files.
+4. With a saved TitleVision login, run **Check now** to send updates. Other connected users see changes
+   when they open Clarification Orders or at the next 30-second refresh.
 
-Approval grants access to shared orders. Administrators can revoke employee
-access from **Manage team access**. SearchFix publishing permissions stay the same.
+Use **Show local orders** for local history and scheduled checks. Shared orders
+stay separate from the upload source. If a refresh fails, the screen flags the
+last shared list as stale or shows local orders if no shared list is available.
+Reopen **All orders** to see the complete shared list after date filtering.
+
+Anyone who knows the worker password can read and update orders, including
+previously blocked profiles. Rotate the password to remove access. Older
+team records and SearchFix permissions stay the same.
 The desktop stores the database password with Windows encryption separately for
 each TitleVision login. Use **Manage sync → Disconnect** to remove the saved login.
 

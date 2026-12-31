@@ -14,6 +14,47 @@ function check(){
   ]};
 }
 const source={profile:{id:'pc',state:'approved'},publisher:'pc',revision:1,queue:{last:5}};
+test('shared refresh preserves retry, keeps downloads out of uploads and clears orders after password denial or a login change',async t=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'tv-reader-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+  let login='',mode='ready',attempts=0;
+  const shared={rows:[{number:'SHARED'}],revision:7,count:1};
+  const sync=createSync({directory,safeStorage,account:()=>login,snapshot:async()=>check(),
+    send:async(password,queue,req)=>{
+      if(queue){
+        attempts++;
+        assert.equal(queue.rows.some(r=>r.number==='SHARED'),false);
+        if(attempts===1)throw Error('Upload failed');
+        return {...shared,rows:[...queue.rows,...shared.rows],count:3,revision:8};
+      }
+      if(!req)return shared;
+      assert.equal(req.action,'refresh');
+      if(mode==='offline')throw Error('Offline');
+      if(mode==='denied')throw Object.assign(Error('Invalid password'),{denied:true});
+      return {revision:req.revision};
+    }});
+  await sync.run({action:'connect',password:'fixture'});
+  assert.deepEqual(sync.status().rows,shared.rows);
+  for(const action of ['teamID','members','approve','revoke'])await assert.rejects(sync.run({action}),/Unknown Aiven/);
+  await sync.run({action:'publish',last:100});
+  mode='offline';
+  const offline=await sync.run({action:'refresh'});
+  assert.equal(offline.refreshError,'Offline');
+  assert.equal(offline.pending,100);
+  assert.deepEqual(offline.rows,shared.rows);
+  mode='ready';
+  const recovered=await sync.run({action:'refresh'});
+  assert.equal(recovered.error,'Upload failed');
+  assert.equal(recovered.refreshError,undefined);
+  assert.equal((await sync.run({action:'retry'})).count,3);
+  mode='denied';
+  assert.equal((await sync.run({action:'refresh'})).rows,undefined);
+  await sync.run({action:'connect',password:'fixture'});
+  login='two';
+  assert.equal(sync.status().rows,undefined);
+  assert.equal(sync.status().enabled,false);
+});
 test('manual check keeps the latest request for each order and excludes private fields',async()=>{
   const {manualQueue}=await loaded;
   const q=manualQueue(check(),100);

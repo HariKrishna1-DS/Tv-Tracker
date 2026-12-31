@@ -207,9 +207,9 @@ function registerIpc(refreshEta) {
     if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || new URL(event.senderFrame.url).origin !== backendUrl) throw Error('This request is not from the trusted application window.');
     try { return await handler(payload); } catch (error) { throw Error(safeError(error)); }
   });
-  handle('desktop:aiven', ({action,password,member})=>{
-    if (!['status','connect','disconnect','retry','members','approve','revoke','teamID'].includes(action)) throw Error('Unknown Aiven operation.');
-    return aiven.run({action,password,member});
+  handle('desktop:aiven', ({action,password})=>{
+    if (!['status','refresh','connect','disconnect','retry'].includes(action)) throw Error('Unknown Aiven operation.');
+    return aiven.run({action,password});
   });
   handle('desktop:searchfix', async ({action,input}) => {
     if (quitting || quitRequested || updates.state().status==='installing') throw Error('Tv Tracker is closing.');

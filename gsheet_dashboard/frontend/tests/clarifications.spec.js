@@ -3,7 +3,7 @@ import {workspaceFixture} from './workspace-fixture.js';
 
 test('Aiven connection and retry operate independently of TitleVision checks',async({page})=>{
   const fixture=workspaceFixture(10);
-  const data={available:true,last:Date.now(),rows:[],running:false,config:{mode:'off',minutes:10,headless:true,times:[]}};
+  const data={available:false,last:Date.now(),rows:[],running:false,config:{mode:'off',minutes:10,headless:true,times:[]}};
   let posts=0;
   await page.route('**/api/**',route=>{
     const name=new URL(route.request().url()).pathname;
@@ -12,16 +12,15 @@ test('Aiven connection and retry operate independently of TitleVision checks',as
       return route.fulfill({json:data});
     }
     const response=fixture.response(name);
-    if(name==='/api/state')response.capabilities={desktop:true,titlevision_configured:true};
+    if(name==='/api/state')response.capabilities={desktop:true,titlevision_configured:false};
     return route.fulfill({json:response});
   });
   await page.goto('/');
   await page.evaluate(last=>{
     let state={enabled:false};
     window.desktop={...window.desktop,aiven:async(action,password)=>{
-      if(action==='members')return {members:null};
       if(action==='connect' && password==='fixture')state={enabled:true,pending:last,error:'Offline'};
-      if(action==='retry')state={enabled:true,last,count:83};
+      if(action==='retry')state={enabled:true,last,count:83,canManage:true};
       if(action==='disconnect')state={enabled:false};
       return state;
     }};
@@ -38,40 +37,82 @@ test('Aiven connection and retry operate independently of TitleVision checks',as
   await expect(page.getByRole('status').filter({hasText:'Aiven sync on'})).toContainText('83 orders');
   await click('Manage sync');
   await expect(field).toHaveValue('');
-  await page.evaluate(()=>{
-    const old=window.desktop.aiven;
-    let denied;
-    window.desktop.aiven=async(action,password,member)=>{
-      if(action==='members')return {members:[]};
-      if(action==='approve' && member.id==='a'.repeat(64))return {members:[{...member,access:'approved',role:'employee',canRevoke:true}]};
-      if(action==='revoke')return {members:[{...member,access:'revoked',role:'employee'}]};
-      if(action==='teamID')return {teamID:'b'.repeat(64)};
-      if(action==='connect')denied={enabled:false,teamID:'b'.repeat(64),error:'Approval required'};
-      if(denied && ['status','connect'].includes(action))return denied;
-      return old(action,password);
-    };
-  });
-  await click('Cancel');
-  await click('Manage sync');
-  await page.getByText('Manage team access').click();
-  await page.getByLabel('Employee name').fill('Second user');
-  await page.getByLabel('Public team ID').fill('a'.repeat(64));
-  await click('Add user');
-  await click('Confirm approval');
-  await expect(page.getByText('Second user · employee · approved')).toBeVisible();
-  await click('Revoke access');
-  await click('Confirm revocation');
-  await expect(page.getByText(/employee · revoked/)).toBeVisible();
+  await expect(page.getByText('Manage team access')).toHaveCount(0);
   await click('Disconnect');
   await expect(page.getByText('Aiven sync off')).toBeVisible();
   await click('Connect Aiven');
-  await click('Show team ID');
-  await expect(page.getByLabel('Public team ID')).toHaveValue('b'.repeat(64));
-  await field.fill('unapproved');
-  await click('Enable sync');
-  await expect(page.getByText('Approval required',{exact:true})).toBeVisible();
-  await expect(field).toHaveValue('');
+  await expect(page.getByText('Show team ID')).toHaveCount(0);
   expect(posts).toBe(0);
+});
+
+test('password-only connection shows shared history, comments, export and live refresh without an approval step',async({page})=>{
+  const fixture=workspaceFixture(10);
+  const now=Date.parse('2026-12-31T12:00:00-05:00');
+  await page.clock.install({time:new Date(now)});
+  const rows=Array.from({length:78},(_,i)=>({number:'ORDER-'+i,product:'Title',out:now-86400000,
+    active:i<31,waiting:i<31,received:i>=31?now-3600000:null,completed:i>=42?now-5000:null}));
+  rows[31].firstComment={text:'Please confirm'};
+  rows[31].replyComment={text:'Confirmed'};
+  await page.route('**/api/**',route=>{
+    const name=new URL(route.request().url()).pathname;
+    if(name==='/api/desktop/clarifications')return route.fulfill({json:{
+      available:true,last:now,rows:rows.slice(0,31),config:{mode:'off',minutes:10,headless:true,times:[]}
+    }});
+    const response=fixture.response(name);
+    if(name==='/api/state')response.capabilities={desktop:true,titlevision_configured:true};
+    return route.fulfill({json:response});
+  });
+  await page.goto('/');
+  await page.evaluate(({now,rows})=>{
+    let enabled=false;
+    window.shared=rows;
+    window.actions=[];
+    window.desktop={...window.desktop,aiven:async(action,password)=>{
+      window.actions.push(action);
+      if(action==='connect')enabled=password==='fixture';
+      if(action==='disconnect')enabled=false;
+      return enabled?{enabled,rows:window.shared,last:now,count:window.shared.length}:{enabled};
+    }};
+  },{now,rows});
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const click=name=>button(name).click();
+  await click('Clarification Orders');
+  await click('This Month');
+  await expect(button('Total Clarifications 31')).toBeVisible();
+  await click('Connect Aiven');
+  await page.getByLabel('tv_live_worker password').fill('fixture');
+  await click('Enable sync');
+  await expect(button('Total Clarifications 78')).toBeVisible();
+  await expect(button('All orders')).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByText('Clarification Orders (78)')).toBeVisible();
+  await expect(page.getByLabel('Include Completed Files')).toBeChecked();
+  await click('This Month');
+  await expect(button('Total Clarifications 78')).toBeVisible();
+  await expect(button('Active Queue (31)')).toBeVisible();
+  await expect(page.getByText('Clarification Orders (42)')).toBeVisible();
+  await click('ORDER-31');
+  await expect(page.getByText('Please confirm',{exact:true})).toBeVisible();
+  await expect(page.getByText('Confirmed',{exact:true})).toBeVisible();
+  await page.getByLabel('Include Completed Files').check();
+  const download=page.waitForEvent('download');
+  await click('Export');
+  const csv=await (await import('node:fs/promises')).readFile(await (await download).path(),'utf8');
+  expect(csv.match(/"ORDER-\d+"/g)).toHaveLength(78);
+  await page.evaluate(()=>window.shared.push({...window.shared[0],number:'NEW'},
+    {number:'OLD',out:Date.parse('2026-10-01T13:00:00Z')},{number:'UNDATED'}));
+  await page.clock.fastForward(31000);
+  await expect(button('Total Clarifications 79')).toBeVisible();
+  await click('All orders');
+  await expect(button('Total Clarifications 81')).toBeVisible();
+  await expect(page.getByText('Clarification Orders (81)')).toBeVisible();
+  await click('Show local orders');
+  await expect(button('Total Clarifications 31')).toBeVisible();
+  await click('Show shared orders');
+  await click('Manage sync');
+  await expect(page.getByText('Manage team access')).toHaveCount(0);
+  await click('Disconnect');
+  await expect(button('Total Clarifications 31')).toBeVisible();
+  expect(await page.evaluate(()=>window.actions)).not.toContain('members');
 });
 
 test('scheduled runs show Checking and a live timer without posting a second check',async({page})=>{

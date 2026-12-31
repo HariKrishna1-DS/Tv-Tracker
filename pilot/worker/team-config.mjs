@@ -7,10 +7,11 @@ export function provision(id){
   const sql=readFileSync(new URL('team.sql',import.meta.url),'utf8');
   if(!/commit;\s*$/.test(sql))throw Error('Invalid schema file.');
   const merge=readFileSync(new URL('clarifications-2.1.4.sql',import.meta.url),'utf8');
+  const shared=readFileSync(new URL('clarifications-2.1.5.sql',import.meta.url),'utf8');
   return sql.replace(/commit;\s*$/,()=>[
     "insert into tv_live.people(id,label,role,state) values ('"+id+"','Team owner','owner','approved');",
     "update tv_live.workspace set publisher='"+id+"';",
-    'commit;',merge
+    'commit;',merge,shared
   ].join('\n'));
 }
 export function config(id){

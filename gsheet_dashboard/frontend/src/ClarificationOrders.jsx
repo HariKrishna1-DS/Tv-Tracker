@@ -42,13 +42,17 @@ function ProcessTimer({data}) {
 }
 
 const activeQueue = 'Active Queue';
+const allOrders = 'All orders';
 
-export function Period({period,range,apply,activeCount}) {
+export function Period({period,range,apply,activeCount,shared=false}) {
   const [draft,setDraft]=useState(null);
   const [from,to]=range;
   return <div className="cl-period">
     <strong><CalendarDays size={18}/>Clarification Data Period</strong>
     <div className="cl-choices">
+      {shared && <button type="button" aria-pressed={!draft && period===allOrders}
+        title="All shared orders across all dates, including completed files"
+        onClick={()=>{setDraft(null);apply(allOrders);}}>{allOrders}</button>}
       <button type="button" aria-pressed={!draft && period===activeQueue}
         title="All active clarification orders from the last successful check, across all dates"
         onClick={()=>{setDraft(null);apply(activeQueue);}}>Active Queue ({activeCount})</button>
@@ -57,7 +61,7 @@ export function Period({period,range,apply,activeCount}) {
           if(name==='Custom Date') setDraft(range);
           else {setDraft(null);apply(name);}
         }}>{name}</button>)}
-      {!draft && period!==activeQueue && <button type="button" className="cl-date-label" onClick={()=>setDraft(range)}>
+      {!draft && period!==activeQueue && period!==allOrders && <button type="button" className="cl-date-label" onClick={()=>setDraft(range)}>
         <CalendarDays size={15}/>{dateLabel(from)}{from!==to && ' – '+dateLabel(to)}</button>}
     </div>
     {draft && <form className="cl-custom" onSubmit={event=>{
@@ -75,99 +79,54 @@ export function Period({period,range,apply,activeCount}) {
   </div>;
 }
 
-function AivenAccess({enabled,teamID,busy}) {
-  const [team,setTeam]=useState({});
-  const [working,setWorking]=useState(false);
-  const [confirm,setConfirm]=useState(null);
-  async function request(action,member){
-    setWorking(true);
-    try{
-      const result=await window.desktop.aiven(action,undefined,member);
-      if(result.error)setTeam(prev=>({...prev,error:result.error}));
-      else {setTeam(result);setConfirm(null);}
-    }catch{setTeam(prev=>({...prev,error:'Could not load Aiven access. Please retry.'}));}
-    finally{setWorking(false);}
-  }
-  useEffect(()=>{if(enabled)request('members');},[enabled]);
-  const disabled=busy||working;
-  const id=teamID||team.teamID;
-  if(enabled && !team.members && !team.error)return null;
-  return <div className="cl-team">
-    {!enabled && !id && <button className="secondary" disabled={disabled} onClick={()=>request('teamID')}>Show team ID</button>}
-    {id && <label>Public team ID <input readOnly value={id} onFocus={e=>e.target.select()}/></label>}
-    {!enabled && <small>Send your public team ID to your administrator for approval. Keep your password private.</small>}
-    {team.error && <span role="alert">{team.error}</span>}
-    {enabled && (team.members || team.error) && <details>
-      <summary>Manage team access</summary>
-      <p>Verify the employee’s name and public team ID. Approval lets this Windows profile view shared orders and sync clarifications.</p>
-      <form onSubmit={e=>{
-        e.preventDefault();
-        const {label,publicID}=e.currentTarget.elements;
-        const id=publicID.value.trim().toLowerCase();
-        const existing=team.members?.find(p=>p.id===id);
-        if(existing)return setTeam(prev=>({...prev,error:'This ID is already listed. Check the matching profile below.'}));
-        setConfirm({action:'approve',id,label:label.value.trim()});
-      }}>
-        <label>Employee name <input name="label" required maxLength={80} pattern=".*\S.*" disabled={disabled}/></label>
-        <label>Public team ID <input name="publicID" required pattern="[A-Fa-f0-9]{64}" disabled={disabled}/></label>
-        <button className="primary" disabled={disabled}>Add user</button>
-        <button type="button" className="text-button" disabled={disabled} onClick={()=>request('members')}>Refresh list</button>
-      </form>
-      {team.members?.map(person=><div className="cl-member" key={person.id}>
-        <span>{person.label} · {person.role} · {person.access}</span>
-        <code>{person.id}</code>
-        {person.access!=='approved' && <button disabled={disabled} className="secondary"
-          onClick={()=>setConfirm({...person,action:'approve'})}>Approve</button>}
-        {person.canRevoke && <button disabled={disabled} className="text-button"
-          onClick={()=>setConfirm({...person,action:'revoke'})}>Revoke access</button>}
-      </div>)}
-      {confirm && <div className="cl-member" role="group" aria-label="Confirm team access">
-        <strong>{confirm.action==='approve'?'Approve':'Revoke access for'} {confirm.label}?</strong>
-        <code>{confirm.id}</code>
-        <button className="primary" disabled={disabled} onClick={()=>request(confirm.action,{id:confirm.id,label:confirm.label})}>
-          {confirm.action==='approve'?'Confirm approval':'Confirm revocation'}</button>
-        <button className="secondary" disabled={disabled} onClick={()=>setConfirm(null)}>Cancel</button>
-      </div>}
-    </details>}
-  </div>;
-}
-
-function AivenSync({data}) {
-  const [state,setState]=useState({});
+function AivenSync({data,state,setState,local,setLocal}) {
   const [editing,setEditing]=useState(false);
   const [pending,setPending]=useState(false);
   useEffect(()=>{
     if(pending)return;
     let active=true,timer;
-    async function refresh(){
+    async function refresh(action='status'){
       try{
-        const next=await window.desktop.aiven('status');
+        const next=await window.desktop.aiven(action);
         if(!active)return;
         setState(next);
+        if(!next.enabled)return;
         if(next.busy)timer=setTimeout(refresh,1000);
-      }catch{if(active)setState({error:'Could not read Aiven sync status.'});}
+        else if(action==='status' && !next.rows && !next.refreshError)timer=setTimeout(()=>refresh('refresh'),0);
+        else timer=setTimeout(()=>refresh('refresh'),30000);
+      }catch{
+        if(!active)return;
+        setState({error:'Could not read Aiven sync status. Showing local orders.'});
+        timer=setTimeout(refresh,30000);
+      }
     }
-    refresh();
+    refresh('refresh');
     return ()=>{active=false;clearTimeout(timer);};
-  },[pending,data.last,data.running]);
+  },[pending,data.last,data.running,setState]);
   async function change(action,password){
     setPending(true);
     try{
       const next=await window.desktop.aiven(action,password);
       setState(next);
-      if(!next.error)setEditing(false);
+      if(!next.error){setEditing(false);setLocal(false);}
     }catch{setState(previous=>({...previous,error:'Could not update Aiven sync. Please try again.'}));}
     finally{setPending(false);}
   }
   const busy=pending || state.busy || data.running;
   return <div className="cl-aiven">
     <span role="status">{pending?'Connecting to Aiven…':state.busy?'Syncing to Aiven…':state.enabled?
-      <>Aiven sync on · After Check now{state.last && <> · {state.count} {state.count===1?'order':'orders'} in Aiven · {localTime.format(state.last)} IST</>}</>:
+      <>Aiven sync on · After Check now{state.count!=null && <> · {state.count} {state.count===1?'order':'orders'} in Aiven</>}
+        {state.last && <> · {localTime.format(state.last)} IST</>}</>:
       'Aiven sync off'}</span>
+    {state.enabled && state.rows && <>
+      <strong>{local?'Local orders':state.refreshError?'Last shared orders':'Shared orders · Refresh every 30s'}</strong>
+      <button className="text-button" onClick={()=>setLocal(!local)}>{local?'Show shared orders':'Show local orders'}</button>
+    </>}
+    {state.refreshError && <span role="alert">{state.refreshError} {state.rows?'Shared data may be out of date.':'Showing local orders.'}</span>}
     {state.error && <span role="alert">{state.error}</span>}
     {state.pending && state.error && state.pending===data.last && !data.error &&
       <button className="text-button" disabled={busy} onClick={()=>change('retry')}>Retry sync</button>}
-    {!editing && <button className="text-button" disabled={busy || !data.available} onClick={()=>setEditing(true)}>
+    {!editing && <button className="text-button" disabled={busy} onClick={()=>setEditing(true)}>
       {state.enabled?'Manage sync':'Connect Aiven'}</button>}
     {editing && <form autoComplete="off" onSubmit={event=>{
       event.preventDefault();
@@ -179,9 +138,8 @@ function AivenSync({data}) {
       <button className="primary" disabled={busy}>Enable sync</button>
       <button type="button" className="text-button" disabled={busy} onClick={()=>setEditing(false)}>Cancel</button>
       {state.enabled && <button type="button" className="text-button" disabled={busy} onClick={()=>change('disconnect')}>Disconnect</button>}
-      <small>Saved with Windows encryption for this login. Each successful manual check merges your latest clarifications with the team’s orders.</small>
+      <small>View all shared orders and sync after Check now. Windows encrypts the saved password.</small>
     </form>}
-    {editing && <AivenAccess enabled={!!state.enabled} teamID={state.teamID} busy={busy}/>}
   </div>;
 }
 
@@ -242,7 +200,7 @@ export function Controls({data,update,config,setConfig,dirty,pending,children,re
         {data.running?'Checking…':'Check now'}
       </button>
     </form>
-    {sync && <AivenSync data={data}/>}
+    {sync}
   </section>;
 }
 
@@ -288,7 +246,7 @@ function Cycle({row}) {
   </>;
 }
 
-export function Results({rows:history,range,checked,queue,sample=false}) {
+export function Results({rows:history,range,checked,queue,all=false,sample=false}) {
   const rows=latestOrders(history);
   const [from,to]=range;
   const [filter,setFilter]=useState('all');
@@ -296,10 +254,11 @@ export function Results({rows:history,range,checked,queue,sample=false}) {
   const [reason,setReason]=useState('');
   const [page,setPage]=useState(0);
   const [sort,setSort]=useState({key:'remainingMs',ascending:true});
-  const [includeCompleted,setIncludeCompleted]=useState(false);
+  const [includeCompleted,setIncludeCompleted]=useState(all);
   const query=search.trim().toLowerCase();
-  const undated=queue?[]:rows.filter(row=>!row.out);
+  const undated=queue||all?[]:rows.filter(row=>!row.out);
   const scoped=rows.filter(row=>{
+    if (all) return true;
     if (queue) return row.active;
     if (!row.out) return false;
     const day=easternDay(row.out);
@@ -355,10 +314,10 @@ export function Results({rows:history,range,checked,queue,sample=false}) {
           <input type="search" aria-label="Search clarifications" placeholder="Search by Order No., Product or Reason"
             value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/></div>
         <button type="button" className="secondary" disabled={!visible.length}
-          onClick={()=>exportCycles(visible,from,to,queue)}><Download size={16}/>Export</button>
+          onClick={()=>exportCycles(visible,from,to,queue,all)}><Download size={16}/>Export</button>
       </div>
       <div className="cl-meta">
-        <span>Latest clarification per order{hidden>0 && ' · '+hidden+' completed hidden'} · {queue?'Active across all dates':'Filtered by Out Time'} · US Eastern time</span>
+        <span>Latest clarification per order{hidden>0 && ' · '+hidden+' completed hidden'} · {all?'All dates':queue?'Active across all dates':'Filtered by Out Time'} · US Eastern time</span>
         {queue && ['Workflow Suspended','Task Suspended - Cannot Complete Order','Blocked'].map(name=>{
           const count=unique(scoped.filter(row=>row.reason===name));
           return (count>0 || name===reason) && <button key={name} type="button" title={name}
@@ -407,6 +366,11 @@ export function Results({rows:history,range,checked,queue,sample=false}) {
 
 export default function ClarificationOrders({desktop}) {
   const [data,setData] = useState(null);
+  const [shared,setShared]=useState({});
+  const [local,setLocal]=useState(false);
+  // Keep the shared snapshot separate from the engine's local check history.
+  const useShared=shared.enabled && !local && Array.isArray(shared.rows);
+  const rows=useShared?shared.rows:data?.rows;
   const [error,setError] = useState('');
   const [loadError,setLoadError] = useState('');
   const [draft,setDraft] = useState(null);
@@ -445,21 +409,26 @@ export default function ClarificationOrders({desktop}) {
     } catch (err) { setError(err.message); }
     finally { setPending(false); }
   }
-  const [period,setPeriod]=useState('1 Day');
+  const [localPeriod,setLocalPeriod]=useState('1 Day');
+  const [sharedPeriod,setSharedPeriod]=useState(allOrders);
+  const period=useShared?sharedPeriod:localPeriod;
   const [custom,setCustom]=useState(null);
   const queue=period===activeQueue;
-  const range=periodDates(queue?'1 Day':period,easternDay(Date.now()),custom);
+  const all=period===allOrders;
+  const range=periodDates(queue||all?'1 Day':period,easternDay(Date.now()),custom);
+  useEffect(()=>{if(!shared.enabled)setSharedPeriod(allOrders);},[shared.enabled]);
   if (!desktop) return <p className="notice">Open the TV Tracker desktop app to check clarification orders in TitleVision.</p>;
   return <div className="clarification-view">
     {(error || loadError || data?.error) && <p role="alert" className="notice warning">{error || loadError || data.error}</p>}
     {data && <>
       {!data.available && <div className="notice">Save your TitleVision login to start checks. <button type="button" className="text-button"
         onClick={()=>window.dispatchEvent(new Event('datatrace:settings'))}>Open settings</button></div>}
-      <Controls data={data} config={draft||data.config} dirty={dirty} update={update} pending={pending} setConfig={setDraft} sync={!!window.desktop?.aiven}>
-        <Period period={period} range={range} activeCount={latestOrders(data.rows).filter(row=>row.active).length}
-          apply={(name,dates)=>{setPeriod(name);setCustom(dates);}}/>
+      <Controls data={data} config={draft||data.config} dirty={dirty} update={update} pending={pending} setConfig={setDraft}
+        sync={window.desktop?.aiven && <AivenSync data={data} state={shared} setState={setShared} local={local} setLocal={setLocal}/>}>
+        <Period key={!!useShared} shared={useShared} period={period} range={range} activeCount={latestOrders(rows).filter(row=>row.active).length}
+          apply={(name,dates)=>{if(useShared)setSharedPeriod(name);else setLocalPeriod(name);if(dates)setCustom(dates);}}/>
       </Controls>
-      <Results key={period+range.join('/')} rows={data.rows} range={range} checked={data.last} queue={queue}/>
+      <Results key={String(!!useShared)+period+range.join('/')} rows={rows} range={range} checked={useShared?shared.last:data.last} queue={queue} all={all}/>
     </>}
   </div>;
 }

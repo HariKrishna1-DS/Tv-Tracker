@@ -4,7 +4,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {startLocal} from '../../worker/runtime.mjs';
 import {postgresClient} from './database.mjs';
 import {teamSession} from '../team.mjs';
-import {manualQueue,publishQueue,manageTeam} from '../../../desktop/aiven/queue.mjs';
+import {manualQueue,publishQueue,manageTeam,sharedResult} from '../../../desktop/aiven/queue.mjs';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -53,6 +53,76 @@ test('Check now replaces multiple cycles with the latest per order and preserves
 
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const origin='Test PostgreSQL';
+test('2.1.5 desktops share orders with only the worker login, without team or SearchFix access',async t=>{
+  const [a,b,c]=Array.from({length:3},()=>randomBytes(32).toString('hex'));
+  const {db,stop,options}=await startLocal(undefined,hash(a),{direct:true});
+  t.after(stop);
+  const owner=postgresClient(a,options), employee=postgresClient(b,options), peer=postgresClient(c,options);
+  const directory=mkdtempSync(join(tmpdir(),'tv-shared-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const now=Date.now();
+  const local=Array.from({length:31},(_,i)=>({number:'T-'+i,out:10,active:true,waiting:true}));
+  const history=Array.from({length:78},(_,i)=>({number:'T-'+i,out:10,active:i<31,waiting:true}));
+  const check=(last,rows)=>({last,automatic:false,rows});
+  const safeStorage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+  const make=(account='',snapshot=()=>check(now,local))=>createSync({directory,safeStorage,account:()=>account,snapshot,
+    send:async(password,snapshot,request)=>{
+      const call=postgresClient(null,{...options,password});
+      return sharedResult(await call('orders',{snapshot,revision:request?.revision}),snapshot);
+    }});
+  assert.equal((await employee('sync')).profile.state,'unknown');
+  const empty=sharedResult(await employee('orders'));
+  assert.deepEqual(empty.rows,[]);
+  assert.equal(empty.canManage,undefined);
+  const seed=await owner('orders',{snapshot:check(now-1,history)});
+  assert.equal(seed.canManage,undefined);
+  const desktop=make();
+  const denied=await desktop.run({action:'connect',password:'incorrect'});
+  assert.equal(denied.enabled,false);
+  assert.equal(denied.rows,undefined);
+  assert.match(denied.error,/password/i);
+  const login=await desktop.run({action:'connect',password:options.password});
+  assert.equal(login.rows.length,78);
+  assert.equal(login.canManage,undefined);
+  const read=await employee('orders',{revision:login.revision});
+  assert.deepEqual(Object.keys(read).sort(),['revision']);
+  local[0]={number:' t-0 ',out:20,firstComment:{text:'New request'}};
+  const reply={number:'T-0',out:20,received:30,replyComment:{text:'Reply'}};
+  const second=make('another login',()=>check(now+1,[reply,{number:'NEW',out:11}]));
+  assert.equal(second.status().enabled,false);
+  const secondLogin=await second.run({action:'connect',password:options.password});
+  assert.deepEqual(secondLogin.rows,login.rows);
+  const [published,secondPublished]=await Promise.all([
+    desktop.run({action:'publish',last:now}),
+    second.run({action:'publish',last:now+1})
+  ]);
+  assert.equal(published.error,undefined);
+  assert.equal(secondPublished.error,undefined);
+  assert.equal(local.length,31);
+  const updated=await desktop.run({action:'refresh'});
+  assert.equal(updated.count,79);
+  assert.deepEqual(updated.rows.find(r=>r.number==='T-0'),{...reply,firstComment:local[0].firstComment});
+  assert.deepEqual((await second.run({action:'refresh'})).rows,updated.rows);
+  assert.equal(new Set(updated.rows.map(r=>r.number.trim().toUpperCase())).size,79);
+  assert.deepEqual((await make('third login').run({action:'connect',password:options.password})).rows,updated.rows);
+  assert.deepEqual((await make().run({action:'refresh'})).rows,updated.rows);
+  assert.deepEqual((await owner('orders')).queue.rows,updated.rows);
+  assert.deepEqual((await peer('orders')).queue.rows,updated.rows);
+  assert.equal((await employee('sync')).profile.state,'unknown');
+  assert.equal((await owner('sync')).profile.members.length,1);
+  await assert.rejects(employee('add',{id:hash(c),label:'Employee'}),/Approval/);
+  await assert.rejects(employee('review',{reason:'Test',status:'ACCEPTED',revision:updated.revision}),/Approval/);
+  await assert.rejects(employee('orders',{snapshot:{...check(now,local),automatic:true}}),/Invalid/);
+  await assert.rejects(employee('orders',{snapshot:check(now,[{number:'Malformed',product:5}])}),/Invalid/);
+  await db.query(readFileSync(new URL('../../worker/clarifications-2.1.5.sql',import.meta.url),'utf8'));
+  assert.deepEqual((await peer('orders')).queue.rows,updated.rows);
+  await owner('add',{id:hash(c),label:'Peer',approved:false});
+  await owner('approve',{id:hash(c)});
+  await owner('revoke',{id:hash(c)});
+  assert.deepEqual((await peer('orders')).queue.rows,updated.rows);
+  await assert.rejects(postgresClient(null,options)('sync'),/Invalid team profile/);
+  await assert.rejects(peer('review',{reason:'test'}),/Approval/);
+});
 test('two enabled desktops publish saved Check now results, including a reply from the other PC',async t=>{
   const [a,b]=[1,2].map(()=>randomBytes(32).toString('hex'));
   const {stop,options}=await startLocal(undefined,hash(a),{direct:true});

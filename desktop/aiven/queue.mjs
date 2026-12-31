@@ -26,6 +26,12 @@ export async function publishQueue(call,state,queue){
   if(state.profile?.state!=='approved')throw Error('Approval required');
   if(!queue)return {last:state.queue?.last,count:state.queue?.rows?.length};
   const {queue:saved}=await call('merge',queue);
+  verifyMerge(saved,queue);
+  return {last:queue.last,count:saved.rows.length};
+}
+
+function verifyMerge(saved,queue){
+  if(!saved?.rows)throw Error('Aiven did not confirm the merged orders. Retry sync.');
   const key=r=>r.number.trim().toUpperCase();
   const byNumber=new Map(saved.rows.map(row=>[key(row),row]));
   if(byNumber.size!==saved.rows.length || saved.last<queue.last || queue.rows.some(row=>{
@@ -35,7 +41,17 @@ export async function publishQueue(call,state,queue){
     if(row.firstComment?.text && !kept.firstComment?.text)return true;
     return row.received===kept.received && row.replyComment?.text && !kept.replyComment?.text;
   }))throw Error('Aiven did not confirm the merged orders. Retry sync.');
-  return {last:queue.last,count:byNumber.size};
+}
+
+// An unchanged revision omits rows. A new, empty workspace returns a null queue.
+export function sharedResult(data,submitted){
+  if(submitted)verifyMerge(data.queue,submitted);
+  const result={revision:data.revision};
+  if('queue' in data){
+    const rows=data.queue?.rows??[];
+    Object.assign(result,{rows,count:rows.length,last:data.queue?.last??null});
+  }
+  return result;
 }
 
 export async function manageTeam(call,state,action,member){

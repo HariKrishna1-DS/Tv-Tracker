@@ -11,7 +11,7 @@ const digest=value=>createHash('sha256').update(value).digest('hex');
 const identityFile='3e44a68dad0bd690b536f703c5100064ce3b03cd24a1ca0b3888770230a628a7.vault';
 const failure=(message,status=400)=>Object.assign(new Error(message),{status});
 const operations=new Set(['sync','confirm','add','rename','approve','invite','revoke','remove',
-  'promote','demote','source','publish','review','merge']);
+  'promote','demote','source','publish','review','merge','orders']);
 const denied=new Set(['Approval required','Role change denied','Source PC required','Administrator required','Confirm approval first']);
 const conflict=new Set(['Unknown profile','Refresh required','Older results rejected','Invalid review']);
 
@@ -43,10 +43,14 @@ function valid(snapshot,isSF){
 function validated(action,input){
   if(!operations.has(action))throw failure('Unknown action');
   const json=JSON.stringify(input);
-  if(!json||Buffer.byteLength(json)>(['publish','merge'].includes(action)?16*1024*1024:16384))throw failure('Request too large');
+  if(!json||Buffer.byteLength(json)>(['publish','merge','orders'].includes(action)?16*1024*1024:16384))throw failure('Request too large');
   const args=JSON.parse(json);
   if(!args||typeof args!=='object'||Array.isArray(args))throw failure('Invalid input');
   if(action==='merge' && (args.automatic!==false || !valid(args,false)))throw failure('Invalid order snapshot');
+  if(action==='orders' && (!fields(args,['snapshot','revision']) ||
+     (args.revision!=null && !Number.isSafeInteger(args.revision)) ||
+     (args.snapshot!=null && (args.snapshot.automatic!==false || !valid(args.snapshot,false)))))
+    throw failure('Invalid order snapshot');
   if(['add','rename'].includes(action)){
     if(typeof args.label!=='string'||/[\p{Cc}\p{Cf}]/u.test(args.label))throw failure('Invalid employee name');
     args.label=args.label.trim().normalize('NFC');
@@ -60,16 +64,34 @@ function validated(action,input){
   return JSON.stringify(args);
 }
 
+export function sharedOrders(password,snapshot,revision){
+  if(!password)throw failure('Enter the tv_live_worker database password.');
+  const call=postgresClient(null,{...endpoint,password,ssl:{ca,rejectUnauthorized:true,servername:endpoint.host}});
+  return call('orders',{snapshot,revision});
+}
+
 // One short connection per request. Idle viewers never reserve a database connection.
 export function postgresClient(credential,options){
-  if(!/^[a-f0-9]{64}$/.test(credential))throw failure('Invalid team profile');
+  if(credential!==null && !/^[a-f0-9]{64}$/.test(credential))throw failure('Invalid team profile');
   return async(action,input={})=>{
+    if(credential===null && action!=='orders')throw failure('Invalid team profile');
     const payload=validated(action,input);
-    const db=new pg.Client({...options,application_name:'tv_tracker_218',connectionTimeoutMillis:10000,
+    const db=new pg.Client({...options,application_name:action==='orders'?'tv_tracker_215':'tv_tracker_218',connectionTimeoutMillis:10000,
       query_timeout:18000,statement_timeout:15000});
     db.on('error',()=>{}); // query/connect reject independently on a dropped socket
     try{
       await db.connect();
+      if(action==='orders'){
+        const {snapshot,revision}=JSON.parse(payload);
+        const res=await db.query('select public.tv_shared_clarifications($1::jsonb,$2::bigint) as data',
+          [snapshot??null,revision??null]);
+        const data=res.rows[0]?.data;
+        if(!Number.isSafeInteger(data?.revision) ||
+           (data.queue!=null && !Array.isArray(data.queue.rows)) ||
+           (!('queue' in data) && (snapshot || data.revision!==revision)))
+          throw failure('Aiven returned an invalid order list.',502);
+        return data;
+      }
       const res=action==='merge'
         ? await db.query('select public.tv_merge_clarifications($1,$2::jsonb) as data',[credential,payload])
         : await db.query('select public.tv_live_api($1,$2,$3::jsonb) as data',[credential,action,payload]);
@@ -78,6 +100,8 @@ export function postgresClient(credential,options){
       if(!data?.profile)throw Error('Missing profile');
       return data;
     }catch(e){
+      if(e.status)throw e;
+      if(e.code==='42883'&&action==='orders')throw failure('The Aiven 2.1.5 database update is required.',503);
       if(e.code==='42883'&&action==='merge')throw failure('Ask the administrator to install the Aiven 2.1.4 update.',503);
       if(e.message==='Invalid order snapshot')throw failure(e.message);
       if(denied.has(e.message))throw failure(e.message,403);
