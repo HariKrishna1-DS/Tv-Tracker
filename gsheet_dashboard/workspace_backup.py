@@ -10,7 +10,28 @@ import tempfile
 import zipfile
 
 SETTINGS = ('remaining_products.json', 'sync_schedule.json', 'production-cache.json')
-TABLES = {'previews', 'sla_corrections', 'sync_receipts', 'sync_jobs', 'sync_reports', 'sync_failures', 'operation_history', 'monthly_operations', 'report_workspace', 'import_excel_changes', 'capture_settings', 'capture_reset_archive', 'sqlite_sequence'}
+TABLES = {'previews', 'sla_corrections', 'sync_receipts', 'sync_jobs', 'sync_reports', 'sync_failures', 'operation_history', 'monthly_operations', 'report_workspace', 'import_excel_changes', 'capture_settings', 'capture_reset_archive', 'clarification_monitor', 'sqlite_sequence'}
+
+
+def validate_clarifications(connection):
+    from clarifications import settings
+    for login, payload in connection.execute('SELECT login,data FROM clarification_monitor'):
+        try:
+            data = json.loads(payload)
+            if (not isinstance(login, str) or not isinstance(data, dict) or not isinstance(data.get('rows'), list)
+                    or not isinstance(data.get('error'), str) or 'due' not in data or 'last' not in data
+                    or any(data[k] is not None and type(data[k]) is not int for k in ('due', 'last'))):
+                raise ValueError('Invalid clarification snapshot.')
+            settings(data.get('config'))
+            for row in data['rows']:
+                if (not isinstance(row, dict) or not isinstance(row.get('number'), str) or not row['number'].strip()
+                        or any(row.get(k) is not None and type(row[k]) not in (int, float)
+                               for k in ('arrival', 'out', 'received', 'completed', 'sla'))
+                        or any(row.get(k) is not None and not isinstance(row[k], dict)
+                               for k in ('firstComment', 'replyComment'))):
+                    raise ValueError('Invalid clarification order.')
+        except (ValueError, TypeError) as exc:
+            raise ValueError('Backup contains invalid clarification data.') from exc
 
 
 def save_safety_backup(store, reason):
@@ -87,6 +108,8 @@ def restore_backup(store, raw, merge_history=None):
                 if ('table', 'sync_receipts') in schema:
                     connection.execute('SELECT preview_id,report_json FROM sync_receipts LIMIT 1')
                 connection.execute('SELECT order_number,completion_date,status,updated FROM sla_corrections LIMIT 1')
+                if ('table', 'clarification_monitor') in schema:
+                    validate_clarifications(connection)
                 if ('table', 'capture_settings') in schema:
                     for number, payload in connection.execute('SELECT id,payload FROM capture_settings'):
                         try:

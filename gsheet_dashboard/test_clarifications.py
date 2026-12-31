@@ -10,6 +10,7 @@ from clarifications import DEFAULTS, IST, ClarificationMonitor, next_check, publ
 from portal_worker import PortalWorker
 from preview_store import PreviewStore
 from server import create_app
+from workspace_backup import make_backup, restore_backup
 
 
 class ClarificationsTest(unittest.TestCase):
@@ -22,6 +23,24 @@ class ClarificationsTest(unittest.TestCase):
                          DATATRACE_EXTRACTOR_DIR='test', DATATRACE_CONNECTION_RECOVERY='0')
         env.start()
         self.addCleanup(env.stop)
+
+    def test_backup_restores_orders_and_comments_and_rejects_invalid_history(self):
+        store = PreviewStore(self.root / 'previews')
+        monitor = ClarificationMonitor(store, None, None)
+        row = dict(number='TEST-1', out=10, received=20, firstComment={'text': 'Question'},
+                   replyComment={'text': 'Answer'})
+        monitor.save(rows=[row], last=30)
+        backup = make_backup(store).getvalue()
+        monitor.save(rows=[dict(row, received='invalid')])
+        broken = make_backup(store).getvalue()
+        monitor.save(rows=[])
+        restore_backup(store, backup)
+        monitor.restore()
+        self.assertEqual(monitor.data['rows'], [row])
+        with self.assertRaisesRegex(ValueError, 'invalid clarification data'):
+            restore_backup(store, broken)
+        monitor.restore()
+        self.assertEqual(monitor.data['rows'], [row])
 
     def test_receipt_and_completion_are_independent(self):
         base = dict(arrival=1, out=10, sla=20)
