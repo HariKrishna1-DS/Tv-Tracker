@@ -1,4 +1,8 @@
 const {app, BrowserWindow, Menu, Tray, dialog, shell, ipcMain, safeStorage, nativeImage} = require('electron');
+if (process.send && process.argv.includes('--aiven-queue')) {
+  require('./aiven/worker.cjs');
+  return;
+}
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -25,6 +29,13 @@ const icon = path.join(__dirname, 'assets', 'icon.png');
 const dataPath = path.join(app.getPath('userData'), 'workspace');
 const logPath = path.join(app.getPath('userData'), 'logs');
 const settingsPath = path.join(app.getPath('userData'), 'settings.vault');
+const {createSync,connect}=require('./aiven/sync.cjs');
+const aiven=createSync({
+  directory:path.join(app.getPath('userData'),'aiven'),safeStorage,
+  account:()=>settings?.username||'',
+  snapshot:async()=> (await engineRequest('/api/desktop/clarifications')).json(),
+  send:(password,queue)=>connect(app.isPackaged,password,queue)
+});
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.exit(0);
 
@@ -105,6 +116,11 @@ async function startBackend() {
         if (line.startsWith('DATATRACE_READY ')) {
           try { const ready = JSON.parse(line.slice(16)); backendUrl = `http://127.0.0.1:${ready.port}`; finish(); }
           catch (error) { finish(error); }
+        } else if (/^DATATRACE_CLARIFICATIONS \d+$/.test(line.trim())) {
+          if(backend===child && !restarting && !quitting && aiven.status().enabled){
+            aiven.run({action:'publish',last:Number(line.trim().split(' ')[1])})
+              .catch(()=>log('Aiven sync could not start.'));
+          }
         } else if (line.trim()) log(line);
       }
     });
@@ -190,6 +206,10 @@ function registerIpc(refreshEta) {
   const handle = (channel, handler) => ipcMain.handle(channel, async (event, payload) => {
     if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || new URL(event.senderFrame.url).origin !== backendUrl) throw Error('This request is not from the trusted application window.');
     try { return await handler(payload); } catch (error) { throw Error(safeError(error)); }
+  });
+  handle('desktop:aiven', ({action,password})=>{
+    if (!['status','connect','disconnect','retry'].includes(action)) throw Error('Unknown Aiven operation.');
+    return aiven.run({action,password});
   });
   handle('desktop:searchfix', async ({action,input}) => {
     if (quitting || quitRequested || updates.state().status==='installing') throw Error('Tv Tracker is closing.');

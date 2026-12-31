@@ -13,7 +13,7 @@ SELECT synced AT TIME ZONE 'Asia/Kolkata' AS last_publish_ist,
        jsonb_array_length(searchfix->'rows') AS searchfix_rows
 FROM tv_live.workspace;
 
--- 2. Clarification Orders. One row per cycle. Times are US Eastern.
+-- 2. Clarification Orders. Latest request per order. Times are US Eastern.
 WITH filter AS (SELECT NULL::text AS order_number)
 SELECT c->>'number' AS order_number, c->>'product' AS product,
        c->>'cycleId' AS cycle_id, c->>'active' AS active,
@@ -23,7 +23,12 @@ SELECT c->>'number' AS order_number, c->>'product' AS product,
        to_timestamp((c->>'received')::double precision / 1000) AT TIME ZONE 'America/New_York' AS in_et,
        to_timestamp((c->>'completed')::double precision / 1000) AT TIME ZONE 'America/New_York' AS completed_et,
        c->>'receiptStatus' AS receipt_status, c->>'completionStatus' AS completion_status,
-       c->>'reason' AS reason, c#>>'{firstComment,text}' AS first_comment
+       c->>'reason' AS reason, c#>>'{firstComment,text}' AS first_comment,
+       c#>>'{replyComment,text}' AS reply_comment,
+       c#>>'{firstComment,user}' AS out_comment_user,
+       c#>>'{firstComment,timestamp}' AS out_comment_time,
+       c#>>'{replyComment,user}' AS in_comment_user,
+       c#>>'{replyComment,timestamp}' AS in_comment_time
 FROM tv_live.workspace w
 CROSS JOIN LATERAL jsonb_array_elements(w.queue->'rows') c
 CROSS JOIN filter f

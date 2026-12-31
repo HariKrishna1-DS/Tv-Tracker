@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import zipfile
 
@@ -27,7 +28,8 @@ def main():
                 file = Path(directory) / name
                 lower = name.lower()
                 is_baseline = file.parent == ROOT / 'gsheet_dashboard' / 'default_trackers' and lower in {'full_search.xlsx', 'co_update.xlsx'}
-                if file.is_symlink() or lower == '.git' or (file.suffix.lower() in EXCLUDE_SUFFIXES and not is_baseline) or lower in EXCLUDE_NAMES:
+                public_ca = file == ROOT / 'desktop' / 'aiven' / 'ca.pem'
+                if file.is_symlink() or lower == '.git' or (file.suffix.lower() in EXCLUDE_SUFFIXES and not (is_baseline or public_ca)) or lower in EXCLUDE_NAMES:
                     continue
                 if lower.startswith('.env') and lower != '.env.example':
                     continue
@@ -35,6 +37,9 @@ def main():
                     continue
                 relative = file.relative_to(ROOT).as_posix()
                 data = file.read_bytes()
+                # Only the public Aiven trust certificate belongs in the source build.
+                if public_ca and not re.fullmatch(rb'-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*', data):
+                    raise ValueError('Expected a single public Aiven certificate')
                 hashes[relative] = hashlib.sha256(data).hexdigest()
                 archive.writestr(f'Tv-Tracker/{relative}', data)
         archive.writestr('Tv-Tracker/SOURCE_MANIFEST.json', json.dumps({

@@ -27,13 +27,11 @@ export function remaining(ms) {
 
 export function sortedCycles(rows,sort) {
   const {key,ascending} = sort;
-  // Queue Date is the Eastern calendar day of this cycle's suspension.
-  // Keep newest first within a day and put undated queue entries last.
-  const field=key==='queueDate'?'out':key;
   return [...rows].sort((a,b)=>{
-    if (a[field]==null || b[field]==null) return Number(a[field]==null)-Number(b[field]==null);
-    const diff=key==='queueDate'?easternDay(a.out).localeCompare(easternDay(b.out)):
-      key==='number'?a.number.localeCompare(b.number,undefined,{numeric:true}):a[key]-b[key];
+    if (a[key]==null || b[key]==null) {
+      return Number(a[key]==null)-Number(b[key]==null) || (b.out??0)-(a.out??0);
+    }
+    const diff=key==='number'?a.number.localeCompare(b.number,undefined,{numeric:true}):a[key]-b[key];
     return (ascending?diff:-diff) || b.out-a.out;
   });
 }

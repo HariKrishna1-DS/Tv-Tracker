@@ -3,6 +3,7 @@ import {ArrowDown, ArrowUp, ArrowUpDown, CalendarDays, CheckCircle2, ChevronLeft
   CircleX, Clock3, Download, Hourglass, Layers, LoaderCircle, MessageSquareText, RefreshCw, Search,
   TriangleAlert, X} from 'lucide-react';
 import {api} from './workspaceUtils';
+import {latestOrders} from '../../../desktop/aiven/latest.mjs';
 import {dateLabel, easternDay, exportCycles, periodDates, periods, portalDate, portalTime, remaining, sortedCycles} from './clarificationReport';
 import './clarificationOrders.css';
 
@@ -21,6 +22,7 @@ const cards = [
   ['completed','Completed Within SLA','Received and completed within SLA',CheckCircle2,r=>r.completedWithin]
 ];
 const unique = list => new Set(list.map(r=>r.number.trim().toLowerCase())).size;
+const isCompleted = row => row.received != null && row.completed != null;
 
 function ProcessTimer({data}) {
   const [now,setNow] = useState(Date.now);
@@ -73,7 +75,59 @@ export function Period({period,range,apply,activeCount}) {
   </div>;
 }
 
-export function Controls({data,update,config,setConfig,dirty,pending,children,readOnly=false,controlsLabel='Clarification controls'}) {
+function AivenSync({data}) {
+  const [state,setState]=useState({});
+  const [editing,setEditing]=useState(false);
+  const [pending,setPending]=useState(false);
+  useEffect(()=>{
+    if(pending)return;
+    let active=true,timer;
+    async function refresh(){
+      try{
+        const next=await window.desktop.aiven('status');
+        if(!active)return;
+        setState(next);
+        if(next.busy)timer=setTimeout(refresh,1000);
+      }catch{if(active)setState({error:'Could not read Aiven sync status.'});}
+    }
+    refresh();
+    return ()=>{active=false;clearTimeout(timer);};
+  },[pending,data.last,data.running]);
+  async function change(action,password){
+    setPending(true);
+    try{
+      const next=await window.desktop.aiven(action,password);
+      setState(next);
+      if(!next.error)setEditing(false);
+    }catch{setState(previous=>({...previous,error:'Could not update Aiven sync. Please try again.'}));}
+    finally{setPending(false);}
+  }
+  const busy=pending || state.busy || data.running;
+  return <div className="cl-aiven">
+    <span role="status">{pending?'Connecting to Aiven…':state.busy?'Syncing to Aiven…':state.enabled?
+      <>Aiven sync on · After Check now{state.last && <> · {state.count} {state.count===1?'order':'orders'} · {localTime.format(state.last)} IST</>}</>:
+      'Aiven sync off'}</span>
+    {state.error && <span role="alert">{state.error}</span>}
+    {state.pending && state.error && state.pending===data.last && !data.error &&
+      <button className="text-button" disabled={busy} onClick={()=>change('retry')}>Retry sync</button>}
+    {!editing && <button className="text-button" disabled={busy || !data.available} onClick={()=>setEditing(true)}>
+      {state.enabled?'Manage sync':'Connect Aiven'}</button>}
+    {editing && <form autoComplete="off" onSubmit={event=>{
+      event.preventDefault();
+      const field=event.currentTarget.elements.password;
+      change('connect',field.value);
+      field.value='';
+    }}>
+      <label>tv_live_worker password <input type="password" name="password" maxLength={1024} required disabled={busy}/></label>
+      <button className="primary" disabled={busy}>Enable sync</button>
+      <button type="button" className="text-button" disabled={busy} onClick={()=>setEditing(false)}>Cancel</button>
+      {state.enabled && <button type="button" className="text-button" disabled={busy} onClick={()=>change('disconnect')}>Disconnect</button>}
+      <small>Saved with Windows encryption for this login. Each successful manual check sends the latest clarification per order to tv_tracker_live.</small>
+    </form>}
+  </div>;
+}
+
+export function Controls({data,update,config,setConfig,dirty,pending,children,readOnly=false,controlsLabel='Clarification controls',sync=false}) {
   const [editingMinutes,setEditingMinutes]=useState(false);
   const custom=config.mode==='interval' && (editingMinutes || !intervals.includes(config.minutes));
   const selected=config.mode==='interval'?(custom?'custom':String(config.minutes)):config.mode;
@@ -130,6 +184,7 @@ export function Controls({data,update,config,setConfig,dirty,pending,children,re
         {data.running?'Checking…':'Check now'}
       </button>
     </form>
+    {sync && <AivenSync data={data}/>}
   </section>;
 }
 
@@ -141,12 +196,20 @@ function Badge({value,positive}) {
   return value?<span className="cl-badge" data-tone={positive?'positive':'negative'}>{value}</span>:'—';
 }
 
+function Comment({label,note}) {
+  return <div className="cl-comment">
+    <strong>{label}</strong>
+    {note ? <>
+      <span>{note.timestamp}{note.user && ' · '+note.user}</span>
+      <p>{note.text}</p>
+    </> : <span>Comment unavailable in this check.</span>}
+  </div>;
+}
+
 function Cycle({row}) {
   const [expanded,setExpanded]=useState(false);
-  const note=row.firstComment;
   return <>
     <tr>
-      <td className="cl-queue-date">{row.out?<time dateTime={easternDay(row.out)}>{portalDate.format(row.out)}</time>:'—'}</td>
       <td><button type="button" className="cl-order" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}
           title="View clarification details"><ChevronRight size={14}/>{row.number}</button>
         <div>{row.product}</div>{row.issue && <small className="cl-review">{row.cancelled?'Cancelled':'Needs review'}</small>}
@@ -158,21 +221,24 @@ function Cycle({row}) {
         <Badge value={row.receiptStatus} positive={row.receiptStatus==='SLA Positive'}/>}</td>
       <td><Badge value={row.completionStatus} positive={row.completionStatus==='SLA Positive'}/></td>
     </tr>
-    {expanded && <tr className="cl-detail"><td colSpan={10}>
+    {expanded && <tr className="cl-detail"><td colSpan={9}>
       <strong>{row.reason}</strong>
       {row.issue && <div className="cl-review">{row.issue}</div>}
-      {note && <div>{note.timestamp} · {note.user}<p>{note.text}</p></div>}
+      {row.firstComment && <Comment label="Out Time · Clarification Sent" note={row.firstComment}/>}
+      {row.received != null && <Comment label="In Time · Clarification Received" note={row.replyComment}/>}
     </td></tr>}
   </>;
 }
 
-export function Results({rows,range,checked,queue,sample=false}) {
+export function Results({rows:history,range,checked,queue,sample=false}) {
+  const rows=latestOrders(history);
   const [from,to]=range;
   const [filter,setFilter]=useState('all');
   const [search,setSearch]=useState('');
   const [reason,setReason]=useState('');
   const [page,setPage]=useState(0);
-  const [sort,setSort]=useState({key:'out',ascending:false});
+  const [sort,setSort]=useState({key:'remainingMs',ascending:true});
+  const [includeCompleted,setIncludeCompleted]=useState(false);
   const query=search.trim().toLowerCase();
   const undated=queue?[]:rows.filter(row=>!row.out);
   const scoped=rows.filter(row=>{
@@ -182,12 +248,18 @@ export function Results({rows,range,checked,queue,sample=false}) {
     return from<=day && day<=to;
   });
   const matching=scoped.filter(row=>(!reason || row.reason===reason) &&
-    [row.number,row.product,row.reason,row.firstComment?.user,row.firstComment?.text]
+    [row.number,row.product,row.reason,row.firstComment?.user,row.firstComment?.text,
+      row.replyComment?.user,row.replyComment?.text]
       .some(text=>text?.toLowerCase().includes(query))
   );
   const card=cards.find(([name])=>name===filter);
   const reviews=matching.filter(row=>row.issue);
-  const visible=sortedCycles(filter==='review'?reviews:matching.filter(card?card[4]:row=>row.runGroup===filter),sort);
+  // Keep the period totals intact. Both completion cards explicitly request finished cycles.
+  const completionCard=filter==='completed' || filter==='missed';
+  const showCompleted=includeCompleted || completionCard;
+  const filtered=filter==='review'?reviews:matching.filter(card?card[4]:row=>row.runGroup===filter);
+  const visible=sortedCycles(showCompleted?filtered:filtered.filter(row=>!isCompleted(row)),sort);
+  const hidden=filtered.length-visible.length;
   const current=Math.min(page,Math.max(0,Math.ceil(visible.length/pageSize)-1));
   const display=visible.slice(current*pageSize,(current+1)*pageSize);
   function select(name) {setFilter(name===filter?'all':name);setPage(0);}
@@ -213,6 +285,14 @@ export function Results({rows,range,checked,queue,sample=false}) {
     <section className="cl-history">
       <div className="cl-list-head">
         <h1>Clarification Orders ({unique(visible)})</h1>
+        <label className="cl-include-completed">
+          <input type="checkbox" checked={showCompleted} onChange={e=>{
+            setIncludeCompleted(e.target.checked);
+            if (completionCard) setFilter('all');
+            setPage(0);
+          }}/>
+          Include Completed Files
+        </label>
         <div className="cl-search"><Search size={17}/>
           <input type="search" aria-label="Search clarifications" placeholder="Search by Order No., Product or Reason"
             value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/></div>
@@ -220,7 +300,7 @@ export function Results({rows,range,checked,queue,sample=false}) {
           onClick={()=>exportCycles(visible,from,to,queue)}><Download size={16}/>Export</button>
       </div>
       <div className="cl-meta">
-        <span>{visible.length} {visible.length===1?'cycle':'cycles'} · {queue?'Active across all dates':'Filtered by Out Time'} · US Eastern time</span>
+        <span>Latest clarification per order{hidden>0 && ' · '+hidden+' completed hidden'} · {queue?'Active across all dates':'Filtered by Out Time'} · US Eastern time</span>
         {queue && ['Workflow Suspended','Task Suspended - Cannot Complete Order','Blocked'].map(name=>{
           const count=unique(scoped.filter(row=>row.reason===name));
           return (count>0 || name===reason) && <button key={name} type="button" title={name}
@@ -238,13 +318,12 @@ export function Results({rows,range,checked,queue,sample=false}) {
       {display.length?<div className="cl-scroll" tabIndex={0}>
         <table aria-label="Clarification orders">
           <thead><tr>
-            {heading('queueDate','Queue Date','(Out Time · ET)')}
             {heading('number','Order / Product')}
-            {heading('arrival','Arrival Time','(from Title Vision)')}
-            {heading('sla','SLA / NB','(from Title Vision)')}
+            {heading('arrival','Arrival Time')}
+            {heading('sla','SLA / NB')}
             {heading('out','Out Time','(Clarification Sent)')}
             <th>In Time<small>(Clarification Received)</small></th>
-            <th>SLA Remaining<small>(at Receipt)</small></th>
+            {heading('remainingMs','SLA Remaining','(at Receipt)')}
             <th>Completed Time</th>
             <th>SLA Status<small>(at Receipt)</small></th>
             <th>SLA Status<small>(at Completion)</small></th>
@@ -253,7 +332,8 @@ export function Results({rows,range,checked,queue,sample=false}) {
         </table>
       </div>:<div className="cl-empty"><MessageSquareText size={27}/>
         <strong>{!rows.length && !checked?'Ready for your first check':'No matching clarifications'}</strong>
-        {sample?'The sample order is complete. Select a date range that includes the previous seven days.':
+        {hidden>0?'Select Include Completed Files to see completed clarifications.':
+          sample?'The sample order is complete. Select a date range that includes the previous seven days.':
           rows.length>0?'Try a wider date range or clear the filters.':'Choose Check now to read the TitleVision queue.'}
       </div>}
       {visible.length>pageSize && <div className="cl-pages">
@@ -313,22 +393,12 @@ export default function ClarificationOrders({desktop}) {
   const range=periodDates(queue?'1 Day':period,easternDay(Date.now()),custom);
   if (!desktop) return <p className="notice">Open the TV Tracker desktop app to check clarification orders in TitleVision.</p>;
   return <div className="clarification-view">
-    {window.desktop?.openClarificationSample && <div className="cl-test-entry">
-      <span>{window.desktop.sharedTestBuild?'Share the current TitleVision queue and SearchFix results with an approved second window.':'Try approvals and shared checks with fictional orders in two separate windows.'}</span>
-      {!window.desktop.sharedTestBuild&&<button type="button" className="secondary" onClick={async()=>{
-        setError('');
-        try { await window.desktop.openClarificationSample(); }
-        catch (err) { setError(err.message); }
-      }}>Two-user test</button>}
-      {window.desktop?.openWorkerSample&&<button type="button" className="secondary"
-        onClick={()=>window.desktop.openWorkerSample().catch(err=>setError(err.message))}>{window.desktop.sharedTestBuild?'Shared orders':'Shared Worker sample'}</button>}
-    </div>}
     {(error || loadError || data?.error) && <p role="alert" className="notice warning">{error || loadError || data.error}</p>}
     {data && <>
       {!data.available && <div className="notice">Save your TitleVision login to start checks. <button type="button" className="text-button"
         onClick={()=>window.dispatchEvent(new Event('datatrace:settings'))}>Open settings</button></div>}
-      <Controls data={data} config={draft||data.config} dirty={dirty} update={update} pending={pending} setConfig={setDraft}>
-        <Period period={period} range={range} activeCount={unique(data.rows.filter(row=>row.active))}
+      <Controls data={data} config={draft||data.config} dirty={dirty} update={update} pending={pending} setConfig={setDraft} sync={!!window.desktop?.aiven}>
+        <Period period={period} range={range} activeCount={latestOrders(data.rows).filter(row=>row.active).length}
           apply={(name,dates)=>{setPeriod(name);setCustom(dates);}}/>
       </Controls>
       <Results key={period+range.join('/')} rows={data.rows} range={range} checked={data.last} queue={queue}/>

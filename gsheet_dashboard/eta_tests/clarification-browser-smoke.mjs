@@ -25,6 +25,7 @@ const order = header+'<p id="'+prefix+'OrderWorkflowDetails1_pnlOrderDetailsHead
   'grdWorkflowInstances_ctl00__0">'+cells(values,'td')+'</tr></tbody></table>'+
   '<select id="'+prefix+'OrderCommentControl1_ProductsDdl"><option>&lt;ALL&gt;</option></select>'+
   '<table id="'+prefix+'OrderCommentControl1_dgComments"><tr>'+cells(['Flag','TimeStamp','User','Comments'],'th')+'</tr>'+
+  '<tr>'+cells(['','2026-12-21 10:40','QA_Client','Product [Full Title] Continue - use the alternate site'],'td')+'</tr>'+
   '<tr>'+cells(['','2026-12-21 10:00','QA_User','Cannot Complete Order - need a deed'],'td')+'</tr></table>';
 const open = PortalSession.prototype.page;
 let posts,failOnce;
@@ -55,5 +56,6 @@ for(const headless of [true,false]){
   assert.equal(rows[0].issue,'');
   assert.equal(rows[0].active,true);
   assert.deepEqual(rows[0].firstComment,{timestamp:'2026-12-21 10:00',user:'QA_User',text:'Cannot Complete Order - need a deed'});
+  assert.deepEqual(rows[0].replyComment,{timestamp:'2026-12-21 10:40',user:'QA_Client',text:'Product [Full Title] Continue - use the alternate site'});
   console.log('PASS headless =',headless,'refresh requests =',posts);
 }

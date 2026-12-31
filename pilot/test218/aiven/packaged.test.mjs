@@ -21,7 +21,7 @@ test('packaged 2.1.8 uses Aiven and keeps distinct Windows identities across res
   assert.match(html,/type="password"/);
   assert.doesNotMatch(html,/workers\.dev|Hyperdrive/i);
   assert.doesNotMatch(readFileSync(new URL('session.mjs',pkg),'utf8'),/workers\.dev/);
-  assert.deepEqual(readFileSync(new URL('ca.pem',pkg)),readFileSync(new URL('./ca.pem',import.meta.url)));
+  assert.deepEqual(readFileSync(new URL('ca.pem',pkg)),readFileSync(new URL('../../../desktop/aiven/ca.pem',import.meta.url)));
   const open=name=>{
     const handlers={};
     let current,copied;

@@ -1,4 +1,6 @@
 import {searchRows} from './live.mjs';
+import {latestOrders} from '../../desktop/aiven/latest.mjs';
+import {cycle} from '../../desktop/aiven/queue.mjs';
 
 export function teamURL(value){
   if(!/^https:\/\/tv-tracker-live\.[a-z0-9-]{1,63}\.workers\.dev$/.test(value))
@@ -18,16 +20,6 @@ export function teamClient(origin,credential,transport=fetch){
   };
 }
 
-const fields='number product cycleId arrival out received sla completed reason issue runGroup active cancelled receiptStatus completionStatus remainingMs waiting missed completedWithin'.split(' ');
-function cycle(row){
-  const result={};
-  for(const k of fields)if(row[k]==null||typeof row[k]!=='object')result[k]=row[k];
-  if(row.firstComment){
-    const {timestamp,user,text}=row.firstComment;
-    result.firstComment={timestamp,user,text};
-  }
-  return result;
-}
 const defaults={mode:'off',headless:true,times:[],minutes:10};
 const commands=new Set(['add','rename','approve','invite','confirm','revoke','remove','promote','demote','source']);
 const key=r=>JSON.stringify([r.runId,r.index,r.id,r.number]);
@@ -76,7 +68,7 @@ export function teamSession(source,call,send,origin){
       const q=await source.clarifications();
       local.q=q;
       if(!q.running&&q.last&&q.last>(state.queue?.last||0)){
-        batch.queue={last:q.last,rows:q.rows.map(cycle),duration:q.duration,automatic:q.automatic};
+        batch.queue={last:q.last,rows:latestOrders(q.rows).map(cycle),duration:q.duration,automatic:q.automatic};
       }
       if(q.error)errors.push('The last clarification check failed. Check the main workspace.');
       if(q.last&&q.last<state.queue?.last)errors.push('The team queue is newer. Run a fresh check.');

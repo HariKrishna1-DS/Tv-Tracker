@@ -138,7 +138,8 @@ class ClarificationsTest(unittest.TestCase):
         portal = PortalWorker(self.root)
         monitor = ClarificationMonitor(store, portal, threading.Event())
         entered, release = threading.Event(), threading.Event()
-        rows = [dict(number='TPS-A', key='key', url='internal', out=10, sla=20, received=15)]
+        reply = dict(timestamp='2026-12-21 10:45', user='Reviewer', text='Continue - ready')
+        rows = [dict(number='TPS-A', key='key', url='internal', out=10, sla=20, received=15, replyComment=reply)]
 
         def check(kind, data):
             self.assertEqual(kind, 'clarifications')
@@ -163,6 +164,9 @@ class ClarificationsTest(unittest.TestCase):
         self.assertIsNone(restored.data['due'])
         self.assertEqual(restored.data['rows'],rows)
         self.assertNotIn('url', restored.snapshot()['rows'][0])
+        self.assertEqual(restored.snapshot()['rows'][0]['replyComment'], reply)
+        self.assertIsNone(public_cycle(dict(rows[0], received=9))['replyComment'])
+        self.assertIsNone(public_cycle(dict(out=10, received=15))['replyComment'])
         with patch.object(portal,'request',side_effect=RuntimeError('Offline')):
             restored.start()
             self.wait_for_idle(restored)
@@ -187,7 +191,7 @@ class ClarificationsTest(unittest.TestCase):
         self.assertEqual(client.post(path,headers=headers,json={'action':'other'}).status_code,400)
         config = dict(DEFAULTS, mode='interval')
         self.assertEqual(client.post(path,headers=headers,json=config).json['config'],config)
-        with patch.object(app.extensions['portal_worker'],'request',return_value=[]) as check:
+        with patch.object(app.extensions['portal_worker'],'request',return_value=[]) as check, patch('builtins.print') as output:
             self.assertTrue(client.post(path,headers=headers,json={'action':'check'}).json['running'])
             for _ in range(100):
                 result = client.get(path,headers=headers).json
@@ -195,4 +199,23 @@ class ClarificationsTest(unittest.TestCase):
                     break
                 threading.Event().wait(0.01)
             self.assertIsNotNone(result['last'])
+            output.assert_any_call(f"DATATRACE_CLARIFICATIONS {result['last']}", flush=True)
             check.assert_called_once_with('clarifications', {'headless': True, 'rows': []})
+
+    def test_only_committed_manual_checks_notify_desktop(self):
+        portal = PortalWorker(self.root)
+        monitor = ClarificationMonitor(PreviewStore(self.root/'previews'), portal, threading.Event())
+        with patch('builtins.print') as output, patch.object(portal, 'request', return_value=[]) as check:
+            monitor.configure(dict(DEFAULTS, mode='interval'))
+            monitor.save(due=1)
+            monitor.start(automatic=True)
+            self.wait_for_idle(monitor)
+            check.side_effect = RuntimeError('Offline')
+            monitor.start()
+            self.wait_for_idle(monitor)
+            check.side_effect = None
+            with patch.object(monitor,'save',side_effect=OSError('Full disk')):
+                monitor.start()
+                self.wait_for_idle(monitor)
+            self.assertEqual(check.call_count, 3)
+            output.assert_not_called()

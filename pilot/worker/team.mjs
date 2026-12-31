@@ -8,7 +8,8 @@ const reply=(value,status=200)=>Response.json(value,{status,headers:{'Cache-Cont
 const fail=(error,status)=>reply({error},status);
 const fields=(value,allowed)=>value&&typeof value==='object'&&!Array.isArray(value)&&
   Object.keys(value).every(k=>allowed.includes(k));
-const cl='number product cycleId arrival out received sla completed reason issue firstComment runGroup active cancelled receiptStatus completionStatus remainingMs waiting missed completedWithin'.split(' ');
+const comments=['firstComment','replyComment'];
+const cl='number product cycleId arrival out received sla completed reason issue runGroup active cancelled receiptStatus completionStatus remainingMs waiting missed completedWithin'.split(' ').concat(comments);
 const sf='number runId index id status original ready category finding reviewCount reviewed presence firstSeen'.split(' ');
 function valid(snapshot,isSF){
   if(!fields(snapshot,['rows','last','duration','automatic'])||!Array.isArray(snapshot.rows)||
@@ -17,8 +18,15 @@ function valid(snapshot,isSF){
     if(!fields(r,isSF?sf:cl)||typeof r.number!=='string'||!r.number.trim()||r.number.length>300)return false;
     if(isSF){
       if(typeof r.runId!=='string'||!Number.isSafeInteger(r.index)||typeof r.ready!=='boolean')return false;
-    }else if(r.firstComment&&!fields(r.firstComment,['timestamp','user','text']))return false;
-    if(Object.entries(r).some(([key,v])=>key!=='firstComment'&&v!=null&&typeof v==='object'))return false;
+    }else{
+      if(r.replyComment && (!r.out || !r.received || r.received<r.out))return false;
+      for(const key of comments){
+        const note=r[key];
+        if(note!=null && (!fields(note,['timestamp','user','text']) ||
+          Object.values(note).some(v=>v!=null && typeof v==='object')))return false;
+      }
+    }
+    if(Object.entries(r).some(([key,v])=>!comments.includes(key)&&v!=null&&typeof v==='object'))return false;
   }
   return true;
 }

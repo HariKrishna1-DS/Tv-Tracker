@@ -4,6 +4,48 @@ import {createHash,randomBytes} from 'node:crypto';
 import {startLocal} from '../../worker/runtime.mjs';
 import {postgresClient} from './database.mjs';
 import {teamSession} from '../team.mjs';
+import {manualQueue,publishQueue} from '../../../desktop/aiven/queue.mjs';
+
+test('Check now replaces multiple cycles with the latest per order and preserves SearchFix and reviews',async t=>{
+  const secret=randomBytes(32).toString('hex');
+  const {stop,options}=await startLocal(undefined,hash(secret),{direct:true});
+  t.after(stop);
+  const call=postgresClient(secret,options);
+  const last=Date.now();
+  const rows=Array.from({length:83},(_,i)=>({number:'ORDER-'+(i%72),product:'Title',out:last-100+i,
+    active:i%72<24,completed:i%72>=38?last:null,issue:'',url:'private',firstComment:{timestamp:'now',user:'Test',text:'Waiting'}}));
+  const reply={user:'Reviewer',timestamp:'2026-12-30 10:20',text:'Continue – approved'};
+  Object.assign(rows[0],{received:last-90,replyComment:{...reply,text:'Previous request'}});
+  Object.assign(rows[42],{received:last-50,replyComment:{...reply,internal:'private'}});
+  const data={last,duration:300,automatic:false,rows};
+  const queue=manualQueue(data,last);
+  const searchfix={last,rows:[{number:'ORDER-0',runId:'77',index:0,id:'review-1',ready:true}]};
+  const seed=await call('publish',{revision:0,queue:{...queue,last:last-1,rows:queue.rows.slice(0,19)},searchfix});
+  const reviewed=await call('review',{id:'77',index:0,orderId:'review-1',status:'ACCEPTED',reason:'test',revision:seed.revision});
+  assert.equal(reviewed.queue.rows.length,19);
+  assert.deepEqual(await publishQueue(call,seed,queue),{last,count:72});
+  const saved=await call('sync');
+  assert.equal(saved.queue.rows.length,72);
+  assert.equal(saved.queue.rows.find(row=>row.number==='ORDER-0').out,rows[72].out);
+  assert.equal(saved.queue.rows.find(row=>row.number==='ORDER-0').replyComment,undefined);
+  const answered=saved.queue.rows.find(row=>row.number==='ORDER-42');
+  assert.deepEqual(answered.replyComment,reply);
+  assert.deepEqual(answered.firstComment,rows[42].firstComment);
+  for(const invalid of [{received:null},{replyComment:{...reply,url:'private'}},{replyComment:{text:{hidden:true}}}]){
+    const rows=[{...answered,...invalid}];
+    await assert.rejects(call('publish',{revision:saved.revision,queue:{...queue,rows}}),/Invalid order snapshot/);
+  }
+  assert.equal(new Set(saved.queue.rows.map(row=>row.number)).size,72);
+  assert.equal(saved.queue.rows.filter(row=>row.active).length,24);
+  assert.equal(saved.queue.rows.filter(row=>row.completed).length,34);
+  assert.equal(saved.revision,reviewed.revision+1);
+  assert.deepEqual(saved.searchfix,reviewed.searchfix);
+  assert.deepEqual(saved.reviews,reviewed.reviews);
+  assert.equal(saved.reviews.length,1);
+  assert.doesNotMatch(JSON.stringify(saved.queue),/private/);
+  await publishQueue(call,saved,queue);
+  assert.equal((await call('sync')).revision,saved.revision);
+});
 
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const origin='Test PostgreSQL';

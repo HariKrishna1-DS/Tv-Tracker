@@ -63,10 +63,11 @@ function latestArrival(workflow) {
   return stamp(workflow.arrival);
 }
 
+const productTag = /Product\s*\[([^\]]+)\](?:\s*\(WFID:\s*(\d+)\))?/i;
 function eventsFor(snapshot, workflow, arrival) {
   const events = [];
   for (const note of snapshot.notes) {
-    const tag = note.text.match(/Product\s*\[([^\]]+)\](?:\s*\(WFID:\s*(\d+)\))?/i);
+    const tag = note.text.match(productTag);
     const text = clean(tag ? note.text.replace(tag[0], '') : note.text);
     const reply = /^continue\s*[-–—]/i.test(text);
     const partner = /^(?:suspend:\s*)?\[ext\]\s*[-–—]\s*partner cannot complete order\b/i.test(text);
@@ -96,6 +97,51 @@ function eventsFor(snapshot, workflow, arrival) {
 }
 
 const minute = value => Math.floor(value / 60000);
+function matchesTime(note, time, allowMinute=false) {
+  const at = stamp(note?.timestamp);
+  return !!(time && note?.text && at && (at===time || (allowMinute && minute(at)===minute(time))));
+}
+
+function needsComments(row) {
+  return (row.received && !matchesTime(row.replyComment, row.received)) ||
+    (row.out && (row.firstComment || !row.cycleId) && !matchesTime(row.firstComment, row.out, true));
+}
+
+// A partner suspension can be logged under the external workflow only.
+// Require a same-minute link from the tracked workflow to that partner.
+function partnerSuspension(notes, workflow, out) {
+  if (!workflow.wfid) return null;
+  const sameTime = notes.filter(note=>matchesTime(note,out,true) &&
+    normalize(note.text.match(productTag)?.[1])===normalize(workflow.product));
+  const linked = new Set(sameTime.filter(note=>note.text.match(productTag)?.[2]===String(workflow.wfid))
+    .map(note=>note.text.match(/suspended partner wf:\s*(\d+)\b/i)?.[1]).filter(Boolean));
+  const partners = sameTime.filter(note=>linked.has(note.text.match(productTag)?.[2]) &&
+    /\[ext\]\s*[-–—]\s*partner cannot complete order\b/i.test(note.text));
+  if (partners.length!==1) return null;
+  const {timestamp,user,text} = partners[0];
+  return {timestamp,user:user || '',text};
+}
+
+function recoverComments(rows, snapshot) {
+  const workflow = productFor(rows.at(-1), snapshot.workflows);
+  const events = eventsFor(snapshot, workflow, stamp(workflow.arrival)).filter(e=>!e.ambiguous);
+  // Older records combined several requests into one row. Match each saved
+  // endpoint independently, without moving it to a newer request or reply.
+  for (const row of rows) {
+    if (!needsComments(row)) continue;
+    for (const [key,time,reply] of [['firstComment',row.out,false],['replyComment',row.received,true]]) {
+      if (!time || matchesTime(row[key],time,!reply)) continue;
+      const matches = events.filter(e=>e.reply===reply && matchesTime(e.comment,time,!reply));
+      if (matches.length===1) row[key]=matches[0].comment;
+      else if (!matches.length && !reply) row[key]=partnerSuspension(snapshot.notes,workflow,time);
+      else if (matches.length>1 && row.cycleId) {
+        const cycle = reconcile(row,rows,snapshot).find(c=>c.cycleId===row.cycleId && c.out===row.out && c.received===row.received);
+        if (matchesTime(cycle?.[key],time,!reply)) row[key]=cycle[key];
+      }
+    }
+  }
+}
+
 function before(a,b) {
   if (a.time !== b.time) return a.time < b.time;
   // TitleVision lists the newest event first.
@@ -142,9 +188,16 @@ export function reconcile(order, previous, snapshot) {
     // A later SLA adjustment must not change the outcome of an earlier reply.
     const sla = (next || saved?.received) && saved?.sla ? saved.sla : deadline || saved?.sla || null;
     const inCycle = event => before(start,event) && (!next || before(event,next)) && (!completed || event.time<=completed);
-    const valid = events.filter(e=>e.reply && !e.ambiguous && inCycle(e)).map(e=>e.time);
-    if (saved?.received && inCycle({time:saved.received})) valid.push(saved.received);
-    let received = out && valid.length ? Math.max(...valid) : null;
+    // Keep the comment attached to the event that sets In Time. The portal
+    // lists the newest row first when two replies share a timestamp.
+    let reply = null;
+    for (const event of events) {
+      if (event.reply && !event.ambiguous && inCycle(event) && (!reply || before(reply,event))) reply=event;
+    }
+    if (saved?.received && inCycle({time:saved.received}) && (!reply || saved.received>reply.time)) {
+      reply={time:saved.received,comment:matchesTime(saved.replyComment,saved.received) ? saved.replyComment : null};
+    }
+    let received = out && reply ? reply.time : null;
     let issue = snapshot.notes_issue || '';
     const uncertain=events.some(e=>!e.time || ((e.ambiguous || ((e.reply || e.reason) && e!==start &&
       e.time===out && !before(e,start) && !before(start,e))) && e.time>=out && (!next || e.time<=next)));
@@ -154,25 +207,26 @@ export function reconcile(order, previous, snapshot) {
     else if (workflow.completed && !completed) issue = 'Completed Time could not be verified.';
     const replyPending = !issue && !received;
     if (!issue && !sla) issue = 'SLA/NB has no readable deadline.';
-    const top = snapshot.firstComment;
-    const sameMinute = top && out && minute(stamp(top.timestamp))===minute(out);
+    const savedComment = matchesTime(saved?.firstComment,out,true) ? saved.firstComment : null;
     return {
       key: order.key, cycleId:start.cycleId, number: order.number, url: order.url, product: workflow.product,
       workflowId: workflow.public_id, workflowArrival, arrival, reason: (!next && order.reason) || saved?.reason || start.reason || order.reason,
       out, received, sla, completed, issue, cancelled: !!workflow.cancelled,
-      closedCycle: !!next, replyPending, firstComment:start.comment || saved?.firstComment || (sameMinute ? top : null)
+      closedCycle: !!next, replyPending, firstComment:start.comment || savedComment || partnerSuspension(snapshot.notes,workflow,out),
+      replyComment:received ? reply.comment || null : null
     };
   });
 }
 
 export async function scanClarifications(site, previous) {
+  const started = Date.now();
   const active = await site.queue('clarifications');
   const ground = await site.queue('clarifications-ground');
   assert(ground.account === active.account, 'TitleVision account changed during the check.');
   const history = new Map();
   for (const row of previous) {
     if (!history.has(row.key)) history.set(row.key, []);
-    history.get(row.key).push(row);
+    history.get(row.key).push({...row});
   }
   const pending = new Map();
   for (const [key, rows] of history) {
@@ -193,16 +247,19 @@ export async function scanClarifications(site, previous) {
     });
   }
   const snapshots = new Map();
+  async function readOrder(order) {
+    const url = orderURL(order.url);
+    if (!snapshots.has(url)) {
+      const page = await site.tab('detailTab', url);
+      snapshots.set(url, await site.call(page, 'clarification', { order, account: active.account }));
+    }
+    return snapshots.get(url);
+  }
   for (const [key, order] of pending) {
     site.checkStop();
     const prior = history.get(key) || [];
     try {
-      const url = orderURL(order.url);
-      if (!snapshots.has(url)) {
-        const page = await site.tab('detailTab', url);
-        snapshots.set(url, await site.call(page, 'clarification', { order, account: active.account }));
-      }
-      const snapshot = snapshots.get(url);
+      const snapshot = await readOrder(order);
       const workflow = productFor(order, snapshot.workflows);
       // The two queues may report different precision for the same workflow.
       // Reuse its original history key so a refresh cannot create another cycle.
@@ -221,6 +278,24 @@ export async function scanClarifications(site, previous) {
       history.set(key, fallback.map((row, index) => index === fallback.length - 1 ?
         { ...row, replyPending:false, issue: error.message || 'Could not read the order.' } : row));
     }
+  }
+  // Leave time for the final order read and saving before the 15-minute worker timeout.
+  for (const [key, rows] of history) {
+    if (Date.now()-started >= 12*60_000) break;
+    const order = rows.at(-1);
+    if (pending.has(key) || (!order.completed && !order.cancelled) || !rows.some(needsComments)) continue;
+    site.checkStop();
+    try {
+      const snapshot = await readOrder(order);
+      if (!snapshot.notes_issue) recoverComments(rows,snapshot);
+    } catch (error) {
+      // A failed historical read must not discard the successful queue scan.
+      if (error.code === 'TV_SIGN_IN_REQUIRED' || error.code === 'TV_NETWORK_LOSS') break;
+    }
+  }
+  for (const rows of history.values()) for (const row of rows) {
+    if (row.firstComment && !matchesTime(row.firstComment,row.out,true)) row.firstComment=null;
+    if (row.replyComment && !matchesTime(row.replyComment,row.received)) row.replyComment=null;
   }
   return [...history.values()].flatMap(rows => rows.map((row,index) => ({
     ...row, active: queued.has(row.key) && index === rows.length - 1

@@ -27,7 +27,8 @@ module.exports={
     fromPilot('dist','dist');
     fromPilot('preload.cjs','preload.cjs');
     fromPilot('test218/setup-preload.cjs','setup-preload.cjs');
-    for(const file of ['setup.html','setup.js','ca.pem'])fromPilot('test218/aiven/'+file,file);
+    for(const file of ['setup.html','setup.js'])fromPilot('test218/aiven/'+file,file);
+    copy(path.join(desktop,'aiven','ca.pem'),path.join(out,'ca.pem'));
     buildSync({entryPoints:[path.join(__dirname,'session.mjs')],platform:'node',format:'esm',bundle:true,
       external:['pg-native'],banner:{js:"import {createRequire} from 'node:module';const require=createRequire(import.meta.url);"},
       outfile:path.join(out,'session.mjs')});

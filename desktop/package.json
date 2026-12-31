@@ -1,6 +1,6 @@
 {
   "name": "tv-tracker",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "description": "Private desktop workspace for title production and Google Sheets synchronization",
   "author": "Tv Tracker",
   "private": true,
@@ -21,6 +21,7 @@
     },
     "files": [
       "main.cjs",
+      "aiven/**",
       "searchfix.cjs",
       "preload.cjs",
       "settings.cjs",
@@ -91,6 +92,7 @@
     "electron-builder": "26.15.3"
   },
   "dependencies": {
-    "electron-updater": "6.8.9"
+    "electron-updater": "6.8.9",
+    "pg": "8.23.1"
   }
 }

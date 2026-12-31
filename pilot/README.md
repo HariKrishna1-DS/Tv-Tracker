@@ -1,6 +1,6 @@
 # TV Tracker shared orders
 
-The [2.1.8 test build](test218/builder.cjs) uses a direct Aiven PostgreSQL connection for Clarification Orders and SearchFix. The installer uses the public CA in `test218/aiven/ca.pem`. Enter the restricted database password in Shared orders on each trusted Windows profile. Keep credentials out of source control. Only approved profiles can view orders. The designated source must select **Start sharing** before the application uploads saved results.
+The [2.1.8 test build](test218/builder.cjs) uses a direct Aiven PostgreSQL connection for Clarification Orders and SearchFix. The installer uses the public CA in [desktop/aiven/ca.pem](../desktop/aiven/ca.pem). Enter the restricted database password in Shared orders on each trusted Windows profile. Keep credentials out of source control. Only approved profiles can view orders. The designated source must select **Start sharing** before the application uploads saved results.
 
 To inspect the latest shared data, select `tv_tracker_live` in Aiven's SQL editor and run the [read-only order queries](test218/aiven/Check-orders.sql) with an authorized database account. The queries show counts, clarification cycles and SearchFix findings with team reviews.
 

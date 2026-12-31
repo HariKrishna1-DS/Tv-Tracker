@@ -45,7 +45,7 @@ def next_check(config, now):
 def public_cycle(row):
     """Compute both outcomes from original portal events, including pre-upgrade history."""
     result = {key: row.get(key) for key in ('number', 'product', 'cycleId', 'arrival', 'out', 'received',
-                                            'sla', 'completed', 'reason', 'issue', 'firstComment', 'runGroup',
+                                            'sla', 'completed', 'reason', 'issue', 'firstComment', 'replyComment', 'runGroup',
                                             'active', 'cancelled')}
     sent, received, completed, deadline = (result[key] for key in ('out', 'received', 'completed', 'sla'))
     if not sent or (received and received < sent):
@@ -53,6 +53,7 @@ def public_cycle(row):
         result['issue'] = result['issue'] or 'Check the clarification event times in TitleVision.'
     if not received:
         completed = result['completed'] = None
+        result['replyComment'] = None
     if completed and completed < received:
         completed = result['completed'] = None
         result['issue'] = 'Completed Time precedes In Time. Check the order history.'
@@ -171,6 +172,9 @@ class ClarificationMonitor:
         with self.portal.lock:
             try:
                 self.save(**changes, duration=round((time.monotonic()-start)*1000), automatic=self.automatic)
+                if not self.automatic and 'last' in changes and os.getenv('DATATRACE_DESKTOP') == '1':
+                    # Notify Electron only after committing. No order data or credentials on stdout.
+                    print(f"DATATRACE_CLARIFICATIONS {changes['last']}", flush=True)
             except (OSError, sqlite3.Error):
                 self.data['error'] = 'Could not save this check. Check available disk space.'
             finally:

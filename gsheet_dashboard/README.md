@@ -6,6 +6,41 @@ Saved local previews supply the Changes comparison. Status Report is on Data she
 
 ## Run
 
+### Sync clarification orders to Aiven from the Windows desktop
+
+On the approved source PC, open **Clarification Orders → Connect Aiven**, enter the
+`tv_live_worker` password and select **Enable sync**. The app verifies the server
+certificate and checks the existing TV Tracker Test 2.1.8 team identity against
+the approved publisher in `tv_tracker_live`. Keep that Windows profile available.
+The desktop stores the database password with Windows encryption separately for
+each TitleVision login. Use **Manage sync → Disconnect** to remove the saved login.
+
+After **Check now** saves successfully, the desktop sends one row per order number
+to Aiven, including orders whose latest request is complete. TV Tracker selects the
+latest Out Time first. If Out Times match, it selects the latest In Time and then
+the latest completion time. The selected request supplies the timestamps, status
+and comments together. A new request stays unanswered until it gets its own reply.
+
+The dashboard, counts and CSV export use that same selection before date, search
+and completion filters. Choosing an earlier date range cannot bring back a
+superseded request. TV Tracker keeps earlier requests locally to match TitleVision
+events during checks. Aiven receives the text, author and timestamp of the Out
+Time comment (`firstComment`) and matching In Time comment (`replyComment`).
+A waiting order has no reply comment. Use `c#>>'{firstComment,text}'` and
+`c#>>'{replyComment,text}'` to read both in the Aiven SQL editor.
+Scheduled checks do not publish. Keep the desktop running until the Aiven status
+shows the new check time and order count. You can switch screens while it runs.
+
+If the connection fails, use **Retry sync** before running another check.
+The app verifies the returned queue, skips identical results and refuses to
+overwrite a newer check. SearchFix and its reviews are independent. To check
+that Aiven has one row per order, both counts below should match.
+
+```sql
+SELECT count(*) AS records, count(DISTINCT upper(trim(c->>'number'))) AS orders
+FROM tv_live.workspace, jsonb_array_elements(queue->'rows') c;
+```
+
 ### Report updates from updates_traker.pdf
 
 - **Tracker report** uses the retained Google Sheets production trackers. **Import Excel report** uses a separately saved workbook dataset across Overview, Data Sheets, Daily Orders, Monthly Orders and PR Excel. Switching sources republishes the selected reports; imported files never mark absent tracker orders completed.

@@ -1,6 +1,47 @@
 import {test,expect} from '@playwright/test';
 import {workspaceFixture} from './workspace-fixture.js';
 
+test('Aiven connection and retry operate independently of TitleVision checks',async({page})=>{
+  const fixture=workspaceFixture(10);
+  const data={available:true,last:Date.now(),rows:[],running:false,config:{mode:'off',minutes:10,headless:true,times:[]}};
+  let posts=0;
+  await page.route('**/api/**',route=>{
+    const name=new URL(route.request().url()).pathname;
+    if(name==='/api/desktop/clarifications'){
+      if(route.request().method()==='POST')posts++;
+      return route.fulfill({json:data});
+    }
+    const response=fixture.response(name);
+    if(name==='/api/state')response.capabilities={desktop:true,titlevision_configured:true};
+    return route.fulfill({json:response});
+  });
+  await page.goto('/');
+  await page.evaluate(last=>{
+    let state={enabled:false};
+    window.desktop={...window.desktop,aiven:async(action,password)=>{
+      if(action==='connect' && password==='fixture')state={enabled:true,pending:last,error:'Offline'};
+      if(action==='retry')state={enabled:true,last,count:83};
+      if(action==='disconnect')state={enabled:false};
+      return state;
+    }};
+  },data.last);
+  const click=name=>page.getByRole('button',{name,exact:true}).click();
+  await click('Clarification Orders');
+  await click('Connect Aiven');
+  const field=page.getByLabel('tv_live_worker password');
+  await expect(field).toHaveAttribute('type','password');
+  await field.fill('fixture');
+  await click('Enable sync');
+  await expect(page.getByText('Offline',{exact:true})).toBeVisible();
+  await click('Retry sync');
+  await expect(page.getByRole('status').filter({hasText:'Aiven sync on'})).toContainText('83 orders');
+  await click('Manage sync');
+  await expect(field).toHaveValue('');
+  await click('Disconnect');
+  await expect(page.getByText('Aiven sync off')).toBeVisible();
+  expect(posts).toBe(0);
+});
+
 test('scheduled runs show Checking and a live timer without posting a second check',async({page})=>{
   const fixture=workspaceFixture(10);
   const data={available:true,rows:[],running:false,config:{mode:'interval',minutes:10,headless:true,times:[]}};
@@ -18,16 +59,13 @@ test('scheduled runs show Checking and a live timer without posting a second che
   await page.goto('/');
   await page.getByRole('button',{name:'Clarification Orders',exact:true}).waitFor();
   await page.evaluate(()=>{
-    window.desktop={...window.desktop,openClarificationSample:async()=>{window.sampleLaunches=(window.sampleLaunches||0)+1;},
-      openWorkerSample:async()=>{window.workerLaunches=(window.workerLaunches||0)+1;}};
+    window.desktop={...window.desktop,openClarificationSample:async()=>{},openWorkerSample:async()=>{}};
   });
   data.due=Date.now()+500;
   await page.getByRole('button',{name:'Clarification Orders',exact:true}).click();
   await expect(page.getByRole('button',{name:'Check now'})).toBeEnabled();
-  await page.getByRole('button',{name:'Two-user test'}).click();
-  await expect.poll(()=>page.evaluate(()=>window.sampleLaunches)).toBe(1);
-  await page.getByRole('button',{name:'Shared Worker sample'}).click();
-  await expect.poll(()=>page.evaluate(()=>window.workerLaunches)).toBe(1);
+  await expect(page.getByText(/Try approvals and shared checks/)).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/Two-user test|Shared Worker sample/})).toHaveCount(0);
   Object.assign(data,{running:true,automatic:true,started:Date.now(),due:Date.now()+600000});
   await expect(page.getByRole('button',{name:'Checking…'})).toBeDisabled();
   const timer=page.getByRole('timer');
@@ -37,6 +75,62 @@ test('scheduled runs show Checking and a live timer without posting a second che
   await expect(timer).toHaveText('00:00:14');
   await expect(page.getByRole('button',{name:'Check now'})).toBeEnabled();
   expect(posts).toBe(0);
+});
+
+test('latest request per order wins before SLA priority, completed files, pagination and export',async({page})=>{
+  const fixture=workspaceFixture(10);
+  const out=Date.parse('2026-12-28T09:00:00-05:00');
+  await page.clock.setFixedTime(new Date(out+3600000));
+  const cycle={number:'REPEAT',product:'Full Title',out,received:out+60000,completed:null,remainingMs:0};
+  const rows=[
+    {...cycle,number:'WAITING',received:null,remainingMs:null,waiting:true},
+    {...cycle,out:out-3600000,received:out-120000,completed:out-60000,remainingMs:-900000},
+    ...Array.from({length:49},(_,i)=>({...cycle,number:'OPEN-'+i,remainingMs:(49-i)*60000})),
+    cycle,
+    {...cycle,number:'OVERDUE',remainingMs:-60000}
+  ];
+  await page.route('**/api/**',route=>{
+    const name=new URL(route.request().url()).pathname;
+    if(name==='/api/desktop/clarifications') return route.fulfill({json:{
+      available:true,rows,config:{mode:'off',minutes:10,headless:true,times:[]}
+    }});
+    const response=fixture.response(name);
+    if(name==='/api/state') response.capabilities={desktop:true,titlevision_configured:true};
+    return route.fulfill({json:response});
+  });
+  await page.goto('/');
+  const button=name=>page.getByRole('button',{name,exact:true});
+  await button('Clarification Orders').click();
+  const orders=page.locator('.cl-order');
+  const toggle=page.getByRole('checkbox',{name:'Include Completed Files'});
+  await expect(toggle).not.toBeChecked();
+  await expect(page.getByRole('columnheader',{name:/SLA Remaining/})).toHaveAttribute('aria-sort','ascending');
+  await expect(orders).toHaveCount(50);
+  await expect(orders.nth(0)).toHaveText('OVERDUE');
+  await expect(orders.nth(1)).toHaveText('REPEAT');
+  await expect(orders.nth(2)).toHaveText('OPEN-48');
+  const download=page.waitForEvent('download');
+  await button('Export').click();
+  const csv=await (await import('node:fs/promises')).readFile(await (await download).path(),'utf8');
+  expect(csv.match(/"REPEAT"/g)).toHaveLength(1);
+  expect(csv.indexOf('"OVERDUE"')).toBeLessThan(csv.indexOf('"REPEAT"'));
+  expect(csv).toContain('"WAITING"');
+  await button('Next page').click();
+  await expect(orders).toHaveText(['OPEN-0','WAITING']);
+  await toggle.check();
+  await expect(orders.nth(0)).toHaveText('OVERDUE');
+  await expect(orders.nth(1)).toHaveText('REPEAT');
+  await expect(orders.filter({hasText:'REPEAT'})).toHaveCount(1);
+  const allDownload=page.waitForEvent('download');
+  await button('Export').click();
+  const allCsv=await (await import('node:fs/promises')).readFile(await (await allDownload).path(),'utf8');
+  expect(allCsv).toEqual(csv);
+  await button('SLA Remaining').click();
+  await expect(orders.first()).toHaveText('OPEN-0');
+  await button('Next page').click();
+  await expect(orders.last()).toHaveText('WAITING');
+  await toggle.uncheck();
+  await expect(orders.first()).toHaveText('OPEN-0');
 });
 
 test('period, SLA cards, search, sorting, export and schedule settings',async({page})=>{
@@ -49,7 +143,8 @@ test('period, SLA cards, search, sorting, export and schedule settings',async({p
     sla:start+8*hour,out:start,received:start+3*hour,completed:start+4*hour,receiptStatus:'SLA Positive',
     completionStatus:'SLA Positive',completedWithin:true,remainingMs:5*hour,reason:'Blocked'};
   const rows=[
-    first,
+    {...first,firstComment:{timestamp:'2026-12-28 09:00',user:'Requester',text:'Cannot Complete Order - site unavailable.'},
+      replyComment:{timestamp:'2026-12-28 12:00',user:'Client reviewer',text:'Continue - use the county website.'}},
     {...first,number:'TPS-AD-10971966',arrival:start-33*hour,out:start+hour,remainingMs:hour+900000,
       received:start+7*hour,completed:start+10*hour,sla:start+8*hour+900000,completionStatus:'SLA Negative',completedWithin:false,missed:true},
     {...first,number:'TPS-AD-1264254',product:'Two Owner',arrival:start-2*hour,out:start+2*hour,received:start+5*hour,
@@ -60,7 +155,8 @@ test('period, SLA cards, search, sorting, export and schedule settings',async({p
     {...first,number:'TPS-AD-76533678',product:'Two Owner',out:start-3*hour},
     {...first,number:'TPS-AD-76533678',out:start-2*hour,received:null,completed:null,waiting:true,remainingMs:null,active:true,runGroup:'existing',
       receiptStatus:null,completionStatus:null,completedWithin:false},
-    {...first,number:'PREVIOUS-DAY',out:Date.parse('2026-12-28T04:59:59Z'),reason:'Workflow Suspended',active:true,runGroup:'existing'},
+    {...first,number:'PREVIOUS-DAY',out:Date.parse('2026-12-28T04:59:59Z'),reason:'Workflow Suspended',active:true,runGroup:'existing',
+      completed:null,completionStatus:null,completedWithin:false},
     {...first,number:'OLD-MONTH',out:Date.parse('2026-11-30T23:00:00-05:00'),active:false,cancelled:true,
       issue:'Missing reply',received:null,completed:null,remainingMs:null,receiptStatus:null,completionStatus:null,completedWithin:false}
   ];
@@ -85,14 +181,33 @@ test('period, SLA cards, search, sorting, export and schedule settings',async({p
   await button('Clarification Orders').click();
   const table=page.getByRole('table',{name:'Clarification orders'});
   const list=table.locator('tbody tr');
-  await expect(list).toHaveCount(6);
-  await expect(button('Total Clarifications 6')).toContainText('5 unique orders');
-  for (const label of ['Total Clarifications 6','Within SLA 3','Outside SLA 1','Waiting for Clarification 2','Missed SLA 1','Completed Within SLA 2'])
+  const toggle=page.getByRole('checkbox',{name:'Include Completed Files'});
+  await expect(list).toHaveCount(2);
+  await expect(table).not.toContainText('from Title Vision');
+  await expect(table).not.toContainText('Queue Date');
+  await expect(page.locator('.cl-meta')).toContainText('3 completed hidden');
+  await toggle.check();
+  await expect(list).toHaveCount(5);
+  await expect(list.first()).toContainText('TPS-AD-1264254');
+  await button(first.number).click();
+  const details=table.locator('.cl-detail');
+  await expect(details).toContainText('Out Time · Clarification Sent');
+  await expect(details).toContainText('Requester');
+  await expect(details).toContainText('site unavailable.');
+  await expect(details).toContainText('In Time · Clarification Received');
+  await expect(details).toContainText('2026-12-28 12:00 · Client reviewer');
+  await expect(details).toContainText('Continue - use the county website.');
+  await button(first.number).click();
+  await page.getByLabel('Search clarifications').fill('county website');
+  await expect(list).toHaveCount(1);
+  await expect(list).toContainText(first.number);
+  await page.getByLabel('Search clarifications').fill('');
+  await expect(button('Total Clarifications 5')).toContainText('5 unique orders');
+  for (const label of ['Total Clarifications 5','Within SLA 2','Outside SLA 1','Waiting for Clarification 2','Missed SLA 1','Completed Within SLA 1'])
     await expect(button(label)).toBeVisible();
-  await expect(table.locator('thead th')).toHaveCount(10);
-  await expect(table.locator('thead th').nth(0)).toContainText('Queue Date');
-  await expect(table.locator('thead th').nth(1)).toContainText('Order / Product');
-  await expect(list.first().locator('td').first()).toHaveText('Dec 28, 2026');
+  await expect(table.locator('thead th')).toHaveCount(9);
+  await expect(table.locator('thead th').first()).toContainText('Order / Product');
+  await expect(list.first().locator('td')).toHaveCount(9);
   await expect(table).toContainText('−42 min');
   await expect(table).toContainText('+1 hr 15 min');
   await expect(page.getByRole('timer')).toHaveText('00:01:16');
@@ -100,22 +215,28 @@ test('period, SLA cards, search, sorting, export and schedule settings',async({p
   expect((await page.locator('.cl-cards').boundingBox()).height).toBeLessThan(82);
   await button('Active Queue (3)').click();
   await expect(list).toHaveCount(3);
-  await button('Queue Date').click();
-  await expect(list.first().locator('td').first()).toHaveText('Dec 27, 2026');
-  await expect(list.first().locator('td').nth(1)).toContainText('PREVIOUS-DAY');
-  await button('Queue Date').click();
-  await expect(list.first().locator('td').first()).toHaveText('Dec 28, 2026');
+  await button('Out Time').click();
+  await expect(list.first().locator('td').nth(3)).toContainText('Dec 27, 2026');
+  await expect(list.first().locator('td').first()).toContainText('PREVIOUS-DAY');
+  await button('Out Time').click();
+  await expect(list.first().locator('td').nth(3)).toContainText('Dec 28, 2026');
   await button('Workflow Suspended 1').click();
   await expect(list).toHaveCount(1);
   await expect(table).toContainText('PREVIOUS-DAY');
   await expect(button('Total Clarifications 1')).toBeVisible();
   await button('1 Day').click();
-  await expect(list).toHaveCount(6);
+  await expect(list).toHaveCount(2);
+  await button('Completed Within SLA 1').click();
+  await expect(toggle).toBeChecked();
+  await expect(table).toContainText('TPS-AD-10972004');
+  await toggle.uncheck();
+  await expect(table).not.toContainText('TPS-AD-10972004');
   await button('New 1').click();
   await expect(list).toHaveCount(1);
   await button('TPS-AD-10971810').click();
-  await expect(table.locator('.cl-detail td')).toHaveAttribute('colspan','10');
+  await expect(table.locator('.cl-detail td')).toHaveAttribute('colspan','9');
   await expect(table).toContainText('QA_Reviewer');
+  await expect(details).not.toContainText('In Time · Clarification Received');
   await button('Existing 1').click();
   await expect(list).toHaveCount(1);
   await button('Missed SLA 1').click();
@@ -130,17 +251,23 @@ test('period, SLA cards, search, sorting, export and schedule settings',async({p
   expect(csv).toContain('"2026-12-28","TPS-AD-10971966"');
   expect(csv).toContain('TPS-AD-10971966');
   expect(csv).not.toContain('TPS-AD-1264254');
-  await button('Total Clarifications 6').click();
+  await button('Total Clarifications 5').click();
+  await toggle.check();
   await button('Arrival Time').click();
   await expect(list.first()).toContainText('TPS-AD-10971966');
   await button('SLA / NB').click();
   await expect(list.first()).toContainText('TPS-AD-1264254');
   const search=page.getByLabel('Search clarifications');
   await search.fill('two owner');
-  await expect(list).toHaveCount(2);
+  await expect(list).toHaveCount(1);
+  await search.fill('TPS-AD-76533678');
+  await expect(list).toHaveCount(1);
+  await expect(list).toContainText('Waiting for Clarification');
+  await expect(list.locator('td').nth(4)).toHaveText('—');
   await search.fill('');
   await button('This Month').click();
-  await expect(list).toHaveCount(7);
+  await toggle.check();
+  await expect(list).toHaveCount(6);
   await button('Last Month').click();
   await expect(list).toHaveCount(1);
   await expect(list).toContainText('OLD-MONTH');

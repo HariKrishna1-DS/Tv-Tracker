@@ -30,6 +30,8 @@ test('isolated team devices, publishing, approvals, reviews, offboarding and sta
   const now=Date.now();
   const queue={last:now,rows:Array.from({length:11},(_,i)=>({number:'ORDER-'+i,cycleId:'1',active:true,waiting:true,
     firstComment:{timestamp:now,text:'Waiting',user:'Test',secret:'private'},url:'private'}))};
+  const reply={timestamp:now,user:'Reviewer',text:'Continue - approved'};
+  Object.assign(queue.rows[0],{out:now-1000,received:now,waiting:false,replyComment:{...reply,id:'private'}});
   const s={lastQueueAt:now,history:[{orderNumber:'ORDER-0',runId:'77',index:0,id:'review-1',ready:true,
     reason:'Check',status:'REVIEW_REQUIRED',record:'private',url:'private'}],config:{key:'private'}};
   const source={account:()=>'test',clarifications:async()=>queue,searchFix:()=>s};
@@ -43,6 +45,7 @@ test('isolated team devices, publishing, approvals, reviews, offboarding and sta
   await second.command('register');
   assert.deepEqual(left.queue.rows,right.queue.rows);
   assert.equal(right.queue.rows.length,11);
+  assert.deepEqual(right.queue.rows[0].replyComment,reply);
   assert.equal(right.searchfix.rows[0].finding,'Check');
   assert.equal(JSON.stringify(right).includes('private'),false);
   await assert.rejects(staff('publish',{revision:1,queue:{rows:[],last:now+1}}),/Source PC/);

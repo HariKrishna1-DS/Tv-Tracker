@@ -3,6 +3,7 @@ ipcRenderer.on('desktop:window-hidden', (_, hidden) => {
   document.documentElement?.toggleAttribute('data-window-hidden', hidden);
 });
 contextBridge.exposeInMainWorld('desktop', Object.freeze({
+  aiven: (action,password) => ipcRenderer.invoke('desktop:aiven',{action,password}),
   ...(process.argv.includes('--local-worker-test') ? {
     openWorkerSample: () => ipcRenderer.invoke('desktop:worker-sample')
   } : {}),
